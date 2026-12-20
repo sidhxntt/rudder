@@ -1,0 +1,10 @@
+# Terraform caches and state can contain provider binaries, infrastructure
+# metadata, and secret values. Keep only reviewed configuration and lockfiles.
+terraform/.terraform/
+terraform/*.tfstate
+terraform/*.tfstate.*
+terraform/*.tfvars
+terraform/*.tfplan
+terraform/envs/*.tfvars
+!terraform/*.tfvars.example
+!terraform/envs/*.tfvars.example

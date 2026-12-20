@@ -1,0 +1,26 @@
+# Default StorageClass for CloudNativePG and other PVCs on EKS: encrypted gp3
+# volumes from the EBS CSI driver (the aws-ebs-csi-driver add-on in
+# infra/aws/terraform/cluster.tf). Recent EKS clusters ship no default class,
+# and infra/kubernetes/platform/control-plane-database.yaml names none, so this
+# one is marked default.
+#
+# reclaimPolicy Delete: deleting a PVC deletes its EBS volume. Teardown deletes
+# the PVCs before the cluster, or the volumes are orphaned and keep billing
+# (scripts/aws-leftovers.sh lists them). WaitForFirstConsumer creates each
+# volume in the AZ of the node that runs the Pod.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: gp3
+  labels:
+    app.kubernetes.io/part-of: rudder
+  annotations:
+    storageclass.kubernetes.io/is-default-class: "true"
+provisioner: ebs.csi.aws.com
+parameters:
+  type: gp3
+  encrypted: "true"
+  csi.storage.k8s.io/fstype: ext4
+reclaimPolicy: Delete
+volumeBindingMode: WaitForFirstConsumer
+allowVolumeExpansion: true
