@@ -1,4 +1,4 @@
-.PHONY: reset-local reset-history kind-up kind-down kind-control-plane verify-kind gke-preflight gke-bootstrap gke-verify
+.PHONY: reset-local reset-history kind-up kind-down kind-control-plane verify-kind verify-kind-gcs gke-preflight gke-bootstrap gke-verify
 
 ## Remove all local Rudder release history and restart the development stack.
 ## This is intentionally local-only: it acts on docker-compose.dev.yml and
@@ -28,6 +28,14 @@ kind-control-plane:
 ## be overridden from the environment.
 verify-kind:
 	api_server_endpoint=$$(kubectl -n default get endpoints kubernetes -o jsonpath='{.subsets[0].addresses[0].ip}'); api_server_endpoint_port=$$(kubectl -n default get endpoints kubernetes -o jsonpath='{.subsets[0].ports[0].port}'); test -n "$$api_server_endpoint"; test -n "$$api_server_endpoint_port"; cd control-plane && RUDDER_KUBERNETES_API_SERVER_ENDPOINT_CIDR="$${RUDDER_KUBERNETES_API_SERVER_ENDPOINT_CIDR:-$$api_server_endpoint/32}" RUDDER_KUBERNETES_API_SERVER_ENDPOINT_PORT="$${RUDDER_KUBERNETES_API_SERVER_ENDPOINT_PORT:-$$api_server_endpoint_port}" RUDDER_KUBERNETES_BACKUP_S3_ENDPOINT="$${RUDDER_KUBERNETES_BACKUP_S3_ENDPOINT:-http://minio:9000}" RUDDER_KUBERNETES_BACKUP_S3_BUCKET="$${RUDDER_KUBERNETES_BACKUP_S3_BUCKET:-rudder-backups}" RUDDER_KUBERNETES_BACKUP_S3_ACCESS_KEY="$${RUDDER_KUBERNETES_BACKUP_S3_ACCESS_KEY:-rudder-local}" RUDDER_KUBERNETES_BACKUP_S3_SECRET_KEY="$${RUDDER_KUBERNETES_BACKUP_S3_SECRET_KEY:-rudder-local-backup-password}" RUDDER_KUBERNETES_BACKUP_S3_REGION="$${RUDDER_KUBERNETES_BACKUP_S3_REGION:-us-east-1}" uv run python scripts/verify_kind.py
+
+## Local-only drill of the GKE (GCS) backup path: CNPG backup, WAL archiving and
+## point-in-time recovery against fsouza/fake-gcs-server on the Kind network.
+## Workload Identity and IAM are NOT exercised (the emulator is anonymous).
+verify-kind-gcs:
+	docker compose -f docker-compose.dev.yml -f docker-compose.kind.yml --profile gcs-emulator up -d fake-gcs
+	fake_gcs_id=$$(docker compose -f docker-compose.dev.yml -f docker-compose.kind.yml --profile gcs-emulator ps -q fake-gcs); test -n "$$fake_gcs_id"; docker inspect "$$fake_gcs_id" --format '{{range $$network, $$_ := .NetworkSettings.Networks}}{{println $$network}}{{end}}' | grep -Fxq kind || docker network connect --alias fake-gcs kind "$$fake_gcs_id"
+	api_server_endpoint=$$(kubectl -n default get endpoints kubernetes -o jsonpath='{.subsets[0].addresses[0].ip}'); api_server_endpoint_port=$$(kubectl -n default get endpoints kubernetes -o jsonpath='{.subsets[0].ports[0].port}'); test -n "$$api_server_endpoint"; test -n "$$api_server_endpoint_port"; cd control-plane && RUDDER_KUBERNETES_API_SERVER_ENDPOINT_CIDR="$${RUDDER_KUBERNETES_API_SERVER_ENDPOINT_CIDR:-$$api_server_endpoint/32}" RUDDER_KUBERNETES_API_SERVER_ENDPOINT_PORT="$${RUDDER_KUBERNETES_API_SERVER_ENDPOINT_PORT:-$$api_server_endpoint_port}" RUDDER_KIND_GCS_EMULATOR_HOST="$${RUDDER_KIND_GCS_EMULATOR_HOST:-http://fake-gcs:443}" RUDDER_KIND_GCS_EMULATOR_URL="$${RUDDER_KIND_GCS_EMULATOR_URL:-http://127.0.0.1:4443}" uv run python scripts/verify_kind_gcs.py
 
 ## Read-only production gate: verifies Terraform ADC, live GKE health, and CPU quota.
 gke-preflight:

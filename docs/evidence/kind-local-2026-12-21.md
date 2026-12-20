@@ -123,6 +123,49 @@ rows A and B only).
   and its policy and waits until no Pod or PVC labelled with that cluster
   remains.
 
+## GCS emulator drill
+
+The same fresh loop then ran the local GKE-backup drill (see
+[GKE operations: Local GCS backup drill](../gke-operations.md#local-gcs-backup-drill-no-gke-no-cost)):
+
+```bash
+make verify-kind-gcs      # 19:34:57Z -> 19:36:44Z  exit 0
+```
+
+```text
+[verify-kind] ok: fake-gcs-server bucket gs://rudder-gcs-backups ready at http://fake-gcs:443
+[verify-kind] ok: Calico calico-node is ready (NetworkPolicy is enforced)
+[verify-kind] ok: CNPG cluster LIVE in rudder-gcs-de4f838b via the GCS branch: gs://rudder-gcs-backups/rudder/rudder-gcs-de4f838b/postgres, gkeEnvironment=true, WI annotation, backup-egress ports [('TCP', 53), ('TCP', 443), ('TCP', 987), ('TCP', 988), ('UDP', 53)]
+[verify-kind] restore: backup postgres-restore-drill-de4f838b completed; WAL 000000010000000000000004 archived (last_archived_wal=000000010000000000000004); recovery targetTime=2026-12-20 19:35:38+00
+[verify-kind] restore: rudder-gcs-de4f838b/postgres-restore-de4f838b ready in 39s; rows=['before-backup-de4f838b', 'after-backup-de4f838b']; excluded=after-target-de4f838b
+[verify-kind-gcs] object gs://rudder-gcs-backups/rudder/rudder-gcs-de4f838b/postgres/postgres/base/20261220T193525/backup.info 1430B
+[verify-kind-gcs] object gs://rudder-gcs-backups/rudder/rudder-gcs-de4f838b/postgres/postgres/base/20261220T193525/data.tar 34109440B
+[verify-kind-gcs] object gs://rudder-gcs-backups/rudder/rudder-gcs-de4f838b/postgres/postgres/wals/0000000100000000/000000010000000000000001.gz 2710773B
+[verify-kind] ok: GCS-emulator backup + point-in-time recovery passed (postgres-restore-de4f838b recovered to 2026-12-20 19:35:38+00); 2 base and 5 WAL objects in gs://rudder-gcs-backups/rudder/rudder-gcs-de4f838b/postgres/postgres/
+kind GCS-emulator backup/restore verification passed
+```
+
+After the rebase onto `main` at `69433de`, `make verify-kind-gcs` was re-run
+on the same cluster (21:09–21:11Z) and passed again (`postgres-restore-9db2959d`
+recovered to `2026-12-20 21:10:43+00`, rows A and B only).
+
+- [x] **The runtime's GCS rendering backs up and recovers against a GCS API.**
+  The Cluster was rendered by the unchanged GKE branch: a `gs://` destination,
+  `googleCredentials.gkeEnvironment: true`, the Workload Identity
+  ServiceAccount annotation, and the GCS backup-egress policy. It ran in a
+  namespace with Rudder's guardrails. barman-cloud's google-cloud-storage
+  client wrote a base backup and WAL to fake-gcs-server
+  (`fsouza/fake-gcs-server:1.52.2`). A scratch cluster then recovered from
+  that store to a point in time, with the same three-marker check.
+- [x] **The product's TCP 443 GCS egress rule admits the store under
+  default-deny.** The emulator serves HTTP on port 443 for this reason.
+- [ ] **Not proven: identity.** The script adds `STORAGE_EMULATOR_HOST` to
+  the Cluster `env`; product code never does. google-cloud-storage then uses
+  anonymous credentials. Workload Identity, IAM, the backup identity broker,
+  and the `kubernetes_target == "gke"` gating were bypassed. TLS and real GCS
+  behaviour are also unproven. The contract tests named in the GKE operations
+  guide cover the identity pieces.
+
 ## Not proven
 
 - A **product** restore. Rudder has no restore API, recovery-cluster
@@ -133,8 +176,9 @@ rows A and B only).
 - That a release imported through the dashboard or GitHub App and built by
   BuildKit deploys on Kind. The verifier still calls `run_deployment` directly
   with a recorded image.
-- Anything cloud-specific: Workload Identity, IAM, real GCS, TLS, DNS, load
-  balancers, quota, or multi-node scheduling and drain.
+- Anything cloud-specific: Workload Identity, IAM, real GCS (the GCS drill
+  above uses an anonymous emulator), TLS, DNS, load balancers, quota, or
+  multi-node scheduling and drain.
 
 ## Drift and issues found
 
@@ -168,4 +212,5 @@ Each was confirmed from logs before anything changed:
 
 The control-plane gate passed:
 `uv sync --locked --all-extras && uv run ruff check . && uv run pytest -q`
-(ruff clean; 741 passed, 2 skipped, on the rebased branch).
+(ruff clean; 743 passed, 2 skipped, on the rebased branch including the
+GCS-drill helper tests).
