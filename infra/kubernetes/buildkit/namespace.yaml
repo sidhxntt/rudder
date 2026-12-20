@@ -1,0 +1,25 @@
+# Portable in-cluster BuildKit component for managed targets that build
+# images inside the cluster (EKS and AKS). GKE keeps Cloud Build and Kind keeps
+# the Compose buildkitd; neither applies this directory.
+#
+# Apply order: namespace.yaml, certificates.yaml (needs cert-manager and the
+# rudder-system namespace), buildkitd.yaml (rendered, see its header),
+# service.yaml, networkpolicy.yaml.
+#
+# Pod Security: rootless BuildKit cannot run under the `baseline` or
+# `restricted` levels. RootlessKit and runc need an Unconfined seccomp profile
+# and an Unconfined AppArmor profile to create the user and mount namespaces
+# for each build step, and `--oci-worker-no-process-sandbox` shares the Pod's
+# PID namespace with build steps. Both are refused by `baseline`, so this
+# namespace enforces `privileged`. It is the only Rudder namespace that does.
+# The compensating controls are in buildkitd.yaml (non-root UID 1000, no
+# ServiceAccount token, no cloud identity, workloads pool only) and in
+# networkpolicy.yaml (mTLS listener reachable only from the control plane).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: rudder-build
+  labels:
+    app.kubernetes.io/part-of: rudder
+    app.kubernetes.io/managed-by: rudder
+    pod-security.kubernetes.io/enforce: privileged
