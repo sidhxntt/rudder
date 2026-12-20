@@ -9,6 +9,11 @@ from typing import Literal
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+# Shipped placeholders. A public install that still carries one of these is
+# using a credential that is printed in this repository.
+_DEFAULT_AGENT_SHARED_SECRET = "secret"
+_DEFAULT_ADMIN_PASSWORD = "change-me"
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -41,7 +46,7 @@ class Settings(BaseSettings):
 
     # Phase 1 step 3: one user, seeded on first boot. No signup.
     admin_email: str = "you@example.com"
-    admin_password: str = "change-me"
+    admin_password: str = _DEFAULT_ADMIN_PASSWORD
 
     # D2 — one token for the whole install, no per-repo model in Phase 1.
     github_token: str = ""
@@ -290,7 +295,7 @@ class Settings(BaseSettings):
 
     # D3(b) — the control plane never touches Docker directly, it calls the agent.
     agent_url: str = "http://agent:9000"
-    agent_shared_secret: str = "secret"
+    agent_shared_secret: str = _DEFAULT_AGENT_SHARED_SECRET
 
     traefik_dynamic_dir: str = "/traefik/dynamic"
     build_log_dir: str = "/var/log/rudder/builds"
@@ -308,6 +313,59 @@ class Settings(BaseSettings):
     @property
     def fernet_keys(self) -> list[str]:
         return [k.strip() for k in self.secret_keys.split(",") if k.strip()]
+
+    # --- unsafe-default guard -------------------------------------------------
+
+    @property
+    def public_deployment_reasons(self) -> list[str]:
+        """Why this install counts as reachable beyond the operator's machine.
+
+        Empty means local development (Compose or Kind with their shipped
+        defaults). Each entry is an existing setting that already implies a
+        public install, so no new switch is needed:
+
+        * ``RUDDER_BASE_DOMAIN`` is not ``localhost``/``*.localhost`` — every
+          generated route is then a real DNS name. This alone covers both public
+          paths: ACME cannot issue for localhost (D8), and the GKE validator
+          above forces ``base_domain`` to equal a non-localhost public domain.
+        * ``RUDDER_TLS_MODE=acme`` and ``RUDDER_KUBERNETES_TARGET=gke`` are the
+          explicit public opt-ins. They are listed too so the guard does not
+          silently depend on the domain rule or the GKE validator staying as
+          they are today.
+        """
+        reasons: list[str] = []
+        if not _is_local_domain(self.base_domain):
+            reasons.append("RUDDER_BASE_DOMAIN is not a localhost name")
+        if self.tls_mode == "acme":
+            reasons.append("RUDDER_TLS_MODE=acme")
+        if self.kubernetes_target == "gke":
+            reasons.append("RUDDER_KUBERNETES_TARGET=gke")
+        return reasons
+
+    @property
+    def is_public_deployment(self) -> bool:
+        return bool(self.public_deployment_reasons)
+
+    @property
+    def unsafe_default_secrets(self) -> list[str]:
+        """Env var names whose value is empty or a shipped placeholder.
+
+        Returns names only, never values, so callers can put the result in an
+        error message or a log line without leaking a credential.
+        """
+        unsafe: list[str] = []
+        if self.agent_shared_secret.strip() in ("", _DEFAULT_AGENT_SHARED_SECRET):
+            unsafe.append("RUDDER_AGENT_SHARED_SECRET")
+        if self.admin_password.strip() in ("", _DEFAULT_ADMIN_PASSWORD):
+            unsafe.append("RUDDER_ADMIN_PASSWORD")
+        if not self.jwt_secret.strip():
+            unsafe.append("RUDDER_JWT_SECRET")
+        return unsafe
+
+
+def _is_local_domain(domain: str) -> bool:
+    name = domain.strip().lower().rstrip(".")
+    return name == "localhost" or name.endswith(".localhost")
 
 
 @lru_cache

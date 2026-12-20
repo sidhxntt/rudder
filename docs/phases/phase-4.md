@@ -86,6 +86,7 @@ reduces provisioning scope but does not eliminate these operational costs.
 | --- | --- |
 | Failed immutable candidate could affect live traffic | Candidate readiness is required before ingress promotion; a recorded broken-image drill retained the old backend. |
 | DNS/cert/config could be wrong despite a ready Pod | Bootstrap fails closed on secret sync, database readiness, migration, image digest, hostname, and DNS prerequisites. |
+| A synced Secret could omit a credential, so the shipped placeholder would apply | The control plane refuses to start on a public deployment whose `RUDDER_AGENT_SHARED_SECRET`, `RUDDER_ADMIN_PASSWORD`, or `RUDDER_JWT_SECRET` is empty or still the shipped placeholder. Implemented and covered by unit tests; not yet verified on the live cluster. See [Configuration](../configuration.md#unsafe-default-secrets-on-public-deployments). |
 | Backup identity could be over-broad | Per-environment generated identity plus private broker and scoped GCS access; no static S3/HMAC or service-account key. |
 | Node drain risks database availability | CNPG replicas and PDB policy were drilled with a normal eviction and recovery. |
 | Cluster capacity unavailable | Keep the reviewed shared-pool contract; do not weaken isolation or manually mutate cluster state. |

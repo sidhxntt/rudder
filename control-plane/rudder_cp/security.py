@@ -21,7 +21,7 @@ from uuid import UUID
 import jwt
 from passlib.context import CryptContext
 
-from rudder_cp.config import get_settings
+from rudder_cp.config import Settings, get_settings
 
 JWT_ALGORITHM = "HS256"
 
@@ -41,6 +41,10 @@ class InvalidToken(Exception):
 
 class InsecureConfiguration(Exception):
     """Refusing to sign or verify with an unset secret."""
+
+
+class UnsafeDefaultSecrets(InsecureConfiguration):
+    """A public deployment still carries an empty or placeholder credential."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,6 +88,39 @@ def dummy_password_hash() -> str:
     Cached because generating it costs a full bcrypt round.
     """
     return hash_password("rudder-timing-equaliser")
+
+
+def verify_deployment_secrets(settings: Settings | None = None) -> None:
+    """Refuse to boot a public deployment that still uses unsafe default secrets.
+
+    Call from the lifespan next to ``verify_secret_keys``. Local Compose and Kind
+    (``RUDDER_BASE_DOMAIN=localhost``, ``RUDDER_TLS_MODE=off``,
+    ``RUDDER_KUBERNETES_TARGET=kind``) are exempt so a fresh checkout still
+    starts with zero extra configuration. Anything that
+    :attr:`Settings.is_public_deployment` reports as public must set every
+    credential in :attr:`Settings.unsafe_default_secrets`.
+
+    The message names env vars only. Never add the configured values to it:
+    this text ends up in container logs and crash reports.
+    """
+    settings = settings or get_settings()
+    reasons = settings.public_deployment_reasons
+    if not reasons:
+        return
+    unsafe = settings.unsafe_default_secrets
+    if not unsafe:
+        return
+    raise UnsafeDefaultSecrets(
+        "Refusing to start: this is a public deployment ("
+        + "; ".join(reasons)
+        + ") but these settings are empty or still the shipped placeholder: "
+        + ", ".join(unsafe)
+        + ". Set each one to a unique value before starting the control plane "
+        "(for example `openssl rand -hex 32`). RUDDER_AGENT_SHARED_SECRET must "
+        "match the value given to every node agent. Local development is exempt "
+        "only while RUDDER_BASE_DOMAIN=localhost, RUDDER_TLS_MODE=off and "
+        "RUDDER_KUBERNETES_TARGET=kind."
+    )
 
 
 def _jwt_secret() -> str:
