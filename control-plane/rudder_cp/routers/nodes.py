@@ -1,6 +1,7 @@
 """API endpoints for node management.
 """
 
+import hmac
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, HTTPException, status
@@ -23,9 +24,26 @@ SessionDep = Annotated[Session, Depends(get_session)]
 
 
 async def verify_agent_secret(x_rudder_agent_secret: str = Header(...)) -> None:
-    """Dependency to verify the agent's shared secret."""
+    """Dependency to verify the agent's shared secret.
+
+    Constant-time comparison, so response timing does not reveal how much of a
+    guessed secret was correct. Bytes rather than ``str`` because
+    ``compare_digest`` raises on non-ASCII text, and a header is attacker input.
+
+    An empty configured secret would accept an empty header. Public deployments
+    already refuse to boot with one (``verify_deployment_secrets``); this check
+    repeats the rule at the request boundary in case that guard is bypassed.
+    Local Compose is deliberately exempt: ``.env.example`` ships the value blank
+    and the local agent sends the same blank value.
+    """
     settings = get_settings()
-    if x_rudder_agent_secret != settings.agent_shared_secret:
+    configured = settings.agent_shared_secret
+    if not configured.strip() and settings.is_public_deployment:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid agent secret",
+        )
+    if not hmac.compare_digest(x_rudder_agent_secret.encode("utf-8"), configured.encode("utf-8")):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid agent secret",

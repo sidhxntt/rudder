@@ -112,6 +112,7 @@ point-in-time evidence rather than a blanket production guarantee.
 | Logs, metrics, rollback, backups, and stateful workloads | [Phase 6](phases/phase-6.md) |
 | Kubernetes isolation, GKE, Workload Identity, and CloudNativePG | [Phase 3](phases/phase-3.md), [Phase 4](phases/phase-4.md), and [multi-cloud mapping](multi-cloud.md) |
 | Runtime, GitHub, backup, CLI, and AI configuration | [Configuration](configuration.md) |
+| Why a public install refuses to start with default secrets | [Configuration](configuration.md#unsafe-default-secrets-on-public-deployments) and [Phase 4](phases/phase-4.md) |
 | GKE preflight, bootstrap, verification, capacity, and recovery | [GKE operations](gke-operations.md) and [Phase 4 evidence](evidence/phase-4-controlled-beta.md) |
 | Pausing GKE for cost and confirming nothing still bills | [Pausing and resuming GKE](gke-operations.md#pausing-and-resuming-gke) and `scripts/gcp-leftovers.sh` |
 | What transfers to AWS or Azure | [Multi-cloud mapping](multi-cloud.md) |

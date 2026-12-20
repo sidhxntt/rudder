@@ -19,6 +19,7 @@ Errors are uniform `{code, message, details}` per the PRD API design rules.
 from __future__ import annotations
 
 import asyncio
+import hmac
 import logging
 from typing import Any
 
@@ -77,9 +78,27 @@ async def control_plane_auth_middleware(
     """Require the shared secret for control-plane commands, not liveness."""
     if request.path != "/healthz":
         settings = request.app[SETTINGS_KEY]
-        if request.headers.get("X-Rudder-Agent-Secret") != settings.shared_secret:
+        if not _secret_matches(request.headers.get("X-Rudder-Agent-Secret"), settings.shared_secret):
             return _error_response(errors.AgentError(401, "unauthorized", "Invalid agent secret"))
     return await handler(request)
+
+
+def _secret_matches(sent: str | None, configured: str) -> bool:
+    """Compare the shared secret in constant time.
+
+    Timing must not reveal how much of a guessed secret was right. The values
+    are compared as UTF-8 bytes because ``compare_digest`` raises on non-ASCII
+    ``str``, and a request header is attacker input.
+
+    A missing header never matches. An empty header still matches an empty
+    configured secret: local Compose ships ``RUDDER_AGENT_SHARED_SECRET`` blank
+    in ``.env.example`` for both the control plane and this agent, and that
+    zero-config flow must keep working. Public installs cannot reach this case,
+    because the control plane refuses to boot with an empty secret there.
+    """
+    if sent is None:
+        return False
+    return hmac.compare_digest(sent.encode("utf-8"), configured.encode("utf-8"))
 
 
 def _http_code(status: int) -> str:

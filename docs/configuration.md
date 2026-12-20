@@ -25,6 +25,11 @@ set `RUDDER_ADMIN_EMAIL` and `RUDDER_ADMIN_PASSWORD`. The development database,
 registry, BuildKit, Docker network, node agent, Traefik directory, and build-log
 defaults are already grouped in `.env.example`.
 
+Local development is allowed to keep the shipped placeholders
+(`RUDDER_ADMIN_PASSWORD=change-me`, a blank `RUDDER_AGENT_SHARED_SECRET`). A
+public deployment is not. See
+[Unsafe default secrets on public deployments](#unsafe-default-secrets-on-public-deployments).
+
 Start and migrate the local stack:
 
 ```bash
@@ -32,6 +37,72 @@ docker compose -f docker-compose.dev.yml up -d
 docker compose -f docker-compose.dev.yml run --rm control-plane alembic upgrade head
 docker compose -f docker-compose.dev.yml restart control-plane
 ```
+
+## Unsafe default secrets on public deployments
+
+> **Status:** Implemented and covered by unit tests
+> (`control-plane/tests/test_deployment_secrets.py`,
+> `control-plane/tests/test_nodes.py`). Not yet verified on a live deployment.
+
+The control plane refuses to start when a **public deployment** still has an
+unsafe credential. The check runs in the FastAPI lifespan, right after the
+`RUDDER_SECRET_KEYS` check and before the admin user is seeded.
+
+**Public deployment.** An install counts as public when any of these is true:
+
+| Setting | Why it means public |
+| --- | --- |
+| `RUDDER_BASE_DOMAIN` is not `localhost` or `*.localhost` | Generated routes are real DNS names. This one rule already covers both public paths. ACME cannot issue a certificate for localhost, and the GKE validator requires `RUDDER_BASE_DOMAIN` to equal a non-localhost `RUDDER_KUBERNETES_PUBLIC_DOMAIN`. It also catches a public Docker host served over plain HTTP. |
+| `RUDDER_TLS_MODE=acme` | An explicit request for public Let's Encrypt certificates. |
+| `RUDDER_KUBERNETES_TARGET=gke` | The production cluster target. |
+
+The second and third rows overlap the first. They are listed so the guard does
+not depend on the domain rule or the GKE validator staying exactly as they are
+today. `RUDDER_TLS_MODE` alone was not enough: the GKE manifest
+(`infra/kubernetes/platform/control-plane.yaml`) does not set it, because
+cert-manager terminates TLS there.
+
+**Unsafe values.** On a public deployment, each of these must be set:
+
+| Variable | Rejected when |
+| --- | --- |
+| `RUDDER_AGENT_SHARED_SECRET` | empty, whitespace, or the shipped default `secret` |
+| `RUDDER_ADMIN_PASSWORD` | empty, whitespace, or the shipped default `change-me` |
+| `RUDDER_JWT_SECRET` | empty or whitespace |
+
+The startup error lists the reason the install counts as public and the name of
+each unsafe variable. It never includes the configured values. Generate values
+with `openssl rand -hex 32`. `RUDDER_AGENT_SHARED_SECRET` must match the value
+given to every node agent.
+
+There is no minimum length for `RUDDER_JWT_SECRET` yet. The documented
+`openssl rand -hex 32` produces 64 characters, but a length rule could stop an
+existing GKE rollout whose stored secret is shorter. That risk was not checked
+against the live Secret Manager value, so no length rule was added.
+
+**Local development is unaffected.** Compose (`docker-compose.dev.yml` with
+`.env.example`) and Kind (`docker-compose.kind.yml`) keep
+`RUDDER_BASE_DOMAIN=localhost`, `RUDDER_TLS_MODE=off`, and
+`RUDDER_KUBERNETES_TARGET=kind`, so they start with no extra configuration.
+
+**Before rolling this out to GKE**, confirm that the Secret Manager JSON behind
+`rudder-control-plane-runtime` contains non-placeholder
+`RUDDER_AGENT_SHARED_SECRET`, `RUDDER_ADMIN_PASSWORD`, and `RUDDER_JWT_SECRET`.
+`.env.local.production.example` already lists all three as Secret Manager
+entries. If any is missing, the new Pods fail their readiness probe and stop
+the rollout.
+
+**Out of scope.** The Phase 2 private GCP lab (`deploy/gcp/`) keeps
+`RUDDER_BASE_DOMAIN=localhost` and is reached through IAP, so the startup guard
+does not cover it. Its Compose file already requires `RUDDER_AGENT_SHARED_SECRET`
+through `${...:?}`.
+
+**Agent authentication.** `/nodes/register` and `/nodes/heartbeat` compare
+`X-Rudder-Agent-Secret` in constant time. On a public deployment they also
+reject every request when the configured secret is empty, which repeats the
+startup rule at the request boundary. Local Compose keeps accepting a blank
+secret, because `.env.example` leaves it blank on both the control plane and
+the agent.
 
 ## GitHub authentication and delivery
 

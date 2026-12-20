@@ -3,11 +3,15 @@
 import uuid
 
 import pytest
+from fastapi import Depends, FastAPI
+from fastapi.testclient import TestClient
 from sqlmodel import Session, SQLModel, create_engine
 
+from rudder_cp.config import Settings
 from rudder_cp.models import Deployment, Instance, Node
 from rudder_cp.models.base import DeploymentStatus
 from rudder_cp.models.base import InstanceStatus as ModelInstanceStatus
+from rudder_cp.routers import nodes as nodes_router
 from rudder_cp.routers.nodes import list_nodes
 from rudder_cp.schemas.nodes import ContainerState, InstanceStatus
 from rudder_cp.services.nodes import process_heartbeat, register_node
@@ -130,3 +134,78 @@ async def test_list_nodes_includes_instances_without_duplicate_schema_fields() -
             assert response[0].instances == []
     finally:
         SQLModel.metadata.drop_all(engine)
+
+
+# --- agent shared-secret authentication ---------------------------------------
+
+
+def _agent_auth_client(monkeypatch: pytest.MonkeyPatch, **settings_overrides: str) -> TestClient:
+    """A minimal app exercising only the agent-secret dependency."""
+    for name in ("RUDDER_AGENT_SHARED_SECRET", "RUDDER_BASE_DOMAIN", "RUDDER_TLS_MODE"):
+        monkeypatch.delenv(name, raising=False)
+    settings = Settings(_env_file=None, **settings_overrides)  # type: ignore[call-arg]
+    monkeypatch.setattr(nodes_router, "get_settings", lambda: settings)
+
+    app = FastAPI()
+
+    @app.post("/probe", dependencies=[Depends(nodes_router.verify_agent_secret)])
+    async def probe() -> dict[str, bool]:
+        return {"ok": True}
+
+    return TestClient(app)
+
+
+def _probe(client: TestClient, secret: str | bytes | None) -> int:
+    headers = {} if secret is None else {"X-Rudder-Agent-Secret": secret}
+    return client.post("/probe", headers=headers).status_code
+
+
+def test_agent_secret_accepts_the_configured_value(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _agent_auth_client(monkeypatch, agent_shared_secret="a-long-unique-agent-secret")
+    assert _probe(client, "a-long-unique-agent-secret") == 200
+
+
+@pytest.mark.parametrize(
+    "sent",
+    [
+        "wrong",
+        "",
+        "a-long-unique-agent-secre",
+        "a-long-unique-agent-secretX",
+        # Raw latin-1 bytes: Starlette decodes them to a non-ASCII str, which
+        # str-based compare_digest would turn into a 500 instead of a 401.
+        b"s\xe9cret",
+    ],
+)
+def test_agent_secret_rejects_a_wrong_value(
+    monkeypatch: pytest.MonkeyPatch, sent: str | bytes
+) -> None:
+    client = _agent_auth_client(monkeypatch, agent_shared_secret="a-long-unique-agent-secret")
+    assert _probe(client, sent) == 401
+
+
+def test_agent_secret_rejects_a_missing_header(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _agent_auth_client(monkeypatch, agent_shared_secret="")
+    assert _probe(client, None) == 422
+
+
+@pytest.mark.parametrize("configured", ["", "   "])
+def test_empty_configured_secret_is_rejected_on_a_public_deployment(
+    monkeypatch: pytest.MonkeyPatch, configured: str
+) -> None:
+    client = _agent_auth_client(
+        monkeypatch, agent_shared_secret=configured, base_domain="rudder.example.com"
+    )
+    # Even a header that matches the empty value exactly must not authenticate.
+    assert _probe(client, configured) == 401
+    assert _probe(client, "anything") == 401
+
+
+def test_empty_configured_secret_still_requires_a_match_locally(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Local Compose ships the secret blank on both sides; keep that working,
+    but any non-empty guess must still fail."""
+    client = _agent_auth_client(monkeypatch, agent_shared_secret="")
+    assert _probe(client, "") == 200
+    assert _probe(client, "secret") == 401
