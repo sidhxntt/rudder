@@ -253,13 +253,15 @@ def test_backup_identity_has_no_static_federation() -> None:
     assert "azurerm_user_assigned_identity.backup_identity_broker.id" in federations
 
 
-def test_broker_role_only_reads_and_writes_fics_on_the_backup_identity() -> None:
+def test_broker_role_only_reads_writes_and_deletes_fics_on_the_backup_identity() -> None:
     identity = _tf("identity.tf")
     role = _block(identity, "azurerm_role_definition", "backup_identity_broker")
     actions = re.findall(r'"(Microsoft\.[^"]+)"', role)
+    # delete: environment deletion unbinds, and the cap reclaim removes stale FICs.
     assert actions == [
         "Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials/read",
         "Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials/write",
+        "Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials/delete",
     ]
     assignment = _block(identity, "azurerm_role_assignment", "backup_identity_broker_fic_writer")
     assert (

@@ -443,6 +443,281 @@ async def test_kubernetes_namespace_teardown_failure_keeps_environment_for_retry
         assert api.closed is True
 
 
+# ---- backup identity unbind on environment deletion -------------------------
+
+
+class OrderedKubernetesApi(RecordingKubernetesApi):
+    """Records namespace calls into a list shared with the binder."""
+
+    def __init__(self, events: list[tuple[str, str]], **kwargs) -> None:
+        super().__init__(**kwargs)
+        self.events = events
+
+    async def delete_namespace(self, namespace: str) -> None:
+        self.events.append(("delete_namespace", namespace))
+        await super().delete_namespace(namespace)
+
+    async def namespace_exists(self, namespace: str) -> bool:
+        exists = await super().namespace_exists(namespace)
+        self.events.append(("namespace_exists" if exists else "namespace_gone", namespace))
+        return exists
+
+
+class RecordingBinder:
+    def __init__(
+        self,
+        events: list[tuple[str, str]],
+        *,
+        error: Exception | None = None,
+        hang: bool = False,
+    ) -> None:
+        self.events = events
+        self.error = error
+        self.hang = hang
+
+    async def ensure_cnpg_binding(self, *, namespace: str, service_account_name: str) -> None:
+        raise AssertionError("deletion never binds")
+
+    async def remove_cnpg_bindings(
+        self, *, namespace: str, service_account_name: str | None = None
+    ) -> int:
+        assert service_account_name is None  # the whole namespace
+        self.events.append(("unbind", namespace))
+        if self.hang:
+            await asyncio.Event().wait()
+        if self.error is not None:
+            raise self.error
+        return 1
+
+
+def _with_binder(monkeypatch, binder: RecordingBinder | None) -> list[Settings]:
+    asked: list[Settings] = []
+
+    def backup_identity_broker_from(settings: Settings) -> RecordingBinder | None:
+        asked.append(settings)
+        return binder
+
+    monkeypatch.setattr(environments, "backup_identity_broker_from", backup_identity_broker_from)
+    return asked
+
+
+class RecordingLog:
+    """Stands in for the module logger; other tests reconfigure logging."""
+
+    def __init__(self) -> None:
+        self.warnings: list[str] = []
+
+    def warning(self, message: str, *args, **_kwargs) -> None:
+        self.warnings.append(message % args)
+
+    def info(self, *_args, **_kwargs) -> None:
+        pass
+
+
+def _one_environment(session: Session) -> Environment:
+    user = User(email="owner@example.com", password_hash="x")
+    project = Project(name="shop", owner_id=user.id)
+    environment = Environment(project_id=project.id, name="production", is_production=True)
+    session.add_all([user, project, environment])
+    session.commit()
+    return environment
+
+
+async def test_environment_deletion_unbinds_the_backup_identity_after_the_namespace_is_gone(
+    engine, settings, monkeypatch
+):
+    kubernetes_settings = settings.model_copy(update={"runtime": "kubernetes"})
+    events: list[tuple[str, str]] = []
+    api = OrderedKubernetesApi(events, namespace_exists=[True, False])
+
+    async def load_kubernetes_client(_settings: Settings) -> OrderedKubernetesApi:
+        return api
+
+    monkeypatch.setattr(environments, "load_kubernetes_client", load_kubernetes_client)
+    asked = _with_binder(monkeypatch, RecordingBinder(events))
+
+    with Session(engine) as session:
+        environment = _one_environment(session)
+        await environments.delete_environment(
+            session, environment.id, agent=RecordingAgent(), settings=kubernetes_settings
+        )
+
+        namespace = f"{kubernetes_settings.kubernetes_namespace_prefix}-{environment.id.hex[:12]}"
+        # Unbind only once Kubernetes has confirmed the namespace is gone.
+        assert events == [
+            ("delete_namespace", namespace),
+            ("namespace_exists", namespace),
+            ("namespace_gone", namespace),
+            ("unbind", namespace),
+        ]
+        assert asked == [kubernetes_settings]
+        assert session.get(Environment, environment.id) is None
+
+
+@pytest.mark.parametrize(
+    "binder",
+    [
+        RecordingBinder([], error=RuntimeError("backup identity broker could not unbind")),
+        RecordingBinder([], error=ValueError("backup identity requires a Rudder namespace")),
+    ],
+)
+async def test_a_failed_unbind_is_logged_and_never_blocks_environment_deletion(
+    engine, settings, monkeypatch, binder
+):
+    kubernetes_settings = settings.model_copy(update={"runtime": "kubernetes"})
+    api = RecordingKubernetesApi()
+
+    async def load_kubernetes_client(_settings: Settings) -> RecordingKubernetesApi:
+        return api
+
+    monkeypatch.setattr(environments, "load_kubernetes_client", load_kubernetes_client)
+    _with_binder(monkeypatch, binder)
+    log = RecordingLog()
+    monkeypatch.setattr(environments, "log", log)
+
+    with Session(engine) as session:
+        environment = _one_environment(session)
+        await environments.delete_environment(
+            session, environment.id, agent=RecordingAgent(), settings=kubernetes_settings
+        )
+
+        assert binder.events  # it was attempted
+        assert session.get(Environment, environment.id) is None
+        assert len(log.warnings) == 1
+        assert log.warnings[0].startswith("could not unbind the backup identity")
+
+
+async def test_a_hanging_unbind_is_cut_off_and_deletion_continues(
+    engine, settings, monkeypatch
+):
+    kubernetes_settings = settings.model_copy(update={"runtime": "kubernetes"})
+    api = RecordingKubernetesApi()
+
+    async def load_kubernetes_client(_settings: Settings) -> RecordingKubernetesApi:
+        return api
+
+    monkeypatch.setattr(environments, "load_kubernetes_client", load_kubernetes_client)
+    monkeypatch.setattr(environments, "BACKUP_IDENTITY_UNBIND_TIMEOUT_SECONDS", 0.01)
+    binder = RecordingBinder([], hang=True)
+    _with_binder(monkeypatch, binder)
+    log = RecordingLog()
+    monkeypatch.setattr(environments, "log", log)
+
+    with Session(engine) as session:
+        environment = _one_environment(session)
+        await asyncio.wait_for(
+            environments.delete_environment(
+                session, environment.id, agent=RecordingAgent(), settings=kubernetes_settings
+            ),
+            timeout=5,
+        )
+
+        assert session.get(Environment, environment.id) is None
+        assert log.warnings and log.warnings[0].startswith("could not unbind the backup identity")
+
+
+async def test_a_broker_lookup_failure_never_blocks_environment_deletion(
+    engine, settings, monkeypatch
+):
+    kubernetes_settings = settings.model_copy(update={"runtime": "kubernetes"})
+    api = RecordingKubernetesApi()
+
+    async def load_kubernetes_client(_settings: Settings) -> RecordingKubernetesApi:
+        return api
+
+    def broken(_settings: Settings) -> None:
+        raise ValueError("Unsupported RUDDER_KUBERNETES_TARGET")
+
+    monkeypatch.setattr(environments, "load_kubernetes_client", load_kubernetes_client)
+    monkeypatch.setattr(environments, "backup_identity_broker_from", broken)
+
+    with Session(engine) as session:
+        environment = _one_environment(session)
+        await environments.delete_environment(
+            session, environment.id, agent=RecordingAgent(), settings=kubernetes_settings
+        )
+        assert session.get(Environment, environment.id) is None
+
+
+async def test_a_failed_namespace_teardown_keeps_the_backup_identity_bound(
+    engine, settings, monkeypatch
+):
+    """The environment survives for a retry, so its database keeps its binding."""
+
+    kubernetes_settings = settings.model_copy(update={"runtime": "kubernetes"})
+    events: list[tuple[str, str]] = []
+
+    async def load_kubernetes_client(_settings: Settings) -> FailingKubernetesApi:
+        return FailingKubernetesApi()
+
+    monkeypatch.setattr(environments, "load_kubernetes_client", load_kubernetes_client)
+    _with_binder(monkeypatch, RecordingBinder(events))
+
+    with Session(engine) as session:
+        environment = _one_environment(session)
+        with pytest.raises(RudderError):
+            await environments.delete_environment(
+                session, environment.id, agent=RecordingAgent(), settings=kubernetes_settings
+            )
+
+        assert events == []
+        assert session.get(Environment, environment.id) is not None
+
+
+async def test_kind_has_no_broker_so_deletion_skips_the_unbind(engine, settings, monkeypatch):
+    kubernetes_settings = settings.model_copy(update={"runtime": "kubernetes"})
+    assert kubernetes_settings.kubernetes_target == "kind"
+    assert environments.backup_identity_broker_from(kubernetes_settings) is None
+    api = RecordingKubernetesApi()
+
+    async def load_kubernetes_client(_settings: Settings) -> RecordingKubernetesApi:
+        return api
+
+    monkeypatch.setattr(environments, "load_kubernetes_client", load_kubernetes_client)
+
+    with Session(engine) as session:
+        environment = _one_environment(session)
+        await environments.delete_environment(
+            session, environment.id, agent=RecordingAgent(), settings=kubernetes_settings
+        )
+        assert session.get(Environment, environment.id) is None
+
+
+async def test_project_deletion_unbinds_every_environment_namespace(
+    engine, settings, monkeypatch
+):
+    kubernetes_settings = settings.model_copy(update={"runtime": "kubernetes"})
+    events: list[tuple[str, str]] = []
+    api = OrderedKubernetesApi(events)
+
+    async def load_kubernetes_client(_settings: Settings) -> OrderedKubernetesApi:
+        return api
+
+    monkeypatch.setattr(environments, "load_kubernetes_client", load_kubernetes_client)
+    _with_binder(monkeypatch, RecordingBinder(events))
+
+    with Session(engine) as session:
+        user = User(email="owner@example.com", password_hash="x")
+        project = Project(name="shop", owner_id=user.id)
+        production = Environment(project_id=project.id, name="production", is_production=True)
+        staging = Environment(project_id=project.id, name="staging")
+        session.add_all([user, project, production, staging])
+        session.commit()
+
+        await projects.delete_project(
+            session, project.id, agent=RecordingAgent(), settings=kubernetes_settings
+        )
+
+        prefix = kubernetes_settings.kubernetes_namespace_prefix
+        expected = {f"{prefix}-{production.id.hex[:12]}", f"{prefix}-{staging.id.hex[:12]}"}
+        assert {namespace for event, namespace in events if event == "unbind"} == expected
+        for namespace in expected:
+            assert events.index(("namespace_gone", namespace)) < events.index(
+                ("unbind", namespace)
+            )
+        assert session.get(Project, project.id) is None
+
+
 async def test_hanging_kubernetes_namespace_delete_returns_retryable_error_and_keeps_database(
     engine, settings, monkeypatch
 ):

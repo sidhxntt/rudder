@@ -1,8 +1,9 @@
 # AKS overlay of infra/kubernetes/platform/backup-identity-broker.yaml.
 # The broker adds one federated identity credential per environment to the
-# rudder-backup identity (ARM PUT .../federatedIdentityCredentials/<name>).
-# Its identity, rudder-backup-identity-broker, holds a custom role that can
-# only read and write FICs on that one identity (infra/azure/terraform/identity.tf).
+# rudder-backup identity (ARM PUT .../federatedIdentityCredentials/<name>) and
+# deletes it when the control plane deletes the environment. Its identity,
+# rudder-backup-identity-broker, holds a custom role that can only read, write
+# and delete FICs on that one identity (infra/azure/terraform/identity.tf).
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -14,6 +15,37 @@ metadata:
   annotations:
     azure.workload.identity/client-id: ${RUDDER_BACKUP_IDENTITY_BROKER_CLIENT_ID}
     azure.workload.identity/tenant-id: ${RUDDER_AZURE_TENANT_ID}
+---
+# At Azure's 20-FIC cap the broker reclaims the FIC of a deleted environment.
+# It tells deleted from live by reading the namespace, and needs nothing else
+# from the Kubernetes API: no list, no write, no other resource.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: rudder-backup-identity-broker
+  labels:
+    app.kubernetes.io/name: rudder-backup-identity-broker
+    app.kubernetes.io/part-of: rudder
+rules:
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: rudder-backup-identity-broker
+  labels:
+    app.kubernetes.io/name: rudder-backup-identity-broker
+    app.kubernetes.io/part-of: rudder
+subjects:
+  - kind: ServiceAccount
+    name: rudder-backup-identity-broker
+    namespace: rudder-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: rudder-backup-identity-broker
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -102,9 +134,11 @@ spec:
 ---
 # The broker is not public. Only control-plane Pods can request a binding.
 # Egress is DNS plus TCP/443 to Microsoft Entra ID (token exchange) and Azure
-# Resource Manager (FIC read and write). NetworkPolicy cannot name those
-# FQDNs, so 443 is open from this one identity only. Workload ID needs no
-# node-local metadata proxy, unlike GKE's 169.254.169.252:987/988.
+# Resource Manager (FIC read, write and delete). NetworkPolicy cannot name
+# those FQDNs, so 443 is open from this one identity only; the same rule
+# reaches the AKS API server, which listens on 443, for the namespace reads
+# the ClusterRole above allows. Workload ID needs no node-local metadata
+# proxy, unlike GKE's 169.254.169.252:987/988.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

@@ -78,6 +78,8 @@ class _Eks:
         self.page_size = page_size
         self.create_conflict: dict[str, Any] | None = None
         self.delete_missing = False
+        # Listed, but deleted by the other replica before the describe.
+        self.vanished: set[str] = set()
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -118,6 +120,12 @@ class _Eks:
             self.associations["a-new"] = created
             return httpx.Response(200, json={"association": created})
         association_id = path.removeprefix(BASE + "/")
+        if request.method == "GET" and association_id in self.vanished:
+            return httpx.Response(
+                404,
+                json={"message": "gone"},
+                headers={"x-amzn-ErrorType": "ResourceNotFoundException"},
+            )
         if request.method == "GET":
             return httpx.Response(200, json={"association": self.associations[association_id]})
         if request.method == "DELETE":
@@ -317,6 +325,45 @@ async def test_removal_tolerates_an_association_that_is_already_gone() -> None:
     assert deleted == 0
 
 
+@pytest.mark.asyncio
+async def test_removal_is_idempotent() -> None:
+    eks = _Eks(_association("a-1"), _association("a-3", role=OTHER_ROLE, sa="app"))
+    async with eks.client() as http:
+        first = await _broker(http).remove_cnpg_bindings(namespace=NAMESPACE)
+        calls_after_first = len(eks.calls())
+        second = await _broker(http).remove_cnpg_bindings(namespace=NAMESPACE)
+
+    assert (first, second) == (1, 0)
+    assert sorted(eks.associations) == ["a-3"]
+    # The second run lists and describes, and deletes nothing.
+    assert ("DELETE", f"{BASE}/a-1") not in eks.calls()[calls_after_first:]
+    assert all(method != "DELETE" for method, _ in eks.calls()[calls_after_first:])
+
+
+@pytest.mark.asyncio
+async def test_removal_of_one_service_account_leaves_the_others() -> None:
+    eks = _Eks(_association("a-1"), _association("a-2", sa="orders-db"))
+    async with eks.client() as http:
+        deleted = await _broker(http).remove_cnpg_bindings(
+            namespace=NAMESPACE, service_account_name="orders-db"
+        )
+
+    assert deleted == 1
+    assert sorted(eks.associations) == ["a-1"]
+
+
+@pytest.mark.asyncio
+async def test_removal_skips_an_association_deleted_between_list_and_describe() -> None:
+    eks = _Eks(_association("a-1"), _association("a-2", sa="orders-db"))
+    eks.vanished = {"a-1"}
+    async with eks.client() as http:
+        deleted = await _broker(http).remove_cnpg_bindings(namespace=NAMESPACE)
+
+    assert deleted == 1
+    assert ("DELETE", f"{BASE}/a-1") not in eks.calls()
+    assert ("DELETE", f"{BASE}/a-2") in eks.calls()
+
+
 # ------------------------------------------------------------ configuration
 
 
@@ -414,3 +461,23 @@ def test_the_broker_app_binds_on_eks(monkeypatch: pytest.MonkeyPatch) -> None:
     assert bound.json() == {"status": "bound"}
     assert refused.status_code == 422
     assert [item["roleArn"] for item in eks.associations.values()] == [ROLE]
+
+
+def test_the_broker_app_unbinds_on_eks(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name, value in _ENV.items():
+        monkeypatch.setenv(name, value)
+    eks = _Eks(_association("a-1"), _association("a-3", role=OTHER_ROLE, sa="app"))
+    monkeypatch.setattr(aws_api, "new_http_client", eks.client)
+    monkeypatch.setattr(aws_api, "_utc_now", lambda: NOW)
+
+    with TestClient(_app(monkeypatch)) as client:
+        first = client.delete(f"/internal/backup-identities/cloudnativepg/{NAMESPACE}")
+        again = client.delete(f"/internal/backup-identities/cloudnativepg/{NAMESPACE}")
+        refused = client.delete("/internal/backup-identities/cloudnativepg/kube-system")
+
+    assert first.status_code == 200
+    assert first.json() == {"status": "unbound", "removed": 1}
+    assert again.status_code == 200
+    assert again.json() == {"status": "unbound", "removed": 0}
+    assert refused.status_code == 422
+    assert sorted(eks.associations) == ["a-3"]

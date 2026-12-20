@@ -33,7 +33,7 @@ resource "azurerm_user_assigned_identity" "backup" {
 }
 
 # Deliberately separate from the runtime identity. It owns only the small
-# permission to add FICs to the backup identity.
+# permission to add and remove FICs on the backup identity.
 resource "azurerm_user_assigned_identity" "backup_identity_broker" {
   name                = "rudder-backup-identity-broker"
   location            = azurerm_resource_group.rudder.location
@@ -137,18 +137,21 @@ resource "azurerm_role_assignment" "backup_blob_contributor" {
 # Azure custom roles cannot list a single resource as an assignable scope, so
 # the definition is assignable in this resource group only, and the one
 # assignment below is scoped to the backup identity itself. The broker can
-# read and add FICs on rudder-backup and nothing else. It cannot delete FICs,
-# create identities, or grant roles. No control-plane or node identity holds
-# this role.
+# read, add and delete FICs on rudder-backup and nothing else. It deletes only
+# FICs it created (deterministic name, this cluster's issuer): a deleted
+# environment's, when the control plane unbinds it, or a stale one when the
+# identity is at Azure's 20-FIC cap. It cannot create identities or grant
+# roles. No control-plane or node identity holds this role.
 resource "azurerm_role_definition" "backup_identity_broker" {
   name        = "Rudder backup identity broker (${var.cluster_name})"
   scope       = azurerm_resource_group.rudder.id
-  description = "Read and add federated identity credentials on the dedicated CloudNativePG backup identity."
+  description = "Read, add and delete federated identity credentials on the dedicated CloudNativePG backup identity."
 
   permissions {
     actions = [
       "Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials/read",
       "Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials/write",
+      "Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials/delete",
     ]
     not_actions = []
   }

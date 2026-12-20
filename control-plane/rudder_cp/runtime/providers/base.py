@@ -82,9 +82,22 @@ class BackupObjectStore:
 
 
 class BackupIdentityBinder(Protocol):
-    """The existing HttpBackupIdentityBroker already satisfies this."""
+    """Bind and unbind a CNPG ServiceAccount to the backup identity.
+
+    The control plane's ``HttpBackupIdentityBroker`` and each provider's
+    broker-side class (GKE, EKS, AKS) satisfy this. Both methods validate the
+    namespace (``rudder-`` prefix, a DNS label) and ServiceAccount first.
+    Removal is idempotent: a binding that is already gone counts as removed.
+    """
 
     async def ensure_cnpg_binding(self, *, namespace: str, service_account_name: str) -> None: ...
+
+    async def remove_cnpg_bindings(
+        self, *, namespace: str, service_account_name: str | None = None
+    ) -> int:
+        """Remove Rudder's bindings in a deleted environment's namespace
+        (only that ServiceAccount's, when given); return how many."""
+        ...
 
 
 class CloudProvider(ABC):

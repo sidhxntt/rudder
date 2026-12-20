@@ -27,8 +27,7 @@ from typing import ClassVar, Protocol
 import httpx
 
 from rudder_cp.config import KubernetesTarget, Settings
-from rudder_cp.runtime.backup_identity import HttpBackupIdentityBroker
-from rudder_cp.runtime.models import dns_label
+from rudder_cp.runtime.backup_identity import HttpBackupIdentityBroker, check_binding_request
 from rudder_cp.runtime.providers import azure_api
 from rudder_cp.runtime.providers.base import (
     BackupIdentityBinder,
@@ -325,10 +324,12 @@ class AksBackupIdentityBroker:
     """Broker-side FIC writer for the one dedicated backup identity.
 
     Each environment's CNPG ServiceAccount gets one FIC on the backup
-    identity. Azure allows at most 20, so at the limit the broker reclaims the
-    FIC of an environment whose namespace no longer exists (only FICs it
-    created itself, for this cluster's issuer). If it cannot (no stale FIC,
-    or it lacks the permission), it fails closed with a clear error.
+    identity, and environment deletion removes it again
+    (``remove_cnpg_bindings``). Azure allows at most 20, so at the limit the
+    broker also reclaims the FIC of an environment whose namespace no longer
+    exists (only FICs it created itself, for this cluster's issuer): the
+    backstop for a removal that failed. If it cannot (no stale FIC, or it
+    lacks the permission), it fails closed with a clear error.
     """
 
     def __init__(
@@ -351,12 +352,7 @@ class AksBackupIdentityBroker:
     async def ensure_cnpg_binding(self, *, namespace: str, service_account_name: str) -> None:
         """Trust exactly one generated environment ServiceAccount."""
 
-        if not namespace.startswith("rudder-"):
-            raise ValueError("backup identity requires a Rudder environment namespace")
-        if dns_label(service_account_name) != service_account_name:
-            raise ValueError("backup identity requires a generated PostgreSQL ServiceAccount")
-        if dns_label(namespace) != namespace:
-            raise ValueError("backup identity requires a Rudder environment namespace")
+        check_binding_request(namespace, service_account_name)
 
         desired = azure_api.FederatedCredential(
             name=federated_credential_name(namespace, service_account_name),
@@ -370,6 +366,74 @@ class AksBackupIdentityBroker:
             else:
                 async with httpx.AsyncClient(timeout=10.0) as http:
                     await self._bind(desired, http)
+
+    async def remove_cnpg_bindings(
+        self, *, namespace: str, service_account_name: str | None = None
+    ) -> int:
+        """Delete the FICs of one deleted environment; return how many.
+
+        Called through the broker's DELETE route once the control plane has
+        deleted the namespace, so FICs do not pile up toward Azure's 20 per
+        identity. Only FICs this broker created for this cluster are deleted:
+        the deterministic ``rudder-<sha256(namespace/sa)[:16]>`` name for that
+        exact subject, and this cluster's issuer. Idempotent: a FIC that is
+        already gone (404) counts as deleted. Reclaiming at the cap remains
+        the backstop when this call fails or never ran.
+        """
+
+        check_binding_request(namespace, service_account_name)
+        async with _write_lock():
+            if self.http is not None:
+                return await self._unbind(namespace, service_account_name, self.http)
+            async with httpx.AsyncClient(timeout=10.0) as http:
+                return await self._unbind(namespace, service_account_name, http)
+
+    async def _unbind(
+        self, namespace: str, service_account_name: str | None, http: httpx.AsyncClient
+    ) -> int:
+        token = await self.token_provider(http)
+        existing = await azure_api.list_federated_credentials(
+            self.identity, access_token=token, http=http
+        )
+        targets = []
+        for item in self._reclaimable(existing):
+            subject = _SUBJECT.fullmatch(item.subject)
+            assert subject is not None
+            if subject["namespace"] == namespace and (
+                service_account_name is None or subject["account"] == service_account_name
+            ):
+                targets.append(item)
+        deleted = 0
+        for item in sorted(targets, key=lambda c: c.name):
+            await self._delete_with_retry(item.name, token, http)
+            deleted += 1
+            logger.info(
+                "removed federated credential %s of deleted namespace %s on %s",
+                item.name,
+                namespace,
+                self.identity.name,
+            )
+        return deleted
+
+    async def _delete_with_retry(self, name: str, token: str, http: httpx.AsyncClient) -> None:
+        attempts = len(_RETRY_DELAYS_SECONDS) + 1
+        for attempt in range(attempts):
+            try:
+                await azure_api.delete_federated_credential(
+                    self.identity, name, access_token=token, http=http
+                )
+                return
+            except azure_api.AzureApiError as exc:
+                if exc.status_code in (409, 429) and attempt + 1 < attempts:
+                    await self.sleep(_RETRY_DELAYS_SECONDS[attempt])
+                    continue
+                if exc.status_code == 403:
+                    raise RuntimeError(
+                        f"The backup identity broker may not delete federated credential "
+                        f"{name}: its role needs Microsoft.ManagedIdentity/"
+                        "userAssignedIdentities/federatedIdentityCredentials/delete."
+                    ) from exc
+                raise
 
     async def _bind(self, desired: azure_api.FederatedCredential, http: httpx.AsyncClient) -> None:
         token = await self.token_provider(http)

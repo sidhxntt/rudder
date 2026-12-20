@@ -52,7 +52,9 @@ remain private.
   secrets never belong in Terraform values, Git, shell history, or logs.
 - CNPG backup identity binding is brokered: the control plane cannot directly
   write IAM policy; a private broker validates generated namespace/service
-  account bindings before granting the narrow workload identity.
+  account bindings before granting the narrow workload identity. Deleting an
+  environment asks the same broker to remove that namespace's binding once
+  the namespace is gone (best effort; it never blocks the deletion).
 
 ## Stateful data and operational design
 

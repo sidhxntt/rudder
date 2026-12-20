@@ -321,10 +321,11 @@ resource "aws_iam_role_policy" "backup" {
 }
 
 # The broker is deliberately separate from the control-plane runtime. It can
-# create and read Pod Identity associations on this one cluster and pass only
-# the backup role, and only to EKS Pod Identity. It never writes IAM policy.
-# The broker code fixes the role and refuses namespaces without the rudder-
-# prefix; its NetworkPolicy admits only the control plane.
+# create, read and delete Pod Identity associations on this one cluster and
+# pass only the backup role, and only to EKS Pod Identity. It never writes IAM
+# policy. The broker code fixes the role, deletes only associations that use
+# it (when the control plane deletes an environment), and refuses namespaces
+# without the rudder- prefix; its NetworkPolicy admits only the control plane.
 data "aws_iam_policy_document" "backup_identity_broker" {
   statement {
     sid    = "PodIdentityAssociationsOnThisCluster"
@@ -340,6 +341,15 @@ data "aws_iam_policy_document" "backup_identity_broker" {
     sid       = "DescribeAssociationsOnThisCluster"
     effect    = "Allow"
     actions   = ["eks:DescribePodIdentityAssociation"]
+    resources = ["arn:${local.partition}:eks:${var.region}:${local.account_id}:podidentityassociation/${var.cluster_name}/*"]
+  }
+
+  # Environment deletion: the broker removes the backup-role associations of
+  # a deleted namespace so they do not accumulate toward the cluster quota.
+  statement {
+    sid       = "DeleteAssociationsOnThisCluster"
+    effect    = "Allow"
+    actions   = ["eks:DeletePodIdentityAssociation"]
     resources = ["arn:${local.partition}:eks:${var.region}:${local.account_id}:podidentityassociation/${var.cluster_name}/*"]
   }
 

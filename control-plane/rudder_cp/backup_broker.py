@@ -1,18 +1,27 @@
 """Private, separately-authorised backup identity broker.
 
 This app runs in its own Pod and is the sole Rudder workload permitted to add
-per-environment workload identity bindings for CloudNativePG backups (on GKE:
-Workload Identity members on the dedicated backup GSA).  It has no public
-Service or Ingress; a NetworkPolicy admits only the control plane.
+and remove per-environment workload identity bindings for CloudNativePG
+backups (GKE: Workload Identity members on the dedicated backup GSA; EKS: Pod
+Identity associations with the backup role; AKS: federated identity
+credentials on the backup identity).  It has no public Service or Ingress; a
+NetworkPolicy admits only the control plane.
 
-The target comes from ``RUDDER_KUBERNETES_TARGET`` and defaults to ``gke``,
-the only broker the platform manifests deploy today.
+Both routes apply the same guards before any cloud call: the namespace must
+be a ``rudder-`` environment namespace and a DNS label, and the ServiceAccount
+a DNS label.  The control plane calls DELETE after it has deleted an
+environment's namespace; removal is idempotent.
+
+The target comes from ``RUDDER_KUBERNETES_TARGET`` and defaults to ``gke``:
+the shared platform manifest sets none, while the EKS and AKS overlays set
+their own.
 """
 
 from __future__ import annotations
 
 import os
 from collections.abc import Callable
+from typing import TYPE_CHECKING
 
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
@@ -20,8 +29,12 @@ from pydantic import BaseModel
 from rudder_cp.runtime.backup_identity import (
     GoogleIamPolicyApi,
     MetadataGoogleIamPolicyApi,
+    check_binding_request,
 )
 from rudder_cp.runtime.providers import broker_for_target
+
+if TYPE_CHECKING:
+    from rudder_cp.runtime.providers.base import BackupIdentityBinder
 
 
 class CloudNativePgBindingRequest(BaseModel):
@@ -53,8 +66,7 @@ def create_backup_identity_broker_app(
     async def healthz() -> dict[str, str]:
         return {"status": "ok"}
 
-    @app.post("/internal/backup-identities/cloudnativepg", tags=["internal"])
-    async def bind_cloudnativepg(request: CloudNativePgBindingRequest) -> dict[str, str]:
+    def configured_broker() -> BackupIdentityBinder:
         try:
             broker = broker_for_target(
                 target,
@@ -67,6 +79,18 @@ def create_backup_identity_broker_app(
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         if broker is None:
             raise HTTPException(status_code=503, detail="backup identity broker is not configured")
+        return broker
+
+    def guard(namespace: str, service_account_name: str | None) -> None:
+        try:
+            check_binding_request(namespace, service_account_name)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/internal/backup-identities/cloudnativepg", tags=["internal"])
+    async def bind_cloudnativepg(request: CloudNativePgBindingRequest) -> dict[str, str]:
+        guard(request.namespace, request.service_account_name)
+        broker = configured_broker()
         try:
             await broker.ensure_cnpg_binding(
                 namespace=request.namespace,
@@ -75,6 +99,23 @@ def create_backup_identity_broker_app(
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return {"status": "bound"}
+
+    @app.delete("/internal/backup-identities/cloudnativepg/{namespace}", tags=["internal"])
+    async def unbind_cloudnativepg(
+        namespace: str, service_account_name: str | None = None
+    ) -> dict[str, str | int]:
+        """Remove a deleted environment's bindings (one ServiceAccount's, if
+        given). Idempotent: nothing left to remove still answers 200."""
+
+        guard(namespace, service_account_name)
+        broker = configured_broker()
+        try:
+            removed = await broker.remove_cnpg_bindings(
+                namespace=namespace, service_account_name=service_account_name
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {"status": "unbound", "removed": removed}
 
     return app
 

@@ -474,6 +474,19 @@ enabling it through reviewed Terraform:
 - Backups require periodic restore and point-in-time recovery drills.
 - Namespace deletion remains time-bounded and retryable while Kubernetes
   finalizers or resources still exist.
+- Once Kubernetes confirms an environment's namespace is gone, the control
+  plane asks the backup identity broker to remove that namespace's
+  `roles/iam.workloadIdentityUser` members from the backup GSA's IAM policy.
+  Without this, the policy would gain one member per environment ever
+  created. The broker removes only members of this project's workload pool
+  in exactly that namespace, and writes nothing when none match. The call is
+  best effort and never blocks the deletion: on failure, the control plane
+  logs `could not unbind the backup identity of deleted namespace ...` and the
+  broker Pod's logs hold the IAM error. Nothing reclaims a leftover member
+  later. It grants nothing to a live workload, because namespace names embed
+  the environment ID and are never reused, but it stays in the policy until
+  you remove it by hand. The broker's existing `iam.serviceAccounts.setIamPolicy`
+  permission covers removal, so no IAM change is needed.
 - Node drain must respect CloudNativePG and PodDisruptionBudget behavior.
 - Alert policies are not an alerting service until notification channels are
   configured and exercised.
@@ -514,7 +527,7 @@ What it cannot prove, and what covers it instead:
 
 | Not emulated | Why | Covered by |
 | --- | --- | --- |
-| Workload Identity token exchange and GCS IAM | The emulator accepts anonymous requests; the GKE metadata server cannot run on Kind | `tests/test_gke_backup_broker.py` (broker binds only the environment's `postgres` KSA, idempotent, private endpoint), `tests/test_gke_backup_identity_contract.py` (Terraform/RBAC scope), and the recorded GKE drills in the Phase 4 evidence |
+| Workload Identity token exchange and GCS IAM | The emulator accepts anonymous requests; the GKE metadata server cannot run on Kind | `tests/test_gke_backup_broker.py` (broker binds only the environment's `postgres` KSA, removes a deleted namespace's members, idempotent, private endpoint), `tests/test_gke_backup_identity_contract.py` (Terraform/RBAC scope), and the recorded GKE drills in the Phase 4 evidence |
 | `kubernetes_target == "gke"` gating and the identity broker call | `runtime_settings_from` enables GCS only for GKE with a verified identity; the drill builds settings directly and skips the broker | `tests/test_gke_backup_settings.py` (GKE rejects static S3 keys and requires identity readiness and the private broker) |
 | TLS to `storage.googleapis.com` and real GCS semantics | The emulator is HTTP and only approximates the JSON API | Phase 4 GKE evidence; repeat a real restore drill after resuming GKE |
 

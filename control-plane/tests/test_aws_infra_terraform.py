@@ -340,17 +340,27 @@ def test_backup_role_is_scoped_to_its_namespace_prefix() -> None:
     assert '"s3:*"' not in backup
 
 
-def test_broker_can_only_bind_the_backup_role_on_this_cluster() -> None:
+def test_broker_can_only_bind_and_unbind_the_backup_role_on_this_cluster() -> None:
     broker = _block(_read("identity.tf"), 'data "aws_iam_policy_document" "backup_identity_broker"')
 
     for action in (
         "eks:CreatePodIdentityAssociation",
         "eks:ListPodIdentityAssociations",
         "eks:DescribePodIdentityAssociation",
+        "eks:DeletePodIdentityAssociation",
     ):
         assert f'"{action}"' in broker
     assert "aws_eks_cluster.rudder.arn" in broker
     assert ":podidentityassociation/${var.cluster_name}/*" in broker
+    # Environment deletion: delete only associations on this cluster, never
+    # cluster-wide or account-wide.
+    delete = broker[broker.index('sid       = "DeleteAssociationsOnThisCluster"') :]
+    delete = delete[: delete.index("\n  }")]
+    assert '"eks:DeletePodIdentityAssociation"' in delete
+    assert (
+        'resources = ["arn:${local.partition}:eks:${var.region}:${local.account_id}:'
+        'podidentityassociation/${var.cluster_name}/*"]'
+    ) in delete
     assert '"iam:PassRole"' in broker
     assert "resources = [aws_iam_role.backup.arn]" in broker
     assert 'variable = "iam:PassedToService"' in broker
