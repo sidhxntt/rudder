@@ -79,7 +79,7 @@ separately; the scripts above work without them.
 | Component | Kubernetes ServiceAccount | IAM role (Pod Identity) | Can do |
 |---|---|---|---|
 | Control plane | `rudder-system/rudder-control-plane` | `<cluster>-runtime` | ECR auth token; push, pull, `CreateRepository`, `DescribeRepositories` on `repository/rudder/*` |
-| Backup broker | `rudder-system/rudder-backup-identity-broker` | `<cluster>-backup-identity-broker` | Create, list and describe Pod Identity associations on this cluster; `iam:PassRole` on the backup role only, to `pods.eks.amazonaws.com` only |
+| Backup broker | `rudder-system/rudder-backup-identity-broker` | `<cluster>-backup-identity-broker` | Create, list, describe and delete Pod Identity associations on this cluster; `iam:PassRole` on the backup role only, to `pods.eks.amazonaws.com` only |
 | CNPG backups (per environment) | `<rudder-env-ns>/<cnpg-cluster>` (association made by the broker) | `<cluster>-backup` | S3 list, get, put and delete only below `rudder/<own namespace>/`, enforced with the `kubernetes-namespace` session tag |
 | cert-manager | `cert-manager/cert-manager` | `<cluster>-cert-manager` | TXT records in the Rudder hosted zone |
 | ExternalDNS | `external-dns/external-dns` | `<cluster>-external-dns` | Records in the Rudder hosted zone; list zones |
@@ -302,6 +302,41 @@ noncurrent versions under the `rudder/` prefix, where CloudNativePG writes,
 after `backup_retention_days` (default 35, minimum 7). Each PostgreSQL
 cluster's own `retentionPolicy` prunes the current backups.
 
+### Pod Identity associations and environment deletion
+
+The broker creates one Pod Identity association per environment
+ServiceAccount, all with the shared backup role. EKS limits the number of
+associations per cluster, so they must not outlive their environments. When
+an environment is deleted, the control plane waits until Kubernetes confirms
+the namespace is gone, then asks the broker to remove the associations in
+that namespace. The broker deletes only associations that use the backup
+role, and leaves any other association in the namespace alone. An
+association that is already gone (404) counts as deleted, so a repeated call
+is harmless. The broker role's `eks:DeletePodIdentityAssociation` is scoped to
+`podidentityassociation/<cluster>/*`.
+
+The call is best effort and never blocks the deletion. If it fails, the
+control plane logs `could not unbind the backup identity of deleted namespace
+...` and finishes deleting the environment. The broker Pod's own logs hold the
+AWS error:
+
+```bash
+kubectl -n rudder-system logs deployment/rudder-backup-identity-broker --since=1h   # read-only
+```
+
+Nothing reclaims a leftover association later. Binding stays safe regardless:
+the broker reuses an existing association with the backup role and never
+overwrites one with another role. To find leftovers, list the associations of
+`rudder-*` namespaces that no longer exist in the cluster, and delete them by
+hand (**run by the owner only**):
+
+```bash
+aws eks list-pod-identity-associations --cluster-name "$RUDDER_EKS_CLUSTER"   # read-only
+kubectl get namespaces -o name | grep '/rudder-'                               # read-only
+aws eks delete-pod-identity-association --cluster-name "$RUDDER_EKS_CLUSTER" \
+  --association-id <association-id>
+```
+
 ## BuildKit certificate rotation
 
 `buildkitd` reads its key pair and CA once at start-up and does not reload
@@ -472,7 +507,8 @@ These are the first items for the owner-run paid session, in order:
    [multi-cloud.md](multi-cloud.md) section 8.
 3. That IMDS hop limit 1 blocks Pods from node credentials while the EBS CSI
    node plugin still starts.
-4. That `CreatePodIdentityAssociation` succeeds with the broker policy as
+4. That `CreatePodIdentityAssociation` and, on environment deletion,
+   `DeletePodIdentityAssociation` succeed with the broker policy as
    written. The AWS Service Authorization Reference also lists
    `iam:PassWorkloadIdentityTemplate` as a possible dependent action; add it
    only if the call is denied without it.

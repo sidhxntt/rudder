@@ -239,8 +239,10 @@ then may any document call AKS Verified.
 Items that only a paid session can prove: that the FICs federate; that the
 barman-cloud image's `azure-identity` uses Workload ID for
 `inheritFromAzureAD`; how Cilium treats the API-server `/32` egress rule; how
-long a new FIC takes to propagate; and the load balancer, DNS delegation and
-quota behaviour.
+long a new FIC takes to propagate; that deleting an environment removes its
+FIC with the broker's custom role, and that the broker can read namespaces
+through the AKS API server under its NetworkPolicy; and the load balancer,
+DNS delegation and quota behaviour.
 
 ### 9. Teardown (same day; deletes resources)
 
@@ -323,11 +325,48 @@ without it to restore the lock.
 
 Azure allows at most **20 federated identity credentials per managed
 identity**. The backup broker adds one FIC per environment that has managed
-PostgreSQL to the single `rudder-backup` identity
-(`rudder-<sha256(namespace/sa)[:16]>`). A twenty-first such environment fails
-closed with a "backup identity capacity reached" error. The broker never
-deletes FICs, and its role cannot, so FICs for deleted environments stay until
-the owner removes them:
+PostgreSQL to the single `rudder-backup` identity, named
+`rudder-<sha256(namespace/sa)[:16]>`. Two mechanisms keep that count down:
+
+- **Unbind on delete.** When an environment is deleted, the control plane
+  first waits until Kubernetes confirms the namespace is gone, then asks the
+  broker to delete that namespace's FICs. The broker deletes only FICs it
+  created: the deterministic name for that exact subject, with this cluster's
+  OIDC issuer. A FIC that is already gone counts as deleted, so a repeated
+  call is harmless. The call is best effort. If it fails, the control plane
+  logs `could not unbind the backup identity of deleted namespace ...` and
+  finishes deleting the environment anyway.
+- **Reclaim at the cap.** If a twenty-first environment needs a FIC, the
+  broker looks for a Rudder-created FIC whose namespace no longer exists,
+  deletes it, and then adds the new one. This covers an unbind that failed or
+  never ran. To tell a deleted environment from a live one, the broker reads
+  namespaces, which is allowed by its `rudder-backup-identity-broker`
+  ClusterRole (`get` on `namespaces` and nothing else).
+
+Both need the `.../federatedIdentityCredentials/delete` action, which the
+broker's custom role has (`infra/azure/terraform/identity.tf`). If every FIC
+belongs to a live environment or was made by hand, binding fails closed with
+"Azure backup identity capacity reached".
+
+**Where the errors appear.** The capacity error, and any FIC delete or
+throttling error, appears in the **broker Pod's logs**. The deploy log and
+the control plane only say that the backup identity broker "could not bind
+the CNPG service account":
+
+```bash
+kubectl -n rudder-system logs deployment/rudder-backup-identity-broker --since=1h   # read-only
+```
+
+**Timing.** The broker retries a FIC write or delete that Azure rejects with
+409 (a concurrent write on the identity) or 429 (throttling), waiting 1, 2
+and 4 seconds: about 7 seconds in all. The control plane's HTTP timeout for a
+broker call is 10 seconds, and the whole unbind call is capped at 15 seconds.
+A heavily throttled identity can therefore still time out. On a bind, the
+deploy fails and can be retried. On an unbind, the FIC is left behind for
+reclaim at the cap.
+
+To inspect the FICs, or to remove one by hand (for example one you made
+yourself, which the broker never touches):
 
 ```bash
 az identity federated-credential list --identity-name rudder-backup \
@@ -336,7 +375,9 @@ az identity federated-credential delete --identity-name rudder-backup \
   --resource-group "$RUDDER_AZURE_RESOURCE_GROUP" --name <stale-fic-name> --yes
 ```
 
-Sharding across several backup identities is a future change.
+Twenty environments with managed PostgreSQL that exist at the same time are
+still the hard limit. Sharding across several backup identities is a future
+change.
 
 ### BuildKit certificate renewal
 
