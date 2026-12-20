@@ -20,7 +20,9 @@ The design chose **attach mode**: Terraform provisions one shared regional
 cluster and Rudder consumes it, owning namespaces and workloads rather than
 creating/upgrading clusters or node pools. The attach-mode decision is
 explained in the [architecture guide](../architecture.md). This was faster and lower risk than self-service
-provisioning, while keeping an eventual EKS/AKS path viable.
+provisioning, while keeping an eventual EKS/AKS path viable. That path now
+exists in code: EKS and AKS providers and Terraform foundations are
+Implemented (contract-tested), not Verified (see [multi-cloud](../multi-cloud.md)).
 
 ## Architecture implemented
 
@@ -118,6 +120,13 @@ on Kind against a storage emulator; it cannot exercise Workload Identity or
 IAM, see [GKE operations](../gke-operations.md#local-gcs-backup-drill-no-gke-no-cost));
 configure alert
 notification channels; and create the dedicated workloads pool only after the
-authoritative quota gate passes. AWS and Azure mappings must preserve the
-Kubernetes resource contract while replacing the registry, identity, DNS, and
-object-storage seams—those mappings are documented outside this phase.
+authoritative quota gate passes. The AWS and Azure providers preserve the
+Kubernetes resource contract while replacing the registry, build, identity,
+DNS, and object-storage seams; they are Implemented, not Verified, and are
+documented in [multi-cloud](../multi-cloud.md),
+[EKS operations](../eks-operations.md), and
+[AKS operations](../aks-operations.md). Since this evidence was recorded, the
+GKE code path has moved behind the `CloudProvider` interface; it is
+contract-tested against the earlier behavior and waits for live
+re-verification at the next
+[resume](../gke-operations.md#resume-checklist-one-paid-session).

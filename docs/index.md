@@ -10,8 +10,11 @@ The documentation is deliberately candid about evidence:
 - **Verified**: a test, evidence record, or documented acceptance run supports the
   claim. Read the cited verification rather than treating the label as a blanket
   production guarantee.
-- **Planned / mapped**: a future design, including AWS/Azure provider mapping;
-  it is not an existing deployment.
+- **Implemented (contract-tested), not Verified**: the code and infrastructure
+  exist and pass offline tests, but have never run against the real service.
+  The EKS (AWS) and AKS (Azure) providers carry this label.
+- **Planned / mapped**: a future design, such as hardened multi-tenancy; it is
+  not an existing deployment.
 
 ## Current status
 
@@ -22,6 +25,34 @@ development target. To tear down or resume GKE, follow
 [GKE operations: Pausing and resuming GKE](gke-operations.md#pausing-and-resuming-gke).
 To bring GKE back for one paid re-verification and pause it again, use the
 [Resume checklist (one paid session)](gke-operations.md#resume-checklist-one-paid-session).
+
+| Target or capability | Status |
+|---|---|
+| Kind (local) | **Verified**: [2026-12-20](evidence/kind-local-2026-12-20.md) and [2026-12-21](evidence/kind-local-2026-12-21.md) |
+| GKE | **Verified (historical, through 2026-08-15)**; paused for cost; resume via the checklist above |
+| EKS (AWS) | **Implemented (contract-tested), not Verified**: [EKS operations](eks-operations.md) |
+| AKS (Azure) | **Implemented (contract-tested), not Verified**: [AKS operations](aks-operations.md) |
+| Rootless BuildKit for EKS/AKS | **Implemented and contract-tested**; not run on a cloud |
+| Database restore | CloudNativePG point-in-time recovery **Verified on Kind**; there is **no product restore API** (the endpoint returns `422`) |
+
+Multi-tenancy, an HA control plane, and autoscaling beyond workload-level HPA
+are not built.
+
+### Open owner decisions
+
+These are recorded, not decided:
+
+- Whether `DESIGN.md` (a dark console design system) or the warm-paper/Tessel
+  homepage in `web/components/rudder-hero.tsx` is the source of truth for the
+  public site's design.
+- What to do with the uncommitted local deletion of `PRODUCT.md`.
+- Which Helm chart versions to pin for the next GKE resume; they are not
+  recorded in the repository.
+- Whether to make the gitleaks check a required status check in branch
+  protection.
+- Running `scripts/gcp-leftovers.sh`, `scripts/aws-leftovers.sh`, and
+  `scripts/azure-leftovers.sh` (read-only, owner credentials) to confirm that
+  no cloud resource still bills.
 
 ## GitHub Wiki publication
 
@@ -34,16 +65,17 @@ render and push updates without maintaining a second hand-edited copy.
 
 1. [Overview](overview.md) — what Rudder is, the problem it addresses, its
    concepts, and the vocabulary used everywhere else.
-2. [Architecture](architecture.md) — desired state, runtime adapters, source
-   to release flow, security boundaries, and GCP topology.
+2. [Architecture](architecture.md) — desired state, runtime adapters, the
+   cloud-provider seam, source to release flow, security boundaries, and cloud
+   foundations.
 3. [Features](features.md) — manual/automatic deployment, Railway-style UI,
    Vercel-style release URLs, CLI, Advisor, Ask Rudder, and observability.
 4. [Engineering challenges](engineering-challenges.md) — the principal problem
    in every phase, why it was difficult, how it was solved, and what remains.
 5. [Technology stack](tech-stack.md) — what each component does and why it was
    selected.
-6. [Configuration](configuration.md) — local, GitHub, runtime, GKE, backup,
-   CLI, and optional AI settings.
+6. [Configuration](configuration.md) — local, GitHub, runtime, GKE, EKS, AKS,
+   BuildKit, backup, CLI, and optional AI settings.
 7. [GKE operations](gke-operations.md) — preflight, provisioning boundary,
    bootstrap, verification, capacity, recovery, and pausing/resuming GKE for
    cost (the controlled beta is paused; Kind is the active target).
@@ -59,12 +91,14 @@ render and push updates without maintaining a second hand-edited copy.
 |---|---|
 | Project overview | Canonical goal, data model, interfaces, non-goals, and original acceptance decisions, consolidated in this documentation set. |
 | [Engineering challenges](engineering-challenges.md) | Plain-language Phase 0–9 problems, treatments, evidence, and remaining boundaries. |
-| [Configuration](configuration.md) | Local, GitHub, Advisor/OpenAI, Kind, GKE, backup, and CLI settings. |
+| [Configuration](configuration.md) | Local, GitHub, Advisor/OpenAI, Kind, GKE, EKS, AKS, BuildKit, backup, and CLI settings. |
 | [GKE operations](gke-operations.md) | GCP landing-zone preflight, Terraform boundary, bootstrap, verification, capacity, and recovery. |
+| [EKS operations](eks-operations.md) | Owner-run AWS foundation, bootstrap, verification, teardown, and leftovers check. Implemented, not Verified. |
+| [AKS operations](aks-operations.md) | Owner-run Azure foundation, bootstrap, verification, teardown, and leftovers check. Implemented, not Verified. |
 | [Phase 4 evidence](evidence/phase-4-controlled-beta.md) | Dated controlled-beta acceptance evidence and remaining gates. |
 | [Kind local evidence (2026-12-20)](evidence/kind-local-2026-12-20.md) | Dated end-to-end `make verify-kind` run on a fresh arm64 Kind cluster, and what it did not prove. |
 | [Kind local evidence (2026-12-21)](evidence/kind-local-2026-12-21.md) | Fresh `make verify-kind` run adding a CNPG point-in-time recovery from the MinIO backup, plus the `make verify-kind-gcs` emulator drill; Rudder itself has no restore API. |
-| [Multi-cloud mapping](multi-cloud.md) | GCP-as-reference mapping to AWS/Azure; explicitly planned, not provisioned adapters. |
+| [Multi-cloud mapping](multi-cloud.md) | Status by target, the GCP reference, the EKS and AKS providers (Implemented, not Verified), and the `CloudProvider` interface. |
 | Architecture decisions | Why key alternatives such as WireGuard and direct cluster ownership were rejected; see the Phase 2–4 narratives. |
 | Operational handoff | GKE operational context is consolidated in the Phase 4 and multi-cloud narratives. |
 
@@ -100,6 +134,8 @@ point-in-time evidence rather than a blanket production guarantee.
 - [Phase 3 Kubernetes runtime](phases/phase-3.md)
 - [Phase 4 GKE landing zone](phases/phase-4.md)
 - [GKE operations](gke-operations.md)
+- [EKS operations](eks-operations.md) (Implemented, not Verified)
+- [AKS operations](aks-operations.md) (Implemented, not Verified)
 - [Phase 4 controlled-beta evidence](evidence/phase-4-controlled-beta.md)
 - [Kind local evidence, 2026-12-20](evidence/kind-local-2026-12-20.md)
 - [Kind local evidence, 2026-12-21](evidence/kind-local-2026-12-21.md)
@@ -123,6 +159,14 @@ point-in-time evidence rather than a blanket production guarantee.
 | Pausing GKE for cost and confirming nothing still bills | [Pausing and resuming GKE](gke-operations.md#pausing-and-resuming-gke) and `scripts/gcp-leftovers.sh` |
 | Resuming GKE for one paid session, re-verifying it, and pausing it again | [Resume checklist (one paid session)](gke-operations.md#resume-checklist-one-paid-session) |
 | What transfers to AWS or Azure | [Multi-cloud mapping](multi-cloud.md) |
+| How one control plane supports Kind, GKE, EKS, and AKS | [Architecture: the cloud-provider seam](architecture.md#the-cloud-provider-seam) and [the cloud-provider interface](multi-cloud.md#7-the-cloud-provider-interface) |
+| Running Rudder on AWS (owner-run, Implemented, not Verified) | [EKS operations](eks-operations.md) and [Configuration: EKS](configuration.md#eks-aws) |
+| Running Rudder on Azure (owner-run, Implemented, not Verified) | [AKS operations](aks-operations.md) and [Configuration: AKS](configuration.md#aks-azure) |
+| In-cluster BuildKit and its mTLS settings | [Configuration: BuildKit mTLS](configuration.md#buildkit-mtls-eks-and-aks) |
+| Confirming that no cloud resource still bills | `scripts/gcp-leftovers.sh`, `scripts/aws-leftovers.sh`, and `scripts/azure-leftovers.sh`; see [GKE](gke-operations.md#pausing-and-resuming-gke), [EKS](eks-operations.md#leftovers-check), and [AKS](aks-operations.md#10-leftovers-read-only) operations |
+| Database backups, restore drills, and why there is no restore API | [Configuration: Backups](configuration.md#backups) and [Phase 3](phases/phase-3.md#database-restore-drill-2026-12-21) |
+| The backup identity broker and its bind/unbind routes | [Architecture: the backup identity broker](architecture.md#the-backup-identity-broker) |
+| `make kind-control-plane` or `make verify-kind` stopping on a stale kube context | [Configuration: Runtime selection](configuration.md#runtime-selection) and the [Kind runtime README](../infra/kind/README.md) |
 
 ## Documentation maintenance rule
 

@@ -36,7 +36,8 @@ cd ../rudder.wiki
 git status
 git add Home.md Overview.md Architecture.md Features.md Engineering-Challenges.md Technology-Stack.md \
   Engineering-Implementation-Guide.md Wiki-Publishing.md \
-  Configuration.md GKE-Operations.md Phase-4-Evidence.md Multi-Cloud.md \
+  Configuration.md GKE-Operations.md EKS-Operations.md AKS-Operations.md \
+  Phase-4-Evidence.md Kind-Evidence-*.md Multi-Cloud.md \
   Conclusion.md Phase-*.md _Sidebar.md _Footer.md
 git commit -m "docs: publish Rudder Wiki"
 git push
@@ -59,7 +60,11 @@ pages deliberately rather than through an unsafe bulk-delete step.
 | `docs/tech-stack.md` | `Technology-Stack` |
 | `docs/configuration.md` | `Configuration` |
 | `docs/gke-operations.md` | `GKE-Operations` |
+| `docs/eks-operations.md` | `EKS-Operations` |
+| `docs/aks-operations.md` | `AKS-Operations` |
 | `docs/evidence/phase-4-controlled-beta.md` | `Phase-4-Evidence` |
+| `docs/evidence/kind-local-2026-12-20.md` | `Kind-Evidence-2026-12-20` |
+| `docs/evidence/kind-local-2026-12-21.md` | `Kind-Evidence-2026-12-21` |
 | `docs/multi-cloud.md` | `Multi-Cloud` |
 | `docs/conclusion.md` | `Conclusion` |
 | `docs/phases/phase-0.md` … `phase-9.md` | `Phase-0` … `Phase-9` |

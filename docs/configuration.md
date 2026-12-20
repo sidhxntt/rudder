@@ -52,13 +52,13 @@ unsafe credential. The check runs in the FastAPI lifespan, right after the
 
 | Setting | Why it means public |
 | --- | --- |
-| `RUDDER_BASE_DOMAIN` is not `localhost` or `*.localhost` | Generated routes are real DNS names. This one rule already covers both public paths. ACME cannot issue a certificate for localhost, and the GKE validator requires `RUDDER_BASE_DOMAIN` to equal a non-localhost `RUDDER_KUBERNETES_PUBLIC_DOMAIN`. It also catches a public Docker host served over plain HTTP. |
+| `RUDDER_BASE_DOMAIN` is not `localhost` or `*.localhost` | Generated routes are real DNS names. This one rule already covers both public paths. ACME cannot issue a certificate for localhost, and the managed-cluster validators (GKE, EKS, AKS) require `RUDDER_BASE_DOMAIN` to equal a non-localhost `RUDDER_KUBERNETES_PUBLIC_DOMAIN`. It also catches a public Docker host served over plain HTTP. |
 | `RUDDER_TLS_MODE=acme` | An explicit request for public Let's Encrypt certificates. |
-| `RUDDER_KUBERNETES_TARGET=gke` | The production cluster target. |
+| `RUDDER_KUBERNETES_TARGET` is `gke`, `eks`, or `aks` | A managed cloud cluster target. |
 
 The second and third rows overlap the first. They are listed so the guard does
-not depend on the domain rule or the GKE validator staying exactly as they are
-today. `RUDDER_TLS_MODE` alone was not enough: the GKE manifest
+not depend on the domain rule or the provider validators staying exactly as
+they are today. `RUDDER_TLS_MODE` alone was not enough: the GKE manifest
 (`infra/kubernetes/platform/control-plane.yaml`) does not set it, because
 cert-manager terminates TLS there.
 
@@ -72,7 +72,9 @@ cert-manager terminates TLS there.
 
 The startup error lists the reason the install counts as public and the name of
 each unsafe variable. It never includes the configured values. Generate values
-with `openssl rand -hex 32`. `RUDDER_AGENT_SHARED_SECRET` must match the value
+with `openssl rand -hex 32`. The same rule applies unchanged to EKS and AKS:
+their preflight scripts check the runtime secret with the same key-names-only
+checker (`control-plane/scripts/check_runtime_secret.py`). `RUDDER_AGENT_SHARED_SECRET` must match the value
 given to every node agent.
 
 There is no minimum length for `RUDDER_JWT_SECRET` yet. The documented
@@ -140,7 +142,8 @@ For CLI installation from GitHub Packages, follow the
 [scoped npm registry instructions](../cli/node/README.md#install-from-github-packages).
 The token used by npm needs package-read access; it is not a Rudder session,
 GitHub OAuth credential, or GitHub App installation token. Deployed application
-images use the local development registry or GCP Artifact Registry instead.
+images use the local development registry or the target cloud's registry
+(Artifact Registry, ECR, or ACR) instead.
 
 ## Local GitHub webhook delivery
 
@@ -379,24 +382,82 @@ There is no setting to allow fork PRs.
 
 `RUDDER_RUNTIME=docker` selects the Docker/node-agent path.
 `RUDDER_RUNTIME=kubernetes` selects the Kubernetes adapter and requires the
-matching Kubernetes settings. Important shared controls include:
+matching Kubernetes settings. One control plane drives exactly one cluster,
+chosen by `RUDDER_KUBERNETES_TARGET`:
 
-- `RUDDER_KUBERNETES_TARGET` (`kind` locally or `gke` for the cloud reference)
-- `RUDDER_KUBERNETES_KUBECONFIG`
+| Target | Meaning | Status |
+|---|---|---|
+| `kind` (default) | Local Kind cluster reached through a kubeconfig | Verified locally |
+| `gke` | The control plane runs inside a GKE cluster | Verified (historical, through 2026-08-15); paused for cost |
+| `eks` | The control plane runs inside an EKS cluster | Implemented (contract-tested), not Verified |
+| `aks` | The control plane runs inside an AKS cluster | Implemented (contract-tested), not Verified |
+
+The value selects one `CloudProvider` module at startup (see
+[Architecture: the cloud-provider seam](architecture.md#the-cloud-provider-seam)).
+Settings that belong to another target are refused at load time: GCS backup
+settings require `gke`, `RUDDER_AWS_REGION` and the AWS backup settings require
+`eks`, the Azure backup settings require `aks`, and a backup identity broker URL
+is refused on `kind`.
+
+Important shared controls include:
+
+- `RUDDER_KUBERNETES_KUBECONFIG` (Kind only; managed targets use the mounted
+  ServiceAccount)
 - `RUDDER_KUBERNETES_NAMESPACE_PREFIX`
 - `RUDDER_KUBERNETES_INGRESS_CLASS`
 - `RUDDER_KUBERNETES_WORKLOAD_POOL`
 - `RUDDER_KUBERNETES_READINESS_TIMEOUT_SECONDS`
+- `RUDDER_KUBERNETES_API_SERVER_ENDPOINT_CIDR` and
+  `RUDDER_KUBERNETES_API_SERVER_ENDPOINT_PORT` (the egress rule CloudNativePG
+  Pods need to reach the Kubernetes API)
+- `RUDDER_KUBERNETES_POSTGRES_OPERATOR` (`off` or `cloudnativepg`)
 
 For local Kind, use `make kind-up`, `make kind-control-plane`, and
-`make verify-kind`. `RUDDER_LOCAL_KUBERNETES_AUTO_BOOTSTRAP` controls whether a
-local GitHub import may start/reuse the Kind runtime automatically.
+`make verify-kind`. `RUDDER_LOCAL_KUBERNETES_AUTO_BOOTSTRAP` (read by the web
+app, not the control plane) controls whether a local GitHub import may
+start/reuse the Kind runtime automatically.
+
+**Kind pitfall: a stale kube context.** `make kind-control-plane`,
+`make verify-kind`, and `make verify-kind-gcs` look up the Kind API-server
+endpoint with `kubectl`, through the `kind-rudder-kind` context in your own
+kubeconfig (not `infra/kind/kubeconfig`). If that context is missing, or still
+points at a Kind cluster you have since recreated, the lookup fails. The
+targets used to carry on and set `RUDDER_KUBERNETES_API_SERVER_ENDPOINT_CIDR=/32`,
+and CloudNativePG Pods then could not reach the API. They now stop with
+`Kind API-server endpoint lookup failed` instead. Refresh the context with
+`kind export kubeconfig --name rudder-kind`, or run `make kind-up` again, which
+also regenerates `infra/kind/kubeconfig`.
+
+On the Docker runtime, `RUDDER_TRAEFIK_HTTP_PORT` (default `8082`) is the host
+port Traefik's plain-HTTP entrypoint is published on. `docker-compose.dev.yml`
+publishes Traefik and configures the control plane with the same variable, and
+URLs that Rudder writes (PR comments) append it unless it is `80`. See
+[Testing PR environments end to end](#testing-pr-environments-end-to-end).
+
+## Managed clusters (GKE, EKS, AKS)
+
+Every managed target shares these startup rules, checked in this order, with
+one error message per rule:
+
+- `RUDDER_RUNTIME=kubernetes`;
+- `RUDDER_KUBERNETES_WORKLOAD_POOL` is `platform` or `workloads` (GKE allows
+  only `platform`, because its 12-vCPU topology has no workloads pool);
+- a non-localhost `RUDDER_KUBERNETES_PUBLIC_DOMAIN`, equal to
+  `RUDDER_BASE_DOMAIN`;
+- `RUDDER_KUBERNETES_CERTIFICATE_ISSUER` is set;
+- `RUDDER_REGISTRY` is not a local registry (`localhost:` or `kind-registry:`);
+- no static `RUDDER_KUBERNETES_BACKUP_S3_*` credentials.
+
+A managed target also counts as a public deployment, so the
+[unsafe-default-secrets guard](#unsafe-default-secrets-on-public-deployments)
+applies.
 
 ## GKE and public routing
 
-The GKE control plane validates that the runtime target, public domain,
-certificate issuer, registry, build buckets, build identity, and workload pool
-form a coherent configuration. The principal runtime settings are:
+The GKE control plane validates the shared rules above at startup, plus an
+Artifact Registry registry and the GCS backup rules below. The Cloud Build
+settings are checked when a build starts: a build fails with a clear message
+until all five are set. The principal runtime settings are:
 
 - `RUDDER_GCP_PROJECT_ID`, `RUDDER_GCP_REGION`
 - `RUDDER_GCP_BUILD_SOURCE_BUCKET`, `RUDDER_GCP_BUILD_LOGS_BUCKET`
@@ -414,20 +475,120 @@ Those inputs are validated at the start of
 Follow [GKE operations](gke-operations.md) rather than trying to infer the
 production sequence from individual manifests.
 
+## EKS (AWS)
+
+> **Status: Implemented (contract-tested), not Verified.** Nothing has run
+> against a real AWS account. See [EKS operations](eks-operations.md).
+
+`RUDDER_KUBERNETES_TARGET=eks` adds these startup rules to the shared ones:
+
+| Setting | Rule |
+|---|---|
+| `RUDDER_AWS_REGION` | Required; must be an AWS region name. It selects the ECR endpoint and is passed to CloudNativePG as `AWS_REGION` and `AWS_DEFAULT_REGION`. |
+| `RUDDER_REGISTRY` | An ECR repository prefix in that region, such as `123456789012.dkr.ecr.<region>.amazonaws.com/rudder`. The runtime role may push only to `repository/rudder/*`, so keep the prefix at `/rudder`; validation does not enforce that suffix. |
+| `RUDDER_BUILDKIT_ADDR` and `RUDDER_BUILDKIT_TLS_*` | Required: see [BuildKit mTLS](#buildkit-mtls-eks-and-aks). |
+
+The control plane creates one ECR repository per service
+(`rudder/<service_id>`) before a build and pushes with a short-lived ECR token.
+Its AWS credentials come from EKS Pod Identity, never from a key. The overlay
+`infra/aws/kubernetes/control-plane.yaml` sets these values from bootstrap
+inputs.
+
+## AKS (Azure)
+
+> **Status: Implemented (contract-tested), not Verified.** Nothing has run
+> against a real Azure subscription. See [AKS operations](aks-operations.md).
+
+`RUDDER_KUBERNETES_TARGET=aks` adds these startup rules to the shared ones:
+
+| Setting | Rule |
+|---|---|
+| `RUDDER_REGISTRY` | An Azure Container Registry repository, `<name>.azurecr.io/<path>`. |
+| `RUDDER_BUILDKIT_ADDR` and `RUDDER_BUILDKIT_TLS_*` | Required: see [BuildKit mTLS](#buildkit-mtls-eks-and-aks). |
+
+The control plane authenticates to ACR with its Entra Workload ID token; the
+overlay `infra/azure/kubernetes/control-plane.yaml` and the control-plane
+ServiceAccount carry the Workload ID annotation and label.
+
+## BuildKit mTLS (EKS and AKS)
+
+> **Status: Implemented and contract-tested** (`infra/kubernetes/buildkit/`,
+> `control-plane/tests/test_buildkit_platform_contract.py`,
+> `test_buildkit_registry_auth.py`). Not yet run on a cloud.
+
+EKS and AKS build customer images with the in-cluster rootless BuildKit
+component in `rudder-build`. An unauthenticated builder would run anyone's
+Dockerfile steps, so a managed target refuses to start unless BuildKit is
+dialled over mTLS:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `RUDDER_BUILDKIT_ADDR` | `tcp://registry:1234` | The BuildKit address. A managed BuildKit target refuses this Compose default; the overlays use `tcp://buildkitd.rudder-build.svc.cluster.local:1234`. |
+| `RUDDER_BUILDKIT_TLS_CA_FILE` | empty | CA that signed the BuildKit server certificate. |
+| `RUDDER_BUILDKIT_TLS_CERT_FILE` | empty | Client certificate presented to BuildKit. |
+| `RUDDER_BUILDKIT_TLS_KEY_FILE` | empty | Client key. |
+| `RUDDER_BUILDKIT_TLS_SERVER_NAME` | empty | Optional SNI name; overrides the address host. |
+
+TLS is on only when all three files are set. cert-manager issues the server
+certificate into `rudder-build` and the client certificate into
+`rudder-system`; the control plane mounts the client Secret and re-reads the
+files on every build. `buildkitd` does not reload its own certificate, so
+restart it after a renewal
+(`kubectl -n rudder-build rollout restart deployment/buildkitd`). The CA is a
+cluster-wide `ClusterIssuer`, so anyone who can create cert-manager
+`Certificate` objects in the cluster could mint a client certificate; keep
+that permission to platform operators. GKE keeps Cloud Build, and
+`make gke-bootstrap` does not install BuildKit. Kind uses the Compose BuildKit
+without TLS.
+
 ## Backups
 
-Local Kind/S3-compatible backup testing uses the
-`RUDDER_KUBERNETES_BACKUP_S3_*` group. The GKE reference uses native GCS and
-Workload Identity through:
+A physical PostgreSQL backup is offered only when one target's backup
+configuration is complete. Each managed cloud uses its own workload identity
+and never a static key; its identity-ready flag stays `false` until the backup
+identity broker is live and the path is proven.
 
-- `RUDDER_KUBERNETES_BACKUP_GCS_BUCKET`
-- `RUDDER_KUBERNETES_BACKUP_GCP_SERVICE_ACCOUNT`
-- `RUDDER_KUBERNETES_BACKUP_GCS_IDENTITY_READY`
-- `RUDDER_KUBERNETES_BACKUP_IDENTITY_BROKER_URL`
-- `RUDDER_KUBERNETES_BACKUP_SCHEDULE`
+| Target | Settings | Ready when |
+|---|---|---|
+| `kind` | `RUDDER_KUBERNETES_BACKUP_S3_ENDPOINT`, `_S3_BUCKET`, `_S3_ACCESS_KEY`, `_S3_SECRET_KEY`, `_S3_REGION` (default `us-east-1`) | all four of endpoint, bucket, and keys are set (local MinIO) |
+| `gke` | `RUDDER_KUBERNETES_BACKUP_GCS_BUCKET`, `RUDDER_KUBERNETES_BACKUP_GCP_SERVICE_ACCOUNT`, `RUDDER_KUBERNETES_BACKUP_GCS_IDENTITY_READY` | bucket, service account, flag, and broker URL are set |
+| `eks` | `RUDDER_KUBERNETES_BACKUP_AWS_S3_BUCKET`, `RUDDER_KUBERNETES_BACKUP_AWS_IDENTITY_READY` | bucket, flag, and broker URL are set |
+| `aks` | `RUDDER_KUBERNETES_BACKUP_AZURE_STORAGE_ACCOUNT`, `RUDDER_KUBERNETES_BACKUP_AZURE_CONTAINER`, `RUDDER_KUBERNETES_BACKUP_AZURE_CLIENT_ID` (the backup identity's client ID), `RUDDER_KUBERNETES_BACKUP_AZURE_IDENTITY_READY` | all three, the flag, and the broker URL are set |
 
-GKE validation rejects static S3 credentials. A successful backup request is
-not proof of recoverability; use a restore drill.
+All targets share `RUDDER_KUBERNETES_BACKUP_SCHEDULE` (CloudNativePG six-field
+cron, default `0 0 2 * * *`). GKE, EKS, and AKS share
+`RUDDER_KUBERNETES_BACKUP_IDENTITY_BROKER_URL`, the private ClusterIP address
+of the backup identity broker. Setting an identity-ready flag without its
+bucket or broker URL is a startup error. Managed-target validation rejects
+static S3 credentials.
+
+A successful backup request is not proof of recoverability; use a restore
+drill. Rudder has **no product restore API**: `POST
+/services/{id}/operations/data/restore` always answers `422`. Point-in-time
+recovery from the MinIO backup is Verified on Kind by driving CloudNativePG
+directly ([Phase 3](phases/phase-3.md#database-restore-drill-2026-12-21)).
+
+### Backup identity broker
+
+The broker is a separate Pod with its own cloud permission. It does not read
+the control-plane settings; it reads only these environment variables, set by
+each cloud's `backup-identity-broker.yaml` overlay:
+
+| Broker target | Variables |
+|---|---|
+| all | `RUDDER_KUBERNETES_TARGET` (`gke` when unset, as in the shared GKE manifest) |
+| `gke` | `RUDDER_GCP_PROJECT_ID`, `RUDDER_KUBERNETES_BACKUP_GCP_SERVICE_ACCOUNT` |
+| `eks` | `RUDDER_AWS_REGION`, `RUDDER_AWS_EKS_CLUSTER_NAME`, `RUDDER_KUBERNETES_BACKUP_AWS_ROLE_ARN` |
+| `aks` | `RUDDER_AZURE_SUBSCRIPTION_ID`, `RUDDER_AZURE_RESOURCE_GROUP`, `RUDDER_AZURE_BACKUP_IDENTITY_NAME`, `RUDDER_AZURE_AKS_OIDC_ISSUER_URL` (must be `https://`) |
+
+A missing or malformed variable makes the broker answer `503` with the reason.
+It serves `POST /internal/backup-identities/cloudnativepg` to bind a
+CloudNativePG ServiceAccount and
+`DELETE /internal/backup-identities/cloudnativepg/{namespace}` to unbind a
+deleted environment's namespace. The control plane calls it with a 10-second
+HTTP timeout, and caps a whole unbind at 15 seconds; an unbind failure is
+logged and does not block environment deletion. See
+[Architecture: the backup identity broker](architecture.md#the-backup-identity-broker).
 
 ## CLI
 
@@ -445,8 +606,37 @@ file. Treat that file as sensitive. See [`cli/README.md`](../cli/README.md).
 
 Rudder Advisor's deterministic repository scan does not require a model key.
 Model-assisted diagnosis and Ask Rudder require an operator-supplied
-`OPENAI_API_KEY`. Repository content and logs are untrusted inputs; model output
-is advisory and has no direct mutation authority.
+`OPENAI_API_KEY`. `RUDDER_ASSISTANT_MODEL` (default `gpt-4.1-mini`) picks the
+Ask Rudder model. `RUDDER_ADVISOR_REPOSITORY_ROOT` is the directory under
+which Advisor may scan local checkouts; when it is unset, scanning answers
+`503`. Repository content and logs are untrusted inputs;
+model output is advisory and has no direct mutation authority.
+
+## Control-plane settings reference
+
+Every field of `Settings` in
+[`config.py`](../control-plane/rudder_cp/config.py), read from the environment
+with the `RUDDER_` prefix (the OpenAI key is read as `OPENAI_API_KEY`).
+Sections above explain the ones that need judgment.
+
+| Group | Variables (default) |
+|---|---|
+| Database and sessions | `RUDDER_DATABASE_URL` (local Compose Postgres; `postgresql://` URIs are accepted), `RUDDER_SECRET_KEYS`, `RUDDER_JWT_SECRET`, `RUDDER_JWT_TTL_SECONDS` (`43200`) |
+| Seeded admin | `RUDDER_ADMIN_EMAIL` (`you@example.com`), `RUDDER_ADMIN_PASSWORD` (`change-me`, refused on a public deployment) |
+| GitHub | `RUDDER_GITHUB_TOKEN` (optional fallback token for source checkout), `RUDDER_GITHUB_WEBHOOK_SECRET`, `RUDDER_GITHUB_APP_ID`, `RUDDER_GITHUB_APP_SLUG`, `RUDDER_GITHUB_APP_PRIVATE_KEY`, `RUDDER_GITHUB_APP_PRIVATE_KEY_FILE`, `RUDDER_GITHUB_OAUTH_CLIENT_ID`, `RUDDER_GITHUB_OAUTH_CLIENT_SECRET`, `RUDDER_GITHUB_OAUTH_REDIRECT_URI`, `RUDDER_WEB_URL` (`http://localhost:3000`), `RUDDER_GITHUB_PR_ENVIRONMENT_LIMIT` (`10`) |
+| AI | `OPENAI_API_KEY`, `RUDDER_ASSISTANT_MODEL` (`gpt-4.1-mini`), `RUDDER_ADVISOR_REPOSITORY_ROOT` |
+| Docker runtime and routing | `RUDDER_TLS_MODE` (`off` or `acme`), `RUDDER_BASE_DOMAIN` (`localhost`), `RUDDER_ACME_EMAIL` (documents the address; Traefik's own `infra/traefik/traefik.yml` holds the ACME e-mail), `RUDDER_AGENT_URL` (`http://agent:9000`), `RUDDER_AGENT_SHARED_SECRET` (`secret`, refused on a public deployment), `RUDDER_DOCKER_NETWORK` (`rudder`), `RUDDER_TRAEFIK_DYNAMIC_DIR` (`/traefik/dynamic`), `RUDDER_TRAEFIK_HTTP_PORT` (`8082`), `RUDDER_RECONCILER_INTERVAL_SECONDS` (`10`) |
+| Health and drain | `RUDDER_HEALTH_TIMEOUT_SECONDS` (`60`), `RUDDER_HEALTH_INTERVAL_SECONDS` (`2`), `RUDDER_HEALTH_START_GRACE_SECONDS` (`5`), `RUDDER_HEALTH_SUCCESSES_REQUIRED` (`1`), `RUDDER_DRAIN_SECONDS` (`10`) |
+| Logs | `RUDDER_BUILD_LOG_DIR` (`/var/log/rudder/builds`), `RUDDER_RUNTIME_LOG_DIR` (`/var/log/rudder/runtime`) |
+| Builds and registry | `RUDDER_REGISTRY` (`localhost:5000`), `RUDDER_BUILDKIT_ADDR` (`tcp://registry:1234`), `RUDDER_BUILDKIT_TLS_CA_FILE`, `RUDDER_BUILDKIT_TLS_CERT_FILE`, `RUDDER_BUILDKIT_TLS_KEY_FILE`, `RUDDER_BUILDKIT_TLS_SERVER_NAME` |
+| GCP (GKE) | `RUDDER_GCP_PROJECT_ID`, `RUDDER_GCP_REGION`, `RUDDER_GCP_BUILD_SOURCE_BUCKET`, `RUDDER_GCP_BUILD_LOGS_BUCKET`, `RUDDER_GCP_BUILD_SERVICE_ACCOUNT` |
+| AWS (EKS) | `RUDDER_AWS_REGION` |
+| Kubernetes | `RUDDER_RUNTIME` (`docker`), `RUDDER_KUBERNETES_TARGET` (`kind`), `RUDDER_KUBERNETES_KUBECONFIG`, `RUDDER_KUBERNETES_NAMESPACE_PREFIX` (`rudder`), `RUDDER_KUBERNETES_INGRESS_CLASS` (`nginx`), `RUDDER_KUBERNETES_WORKLOAD_POOL` (`platform`), `RUDDER_KUBERNETES_API_SERVER_ENDPOINT_CIDR`, `RUDDER_KUBERNETES_API_SERVER_ENDPOINT_PORT` (`443`), `RUDDER_KUBERNETES_CERTIFICATE_ISSUER`, `RUDDER_KUBERNETES_LOCAL_DOMAIN` (`localhost`), `RUDDER_KUBERNETES_PUBLIC_DOMAIN`, `RUDDER_KUBERNETES_READINESS_TIMEOUT_SECONDS` (`180`), `RUDDER_KUBERNETES_NAMESPACE_DELETION_TIMEOUT_SECONDS` (`60`), `RUDDER_KUBERNETES_NAMESPACE_DELETION_POLL_SECONDS` (`1`), `RUDDER_KUBERNETES_POSTGRES_OPERATOR` (`off`) |
+| Backups | `RUDDER_KUBERNETES_BACKUP_S3_ENDPOINT`, `RUDDER_KUBERNETES_BACKUP_S3_BUCKET`, `RUDDER_KUBERNETES_BACKUP_S3_ACCESS_KEY`, `RUDDER_KUBERNETES_BACKUP_S3_SECRET_KEY`, `RUDDER_KUBERNETES_BACKUP_S3_REGION` (`us-east-1`), `RUDDER_KUBERNETES_BACKUP_SCHEDULE` (`0 0 2 * * *`), `RUDDER_KUBERNETES_BACKUP_GCS_BUCKET`, `RUDDER_KUBERNETES_BACKUP_GCP_SERVICE_ACCOUNT`, `RUDDER_KUBERNETES_BACKUP_GCS_IDENTITY_READY` (`false`), `RUDDER_KUBERNETES_BACKUP_AWS_S3_BUCKET`, `RUDDER_KUBERNETES_BACKUP_AWS_IDENTITY_READY` (`false`), `RUDDER_KUBERNETES_BACKUP_AZURE_STORAGE_ACCOUNT`, `RUDDER_KUBERNETES_BACKUP_AZURE_CONTAINER`, `RUDDER_KUBERNETES_BACKUP_AZURE_CLIENT_ID`, `RUDDER_KUBERNETES_BACKUP_AZURE_IDENTITY_READY` (`false`), `RUDDER_KUBERNETES_BACKUP_IDENTITY_BROKER_URL` |
+
+Unlisted defaults are empty. The backup identity broker's own variables are
+listed under [Backup identity broker](#backup-identity-broker); they are not
+control-plane settings.
 
 ## Authoritative references
 
@@ -454,4 +644,9 @@ is advisory and has no direct mutation authority.
 - Control-plane validation: [`config.py`](../control-plane/rudder_cp/config.py)
 - GKE Terraform inputs: [`infra/gcp/terraform/variables.tf`](../infra/gcp/terraform/variables.tf)
 - GKE operator inputs: [`bootstrap-platform.sh`](../infra/gcp/scripts/bootstrap-platform.sh)
+- EKS Terraform inputs: [`infra/aws/terraform/variables.tf`](../infra/aws/terraform/variables.tf);
+  operator inputs: [`infra/aws/scripts/bootstrap-platform.sh`](../infra/aws/scripts/bootstrap-platform.sh)
+- AKS Terraform inputs: [`infra/azure/terraform/variables.tf`](../infra/azure/terraform/variables.tf);
+  operator inputs: [`infra/azure/scripts/bootstrap-platform.sh`](../infra/azure/scripts/bootstrap-platform.sh)
+- Provider rules: [`runtime/providers/`](../control-plane/rudder_cp/runtime/providers/)
 - CLI configuration: [`cli/README.md`](../cli/README.md)

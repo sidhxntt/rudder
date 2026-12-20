@@ -22,7 +22,7 @@ System domains are recreated for the target. Compose imports receive a new Compo
 
 Kubernetes is the production isolation model described in the [architecture guide](../architecture.md): an environment maps deterministically to a namespace. Namespace guardrails include default-deny networking, resource quota, and limit range. The old WireGuard subnet concept is intentionally deprecated and remains null. Docker remains a development/lab runtime, so it cannot claim the same network isolation.
 
-Destroy is ordered: remove runtime containers when relevant; wait for Kubernetes namespace deletion; then purge catalog rows and render routes. Namespace deletion is time-bounded and returns a retryable 503 instead of forgetting a DB row while PVCs, ingress, or finalizers are still alive. This prevents silent cost/resource leaks.
+Destroy is ordered: remove runtime containers when relevant; wait for Kubernetes namespace deletion; then purge catalog rows and render routes. Namespace deletion is time-bounded and returns a retryable 503 instead of forgetting a DB row while PVCs, ingress, or finalizers are still alive. This prevents silent cost/resource leaks. Once Kubernetes confirms the namespace is gone, and only on a managed cluster whose backups are identity-ready, the control plane asks the backup identity broker to remove that namespace's backup identity binding (`DELETE /internal/backup-identities/cloudnativepg/{namespace}`). The call is best effort: a failure is logged and the deletion still completes. Implemented and unit tested; not yet verified on a cloud.
 
 ### GitHub PR environments
 

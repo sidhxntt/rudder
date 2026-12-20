@@ -167,9 +167,16 @@ shape tests fast.
 `services/kubernetes_namespace.py` creates one namespace per environment.
 Defaults are private: internal services use ClusterIP/DNS discovery, public
 routes are explicit, and network policy is default-deny before required traffic
-is opened. `runtime/targets.py` derives runtime settings and the Kubernetes
-client from configuration rather than making GCP data part of a project model.
-Kind bootstrap/configuration proves the contract locally.
+is opened. Everything that differs by cluster sits behind the abstract
+`CloudProvider` in `runtime/providers/base.py`, with one plain module per
+target: `kind.py`, `gke.py`, `eks.py` (plus `aws_api.py` for SigV4, ECR, and
+Pod Identity calls), and `aks.py` (plus `azure_api.py` for Entra, ACR, and
+federated-credential calls). `runtime/targets.py` is the only place
+`RUDDER_KUBERNETES_TARGET` becomes a provider; `main.py` resolves it once at
+startup, and `builder.py`, `deploy.py`, and `rollbacks.py` ask it for image
+rules, build path, placement, backup store, and accounting anchor instead of
+branching on a cloud name. Cloud data therefore never becomes part of a
+project model. Kind bootstrap/configuration proves the contract locally.
 
 GKE is an implemented infrastructure path with explicitly bounded evidence.
 The Terraform under `infra/gcp/terraform/` creates the shared landing zone:
@@ -177,14 +184,25 @@ network, cluster, registry, identity, DNS, monitoring, storage, services, and
 outputs. Kubernetes platform manifests install ingress, cert-manager,
 external-dns, External Secrets, CloudNativePG, migration, RBAC, and control
 plane resources. Bootstrap/preflight/verification scripts make setup
-repeatable. GKE remains single-tenant learning infrastructure; AWS/Azure are
-documented mappings, not deployed adapters.
+repeatable. GKE remains single-tenant learning infrastructure, paused for cost
+since 2026-12. `infra/aws/` and `infra/azure/` hold the equivalent EKS and AKS
+foundations, overlays, and scripts, and `infra/kubernetes/buildkit/` the
+portable rootless BuildKit those two use; all three are Implemented
+(contract-tested), not Verified on a cloud.
 
 CloudNativePG is represented by the runtime's Postgres and backup spec types.
 `backup_broker.py` and `runtime/backup_identity.py` constrain backup
-identity issuance so a workload receives only its intended cloud identity.
-GKE/Kubernetes/Kind, Cloud Build, DNS, backup broker/identity/settings, image,
-target, preflight, node-pool, and migration tests verify the contracts.
+identity issuance so a workload receives only its intended cloud identity. The
+broker binds a CloudNativePG ServiceAccount before its cluster exists and, via
+`services/environments.py`, unbinds a deleted environment's namespace after
+Kubernetes confirms it is gone. Rudder has no restore API (the restore
+endpoint in `routers/operations.py` always answers `422`); point-in-time
+recovery is proven on Kind by `control-plane/scripts/verify_kind.py` driving
+CloudNativePG directly. GKE/Kubernetes/Kind, Cloud Build, DNS, backup broker/identity/settings,
+image, target, preflight, node-pool, and migration tests verify the contracts,
+alongside the provider characterisation and interface tests and the
+`test_eks_provider_*`, `test_aks_provider_*`, `test_aws_infra_*`,
+`test_azure_infra_*`, and BuildKit contract tests.
 
 ## 7. Environments, previews, operations, and observability
 

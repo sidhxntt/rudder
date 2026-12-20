@@ -7,16 +7,19 @@ releases, logs, metrics, domains, and rollback decisions in one control plane.
 
 It is a learning build, designed for a **single operator/tenant** today. Its
 controlled GKE beta is paused for cost as of 2026-12; Kind is the active
-development target. It is not a hosted multi-tenant PaaS. GCP is the
-implemented cloud reference; AWS and Azure are documented future mappings.
+development target. It is not a hosted multi-tenant PaaS. GCP is the cloud
+reference with historical live evidence. AWS (EKS) and Azure (AKS) providers
+and Terraform foundations are **Implemented (contract-tested), not Verified**:
+none of it has run against a real AWS account or Azure subscription.
 
 ## What it does
 
 - Import repositories and service graphs from GitHub.
 - Build immutable container releases and promote traffic only after health
   checks succeed.
-- Run services locally with Docker or through Kubernetes-oriented runtime
-  adapters; GKE is the production-reference platform.
+- Run services locally with Docker or through a Kubernetes runtime adapter
+  with one provider per cluster: Kind locally, GKE as the production
+  reference, and EKS and AKS as implemented but unverified targets.
 - Keep private dependencies private, expose only explicitly public services,
   and support stable service URLs plus deployment-pinned review URLs.
 - Create isolated environments and GitHub pull-request preview environments.
@@ -35,7 +38,7 @@ FastAPI control plane + PostgreSQL
           |
           +-- builds and immutable image registry
           +-- Docker node-agent runtime (local / legacy multi-host)
-          `-- Kubernetes runtime (Kind contract / GKE reference)
+          `-- Kubernetes runtime + one CloudProvider (Kind / GKE / EKS / AKS)
                    |
                    v
           isolated environment workloads, routes, logs, and metrics
@@ -53,7 +56,9 @@ control-plane/  FastAPI, PostgreSQL models, deployments, runtime adapters
 agent/          Docker node agent for local and multi-host runtimes
 web/            Next.js / React Flow operator canvas
 cli/node/       Node.js / TypeScript `rudder` CLI
-infra/          Local, Kubernetes, and GCP Terraform/platform assets
+infra/          Kind, portable Kubernetes (platform, BuildKit), and GCP, AWS,
+                and Azure Terraform/platform assets
+scripts/        Wiki renderer, local reset, and read-only cloud leftovers checks
 docs/           Beginner-friendly architecture, phase, cloud, and stack guides
 ```
 
@@ -93,11 +98,17 @@ from which that Wiki is generated. Together, they cover:
 - [Configuration](docs/configuration.md) — local, GitHub, Kubernetes, GKE,
   backup, CLI, and optional AI settings
 - [GKE operations](docs/gke-operations.md) — preflight, Terraform, bootstrap,
-  verification, capacity gates, and recovery boundaries
-- [Multi-cloud mapping](docs/multi-cloud.md) — GCP implementation and
-  future AWS/Azure architecture
+  verification, capacity gates, recovery boundaries, and pause/resume
+- [EKS operations](docs/eks-operations.md) and
+  [AKS operations](docs/aks-operations.md) — owner-run AWS and Azure runbooks
+  (Implemented, not Verified)
+- [Multi-cloud mapping](docs/multi-cloud.md) — status by target, the GCP
+  reference, the EKS and AKS providers, and the `CloudProvider` interface
 - [Phase 4 evidence](docs/evidence/phase-4-controlled-beta.md) — dated,
   point-in-time controlled-beta verification and remaining gates
+- Kind evidence, [2026-12-20](docs/evidence/kind-local-2026-12-20.md) and
+  [2026-12-21](docs/evidence/kind-local-2026-12-21.md) — local end-to-end runs,
+  including a CloudNativePG point-in-time recovery
 - [Phase 0–9 retrospectives](docs/phases/) — design choices, challenges,
   verification, operations, and cost considerations
 
@@ -105,7 +116,7 @@ GitHub has distinct responsibilities in Rudder: OAuth authenticates people,
 the GitHub App grants installation-scoped repository access, signed webhooks
 deliver trusted source events, and GitHub Packages distributes the npm CLI.
 GitHub Packages is not the deployment image registry; the GCP reference uses
-Artifact Registry for application releases.
+Artifact Registry for application releases (ECR on EKS, ACR on AKS).
 
 To update the published Wiki after changing these documents, use the
 [Wiki publishing guide](docs/wiki-publishing.md).
@@ -125,6 +136,18 @@ remains valid but historical: it was recorded through 2026-08-15 and is not a
 statement about a live cluster today. Kind is the active development target.
 The teardown and resume procedure is in
 [GKE operations: Pausing and resuming GKE](docs/gke-operations.md#pausing-and-resuming-gke).
+
+| Target or capability | Status |
+|---|---|
+| Kind (local) | Verified, with dated evidence on 2026-12-20 and 2026-12-21 |
+| GKE | Verified (historical, through 2026-08-15); paused for cost; resume with the [one-session checklist](docs/gke-operations.md#resume-checklist-one-paid-session) |
+| EKS (AWS) and AKS (Azure) | Implemented (contract-tested), not Verified; never run on either cloud |
+| Rootless BuildKit (EKS/AKS builds) | Implemented and contract-tested |
+| Database restore | CloudNativePG point-in-time recovery proven on Kind; Rudder has **no restore API** (the endpoint returns `422`) |
+
+Multi-tenancy, an HA control plane, and autoscaling beyond workload-level HPA
+are not built. Decisions still waiting on the owner are listed under
+[Open owner decisions](docs/index.md#open-owner-decisions).
 
 The GKE reference used one shared regional cluster. A three-zone
 `e2-standard-2` node pool requires six vCPUs; the recorded project-wide

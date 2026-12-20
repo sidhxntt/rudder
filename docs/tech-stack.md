@@ -17,10 +17,14 @@ For an introduction to the product and its architecture, start with
 chronological decisions that introduced each part, use
 [the documentation index](index.md).
 
-> **Scope and accuracy note:** GCP/GKE is the implemented production reference
-> path. Docker Compose and Kind are supported development/runtime paths. The
-> repository describes provider abstractions for AWS and Azure, but it does
-> **not** provision EKS or AKS. Likewise, the root README calls the current
+> **Scope and accuracy note:** GCP/GKE is the production reference path, with
+> live evidence recorded through 2026-08-15; the GKE beta is paused for cost.
+> Docker Compose and Kind are supported development/runtime paths, and Kind is
+> the active target. The repository also ships EKS (AWS) and AKS (Azure)
+> providers and Terraform foundations. They are **Implemented
+> (contract-tested), not Verified**: an operator would apply them, Rudder never
+> provisions a cloud itself, and none has run on a real account. Likewise, the
+> root README calls the current
 > product a single-tenant learning build; per-environment isolation is a real
 > runtime boundary, but it should not be represented as a completed
 > multi-customer SaaS tenancy system.
@@ -37,6 +41,8 @@ chronological decisions that introduced each part, use
 | Kubernetes execution | Kubernetes API, `kubernetes-asyncio` | Namespaces, workloads, services, ingress, policy, logs, metrics |
 | Local Kubernetes lab | Kind, Calico, ingress-nginx, MinIO | Reproducible production-shaped acceptance environment |
 | GCP production foundation | GKE Standard, Artifact Registry, Cloud Build, GCS, Cloud DNS | Private cluster, immutable supply chain, edge DNS/TLS, backups |
+| AWS and Azure foundations (Implemented, not Verified) | EKS, ECR, S3, Route 53, Pod Identity; AKS, ACR, Blob, Azure DNS, Entra Workload ID | The same attach-mode shape on two more clouds |
+| In-cluster builds (EKS, AKS) | Rootless BuildKit with mTLS, issued by cert-manager | Customer image builds without a cloud build service |
 | Infrastructure definition | Terraform, Helm bootstrap scripts, Kubernetes YAML | Versioned cloud baseline and pinned platform add-ons |
 | Integrations | GitHub OAuth/App/webhooks, OpenAI Responses API | Login/repository workflow and explicitly read-only assistance |
 | Quality controls | pytest, pytest-asyncio, Vitest, TypeScript, Ruff | Unit/API/runtime contracts, CLI/UI tests, static checks |
@@ -263,6 +269,19 @@ executor. In the old GCP VM lab the rootful BuildKit exception was constrained
 to a private VPC because the image did not support the required rootless user
 namespace setup; this is not the production model.
 
+EKS and AKS have no Cloud Build equivalent in Rudder. They run a portable
+**rootless BuildKit** component (`infra/kubernetes/buildkit/`): a pinned
+`moby/buildkit` rootless image in the `rudder-build` namespace, scheduled on the
+`workloads` pool next to customer workloads rather than the control plane,
+with no cloud identity of its own. Its listener requires mutual TLS: a
+cert-manager CA issues the server and client certificates, and a managed
+target refuses to start without the client files. Rootless BuildKit needs
+unconfined seccomp and AppArmor profiles, so `rudder-build` is the one
+namespace labelled Pod Security `privileged`. The control plane passes a
+short-lived registry credential (an ECR token, or an ACR refresh token) to each
+build. Status: **Implemented and contract-tested**, not yet run on a cloud.
+`make gke-bootstrap` does not install it; GKE keeps Cloud Build.
+
 ### Cloud Build and Artifact Registry on GKE
 
 GKE production does not depend on a Compose-local BuildKit daemon. The GCP
@@ -283,7 +302,8 @@ artifacts too aggressively invalidates permanent release URLs and rollbacks.
 | Docker Compose | Local development/single host | Containers, local routes, local registry/builds | Not a production multi-host ingress system |
 | Agent-backed Docker | Private Phase 2 lab | Scheduler, node agents, Docker containers | No public cross-host workload routing promised |
 | Kind | Local Kubernetes acceptance | Namespaces, deployments, services, ingress, policies | Developer cluster; not managed production capacity |
-| GKE Standard | GCP production reference | Namespaced workloads and app-level desired state | Terraform owns cluster/cloud foundation; Rudder attaches |
+| GKE Standard | GCP production reference (paused for cost) | Namespaced workloads and app-level desired state | Terraform owns cluster/cloud foundation; Rudder attaches |
+| EKS, AKS | Implemented, not Verified | The same as GKE, through their own providers | Never run on a real account; owner-run paid sessions only |
 
 This distinction prevents a frequent operational mistake: pointing a local
 runtime variable at a production cluster and assuming local registry, backup,
@@ -507,9 +527,10 @@ The following sequence ties the stack together:
    relevant project/environment/service, validates input with Pydantic, and
    stores desired state in PostgreSQL.
 3. For a source deployment, Rudder obtains permitted GitHub/App source,
-   detects a build approach, and uses BuildKit locally or Cloud Build on GCP.
-4. The output is an OCI image. Local paths use a private registry; GKE uses an
-   Artifact Registry immutable digest.
+   detects a build approach, and uses BuildKit locally, Cloud Build on GCP, or
+   the in-cluster BuildKit on EKS and AKS.
+4. The output is an OCI image. Local paths use a private registry; GKE, EKS,
+   and AKS use an immutable digest in Artifact Registry, ECR, or ACR.
 5. The deployment service asks the selected runtime to apply a candidate:
    Docker through a node agent, or Kubernetes through the async API.
 6. Health/readiness checks must succeed before stable routing changes. Failed
@@ -531,6 +552,7 @@ mental model.
 - [Features](features.md)
 - [Configuration](configuration.md)
 - [GKE operations](gke-operations.md)
+- [EKS operations](eks-operations.md) and [AKS operations](aks-operations.md)
 - [Phase 4 controlled-beta evidence](evidence/phase-4-controlled-beta.md)
 - [GCP and multi-cloud architecture](multi-cloud.md)
 - [Documentation index](index.md)

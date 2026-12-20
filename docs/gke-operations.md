@@ -285,8 +285,12 @@ bash scripts/gcp-leftovers.sh "$RUDDER_GCP_PROJECT" \
 Out of scope for this session: the rootless BuildKit component in
 `infra/kubernetes/buildkit/` (`make gke-bootstrap` does not install it, and
 customer builds on GKE use Cloud Build); the dedicated workloads pool, which
-stays disabled behind the [quota gate](#capacity-expansion); and the
-cloud-provider interface, which is a design only.
+stays disabled behind the [quota gate](#capacity-expansion); and the EKS and
+AKS providers. The GKE path itself now runs through the `CloudProvider`
+interface (`control-plane/rudder_cp/runtime/providers/gke.py`). It is
+contract-tested against the pre-refactor behavior but has not run live, so the
+build, deploy, rollback, and backup checks in steps 7 and 8 are also its first
+live check; say so in the step 9 evidence note.
 
 ## Safety boundary
 
