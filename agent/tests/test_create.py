@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import docker.errors
+import pytest
 from aiohttp.test_utils import TestClient
 
 from .fakes import FakeDockerClient, SpecBuilder
@@ -24,6 +25,49 @@ async def test_control_plane_commands_require_the_shared_secret(
         assert (await response.json())["code"] == "unauthorized"
     finally:
         await unauthenticated.close()
+
+
+async def _status_with_secret(ops, configured: str, sent: str | None) -> int:
+    from aiohttp.test_utils import TestServer
+
+    from rudder_agent.config import AgentSettings
+    from rudder_agent.main import create_app
+
+    settings = AgentSettings(shared_secret=configured, drain_seconds=0.0)
+    headers = {} if sent is None else {"X-Rudder-Agent-Secret": sent}
+    test_client = TestClient(TestServer(create_app(ops, settings)), headers=headers)
+    await test_client.start_server()
+    try:
+        # Any authenticated route works; an unknown container proves auth passed.
+        response = await test_client.get("/containers/does-not-exist")
+        return response.status
+    finally:
+        await test_client.close()
+
+
+async def test_shared_secret_accepts_the_configured_value(ops) -> None:
+    status = await _status_with_secret(ops, "a-long-unique-agent-secret", "a-long-unique-agent-secret")
+    assert status != 401
+
+
+@pytest.mark.parametrize(
+    "sent",
+    ["wrong", "", "a-long-unique-agent-secre", "a-long-unique-agent-secretX", None],
+)
+async def test_shared_secret_rejects_a_wrong_value(ops, sent: str | None) -> None:
+    assert await _status_with_secret(ops, "a-long-unique-agent-secret", sent) == 401
+
+
+async def test_shared_secret_rejects_a_non_ascii_value_without_crashing(ops) -> None:
+    """str-based compare_digest raises on non-ASCII; that must be a 401, not a 500."""
+    assert await _status_with_secret(ops, "a-long-unique-agent-secret", "sécret") == 401
+
+
+async def test_blank_secret_keeps_the_local_compose_behaviour(ops) -> None:
+    """.env.example leaves the secret blank on both sides for local Compose."""
+    assert await _status_with_secret(ops, "", "") != 401
+    assert await _status_with_secret(ops, "", "secret") == 401
+    assert await _status_with_secret(ops, "", None) == 401
 
 
 async def test_create_returns_container_id(

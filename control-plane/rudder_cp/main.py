@@ -33,6 +33,7 @@ from rudder_cp.routers import (
 )
 from rudder_cp.routers import auth as auth_router
 from rudder_cp.schemas.common import install_error_handlers
+from rudder_cp.security import verify_deployment_secrets
 from rudder_cp.services.agent_client import AgentClient
 from rudder_cp.services.auth import seed_admin_user
 from rudder_cp.services.github_app import GitHubAppClient
@@ -51,6 +52,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Fail at boot, not at the first deploy: a bad key list is a configuration
     # error and it should be visible before anything is encrypted.
     verify_secret_keys()
+    # Same principle for credentials: a public install must not come up with
+    # the placeholder agent secret, admin password, or an empty JWT key.
+    verify_deployment_secrets(settings)
 
     engine = get_engine()
     with Session(engine) as session:

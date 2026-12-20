@@ -13,6 +13,14 @@ The documentation is deliberately candid about evidence:
 - **Planned / mapped**: a future design, including AWS/Azure provider mapping;
   it is not an existing deployment.
 
+## Current status
+
+As of 2026-12, the controlled GKE beta is **paused for cost**; it is not
+operating as a live environment. The [Phase 4 controlled-beta evidence](evidence/phase-4-controlled-beta.md)
+remains valid but historical, dated through 2026-08-15. **Kind** is the active
+development target. To tear down or resume GKE, follow
+[GKE operations: Pausing and resuming GKE](gke-operations.md#pausing-and-resuming-gke).
+
 ## GitHub Wiki publication
 
 The published [Rudder GitHub Wiki](https://github.com/sidhxntt/rudder/wiki)
@@ -35,7 +43,8 @@ render and push updates without maintaining a second hand-edited copy.
 6. [Configuration](configuration.md) — local, GitHub, runtime, GKE, backup,
    CLI, and optional AI settings.
 7. [GKE operations](gke-operations.md) — preflight, provisioning boundary,
-   bootstrap, verification, capacity, and recovery.
+   bootstrap, verification, capacity, recovery, and pausing/resuming GKE for
+   cost (the controlled beta is paused; Kind is the active target).
 8. [Conclusion](conclusion.md) — the overall narrative, evidence boundary, and
    current product limits.
 9. [Engineering implementation guide](implementation-guide.md) — source-level
@@ -97,6 +106,7 @@ point-in-time evidence rather than a blanket production guarantee.
 | If you want to understand… | Read… |
 |---|---|
 | GitHub OAuth, App access, signed webhooks, Packages, and preview environments | [Engineering challenges](engineering-challenges.md#github-has-four-separate-jobs-in-rudder), [Features](features.md), and [Phase 5](phases/phase-5.md) |
+| Receiving GitHub App webhooks on a local stack (smee.io or Cloudflare quick tunnel) and testing PR environments end to end | [Configuration: local GitHub webhook delivery](configuration.md#local-github-webhook-delivery) |
 | The hardest problem and solution in every phase | [Engineering challenges](engineering-challenges.md) and the linked Phase 0–9 retrospectives |
 | Why the CLI is not a second control plane | [Phase 9](phases/phase-9.md) and [architecture](architecture.md) |
 | AI summary, Advisor, build diagnosis, or Ask Rudder | [Phase 8](phases/phase-8.md) and [features](features.md) |
@@ -104,7 +114,9 @@ point-in-time evidence rather than a blanket production guarantee.
 | Logs, metrics, rollback, backups, and stateful workloads | [Phase 6](phases/phase-6.md) |
 | Kubernetes isolation, GKE, Workload Identity, and CloudNativePG | [Phase 3](phases/phase-3.md), [Phase 4](phases/phase-4.md), and [multi-cloud mapping](multi-cloud.md) |
 | Runtime, GitHub, backup, CLI, and AI configuration | [Configuration](configuration.md) |
+| Why a public install refuses to start with default secrets | [Configuration](configuration.md#unsafe-default-secrets-on-public-deployments) and [Phase 4](phases/phase-4.md) |
 | GKE preflight, bootstrap, verification, capacity, and recovery | [GKE operations](gke-operations.md) and [Phase 4 evidence](evidence/phase-4-controlled-beta.md) |
+| Pausing GKE for cost and confirming nothing still bills | [Pausing and resuming GKE](gke-operations.md#pausing-and-resuming-gke) and `scripts/gcp-leftovers.sh` |
 | What transfers to AWS or Azure | [Multi-cloud mapping](multi-cloud.md) |
 
 ## Documentation maintenance rule

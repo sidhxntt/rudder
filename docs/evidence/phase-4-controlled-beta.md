@@ -1,5 +1,12 @@
 # Phase 4 controlled-beta evidence
 
+> **Status (2026-12): GKE beta paused for cost.** The controlled beta described
+> below is not currently operating; Kind is the active development target. The
+> evidence on this page is unchanged and remains valid as a historical record
+> dated through 2026-08-15. See
+> [GKE operations: Pausing and resuming GKE](../gke-operations.md#pausing-and-resuming-gke)
+> for the teardown and resume procedure.
+
 > **Evidence boundary:** this page preserves point-in-time GKE evidence
 > recorded through 2026-08-15. It supports a controlled-beta architecture
 > claim, not general availability, unlimited capacity, exact cloud spend, or a
