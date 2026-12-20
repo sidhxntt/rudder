@@ -72,7 +72,7 @@ WP1 (blocking) ─┼──────── WP3  AKS provider ─────�
 | WP4a | spec | `infra/aws/**`, `scripts/aws-leftovers.sh`, `docs/eks-operations.md`, `control-plane/tests/test_aws_infra_*.py` |
 | WP4b | spec | `infra/azure/**`, `scripts/azure-leftovers.sh`, `docs/aks-operations.md`, `control-plane/tests/test_azure_infra_*.py` |
 | WP4c | spec | `infra/kubernetes/buildkit/**`, `control-plane/tests/test_buildkit_platform_contract.py` |
-| WP5 | WP1-WP4c | `.github/workflows/ci.yml`, `Makefile`, `docs/multi-cloud.md`, `docs/architecture.md`, `docs/index.md`, `docs/configuration.md`, `docs/conclusion.md`, `docs/tech-stack.md`, `docs/overview.md`, `docs/_Sidebar.md`, `scripts/render-github-wiki.mjs`, `README.md`, `PRODUCT.md` |
+| WP5 | WP1-WP4c | `.github/workflows/ci.yml`, `Makefile`, `docs/multi-cloud.md`, `docs/architecture.md`, `docs/index.md`, `docs/configuration.md`, `docs/conclusion.md`, `docs/tech-stack.md`, `docs/overview.md`, `docs/_Sidebar.md`, `scripts/render-github-wiki.mjs`, `README.md` |
 
 Test-file prefixes keep ownership clear: `test_eks_provider_*` and
 `test_aks_provider_*` are Python providers; `test_aws_infra_*` and
@@ -83,6 +83,11 @@ Not owned by anyone in this program, and not to be edited: `infra/gcp/**`,
 `infra/kubernetes/platform/**`, `infra/kind/**`, `scripts/gcp-leftovers.sh`,
 `docs/gke-operations.md`, every existing test, and
 `rudder_cp/runtime/backup_identity.py`.
+
+**`PRODUCT.md` is out of scope for every WP, including WP5.** The owner has an
+uncommitted local deletion of it and has not decided what to do with it. Do
+not edit, restore, delete or stage it. If a sweep finds a stale claim in it,
+report the claim instead of changing the file.
 
 ---
 
@@ -801,10 +806,11 @@ and pass the contract test.
     specs or plans.
 - [ ] **Step 6: Update `docs/configuration.md`** with every new setting and
   broker variable, by target.
-- [ ] **Step 7: Sweep the remaining docs.** Search `README.md`, `PRODUCT.md`,
+- [ ] **Step 7: Sweep the remaining docs.** Search `README.md`,
   `docs/conclusion.md`, `docs/tech-stack.md` and `docs/overview.md` for
   `AWS|Azure|EKS|AKS|not implemented|design only` and correct each claim to
-  the Implemented/Verified wording.
+  the Implemented/Verified wording. Do not touch `PRODUCT.md` (see the
+  ownership note above).
 - [ ] **Step 8: Publish the runbooks to the wiki.** Add both runbooks to
   `docs/_Sidebar.md` and to `scripts/render-github-wiki.mjs` (follow
   `docs/wiki-publishing.md`).
