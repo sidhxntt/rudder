@@ -433,8 +433,13 @@ async def request_restore(
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> ServiceOperationRead:
     del settings
+    # Backups can be configured and verified (see the Kind restore drill), but
+    # Rudder has no recovery-cluster cutover, so a request is always refused
+    # rather than overwriting a live primary.
     raise InvalidRequestError(
-        "Restore is unavailable until an object-storage backup backend is configured."
+        "Restore is not available: Rudder takes PostgreSQL backups but has no "
+        "recovery-cluster cutover yet. Recover a backup into a new cluster with "
+        "the operator procedure in the documentation."
     )
 
 

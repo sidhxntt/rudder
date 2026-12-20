@@ -2,7 +2,9 @@
 
 > **Evidence status:** implemented, unit-tested, and re-verified live on a
 > fresh Kind cluster on 2026-12-20
-> ([evidence](../evidence/kind-local-2026-12-20.md)). Kind is an acceptance
+> ([evidence](../evidence/kind-local-2026-12-20.md)) and again on 2026-12-21
+> with a database restore drill
+> ([evidence](../evidence/kind-local-2026-12-21.md)). Kind is an acceptance
 > environment, not production; this document does not convert local results
 > into a production claim.
 
@@ -119,6 +121,64 @@ succeeds; a CNPG physical backup completes into MinIO `rudder-backups`; an
 immutable rollback re-points the Ingress without a rebuild; and a broken
 candidate fails while the live URL keeps serving.
 
-Still not proven locally: point-in-time recovery or a full restore *from* the
-MinIO backup (the "restore" check is an immutable release rollback), and
-anything cloud-specific. GKE production evidence is documented in Phase 4.
+The 2026-12-20 run did not prove a restore *from* the MinIO backup; its
+"restore" check is an immutable release rollback. The 2026-12-21 run closes
+that gap for local Kind (next section).
+
+### Database restore drill (2026-12-21)
+
+**Rudder has no product database-restore feature.** The API accepts a typed
+`POST /services/{id}/operations/data/restore` request only to refuse it (422),
+`restore_available` is always `false`, and the operation reconciler marks any
+`RESTORE` intent degraded with "restore requires a dedicated recovery-cluster
+cutover and is not enabled". The refusal message previously claimed restore
+was waiting for an object-storage backend; it now states the real reason (no
+recovery-cluster cutover). Status: backups **Implemented** and **Verified**
+on Kind; restore as a product feature **Planned**.
+
+`make verify-kind` now proves that the backups Rudder configures are
+recoverable, by driving CloudNativePG directly (status: **Verified on Kind**,
+[evidence](../evidence/kind-local-2026-12-21.md)):
+
+1. Write marker row A to the live primary, take a fresh `Backup`, then write
+   row B (reachable only by WAL replay), pick a recovery target time, write
+   row C, call `pg_switch_wal()`, and wait until `pg_stat_archiver` reports
+   that segment archived.
+2. Create a scratch `Cluster` named `postgres-restore-<suffix>` in the **same
+   default-deny environment namespace** with `bootstrap.recovery` and
+   `recoveryTarget.targetTime`. Its `externalClusters` entry is the runtime's
+   own `barmanObjectStore` block (`cloudnative_postgres_object_store`), plus
+   `serverName: postgres`.
+3. Give it egress with the runtime's own backup-egress policy
+   (`apply_cloudnative_postgres_backup_egress`, selected by
+   `cnpg.io/cluster=<scratch name>`). Without it the recovery Job could not
+   reach MinIO.
+4. Require rows A and B and the absence of row C in the recovered cluster,
+   then delete the scratch cluster and its policy and wait for its Pods and
+   PVCs to go.
+
+The runtime refactor behind this is behaviour-preserving: the backup-egress
+rules and the object-store block were extracted from `apply_cloudnative_postgres`
+so a recovery cluster can reuse them. Unit tests cover both, as well as the
+pure verifier helpers.
+
+Two CNPG 1.26.3 details matter for any future product restore:
+
+- `targetTime` given in RFC 3339 UTC (`...T18:57:17Z`) is rewritten as
+  `2026-12-20 18:57:17.000000Z`. PostgreSQL 18 rejects this value
+  (`invalid value for parameter "recovery_target_time"`), so the recovery Job
+  exits before replay. A PostgreSQL-format value with a numeric offset
+  (`2026-12-20 19:10:09+00`) works.
+- `serverName` must name the source cluster. barman-cloud stores objects under
+  `<destinationPath>/<serverName>/`.
+
+A product restore would need more than this drill: an API that selects a
+backup or time, a recovery cluster per request, the GKE backup-identity broker
+binding for the recovery cluster's ServiceAccount, a verified cutover of the
+`postgres` Service (`ExternalName` to `<cluster>-rw`) and app credentials, and
+retention of the old cluster until the operator confirms. None of this is
+implemented.
+
+Still not proven locally: a product-driven restore and cutover, and anything
+cloud-specific (Workload Identity, IAM, real GCS). GKE production evidence is
+documented in Phase 4.

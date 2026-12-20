@@ -334,6 +334,24 @@ def test_canonical_operation_families_create_typed_records(
         assert response.status_code == expected_status, response.text
 
 
+def test_restore_is_refused_with_an_honest_reason(
+    client: TestClient, seed: dict[str, str]
+) -> None:
+    """Backups can be configured; restore still has no cutover and must say so."""
+    response = client.post(
+        f"/services/{seed['primary']}/operations/data/restore",
+        headers=headers(seed, "restore-refused"),
+        json={
+            "backup_id": "00000000-0000-0000-0000-000000000002",
+            "acknowledge_data_loss": True,
+        },
+    )
+
+    assert response.status_code == 422, response.text
+    assert "no recovery-cluster cutover" in response.text
+    assert "until an object-storage backup backend is configured" not in response.text
+
+
 def test_placement_rejects_an_unsafe_disruption_budget(
     client: TestClient, seed: dict[str, str]
 ) -> None:
