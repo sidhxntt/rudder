@@ -110,7 +110,11 @@ metrics/alert checks, secret rotation, and DNS/certificate health.
 This was a controlled-beta platform (now paused for cost), not proof that every future workload type
 is safe. Follow the [GKE operations guide](../gke-operations.md), repeat
 private-endpoint and policy audits as service types expand;
-keep exercising restore rather than assuming backups work; configure alert
+keep exercising restore rather than assuming backups work (while GKE is paused,
+`make verify-kind-gcs` replays the GCS backup and point-in-time recovery path
+on Kind against a storage emulator; it cannot exercise Workload Identity or
+IAM, see [GKE operations](../gke-operations.md#local-gcs-backup-drill-no-gke-no-cost));
+configure alert
 notification channels; and create the dedicated workloads pool only after the
 authoritative quota gate passes. AWS and Azure mappings must preserve the
 Kubernetes resource contract while replacing the registry, identity, DNS, and
