@@ -1,0 +1,150 @@
+# EKS overlay of infra/kubernetes/platform/backup-identity-broker.yaml.
+# Expanded by infra/aws/scripts/bootstrap-platform.sh with envsubst.
+#
+# No annotation: the broker's AWS access comes from the Pod Identity
+# association rudder-system/rudder-backup-identity-broker -> the broker role,
+# which may create and read Pod Identity associations on this cluster and pass
+# only the backup role to pods.eks.amazonaws.com.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: rudder-backup-identity-broker
+  namespace: rudder-system
+  labels:
+    app.kubernetes.io/name: rudder-backup-identity-broker
+    app.kubernetes.io/part-of: rudder
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rudder-backup-identity-broker
+  namespace: rudder-system
+  labels:
+    app.kubernetes.io/name: rudder-backup-identity-broker
+    app.kubernetes.io/part-of: rudder
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: rudder-backup-identity-broker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: rudder-backup-identity-broker
+        app.kubernetes.io/part-of: rudder
+    spec:
+      serviceAccountName: rudder-backup-identity-broker
+      nodeSelector:
+        rudder.pool: platform
+      tolerations:
+        - key: rudder.pool
+          operator: Equal
+          value: platform
+          effect: NoSchedule
+      containers:
+        - name: broker
+          image: ${RUDDER_CONTROL_PLANE_IMAGE}
+          imagePullPolicy: IfNotPresent
+          command: ["uvicorn"]
+          args: ["rudder_cp.backup_broker:app", "--host", "0.0.0.0", "--port", "8000"]
+          env:
+            # backup_broker.py selects the broker implementation from this.
+            - name: RUDDER_KUBERNETES_TARGET
+              value: eks
+            - name: RUDDER_AWS_REGION
+              value: ${RUDDER_AWS_REGION}
+            - name: RUDDER_AWS_EKS_CLUSTER_NAME
+              value: ${RUDDER_EKS_CLUSTER}
+            - name: RUDDER_KUBERNETES_BACKUP_AWS_ROLE_ARN
+              value: ${RUDDER_BACKUP_ROLE_ARN}
+          ports:
+            - containerPort: 8000
+              name: http
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 250m
+              memory: 256Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rudder-backup-identity-broker
+  namespace: rudder-system
+  labels:
+    app.kubernetes.io/name: rudder-backup-identity-broker
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: rudder-backup-identity-broker
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+# The broker is not public. Only the control-plane Pods can request exact
+# environment ServiceAccount bindings. It may resolve DNS, fetch its Pod
+# Identity credentials from the node-local agent, and call the EKS API over
+# TLS. NetworkPolicy cannot express AWS API hostnames, so egress is
+# constrained to TCP 443 from this dedicated identity only.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: rudder-backup-identity-broker
+  namespace: rudder-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: rudder-backup-identity-broker
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: rudder-control-plane
+      ports:
+        - protocol: TCP
+          port: 8000
+  egress:
+    # Cluster DNS: the CoreDNS Pods, plus the kube-dns Service address that the
+    # bootstrap reads from the cluster, in case the VPC CNI policy agent sees
+    # the Service address rather than the translated Pod address.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+        - ipBlock:
+            cidr: ${RUDDER_KUBE_DNS_SERVICE_IP}/32
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # The EKS Pod Identity agent serves credentials on this link-local address
+    # (port 80) on every node. This is the only plaintext egress allowed.
+    - to:
+        - ipBlock:
+            cidr: 169.254.170.23/32
+      ports:
+        - protocol: TCP
+          port: 80
+    - ports:
+        - protocol: TCP
+          port: 443

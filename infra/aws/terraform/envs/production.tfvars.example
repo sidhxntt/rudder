@@ -1,0 +1,28 @@
+# Copy to production.tfvars locally (it is ignored by Git). Do not commit
+# credentials, Terraform backend values, real email addresses or any secret
+# material. The AWS account comes from the operator's credentials, not from a
+# variable.
+region       = "ap-south-1"
+cluster_name = "rudder-eks"
+
+# Required: the delegated Rudder domain, with a trailing dot.
+dns_name = "rudder.example.com."
+
+# Required: operator networks allowed to reach the public EKS API endpoint.
+# Use your own public IP or office range; 0.0.0.0/0 is refused.
+api_authorized_cidrs = ["203.0.113.10/32"]
+
+# Required: IAM roles or users that get cluster-admin access entries. The
+# identity that runs `terraform apply` gets no implicit access.
+cluster_admin_principal_arns = ["arn:aws:iam::111122223333:role/rudder-operator"]
+
+# Required: who receives the 50 / 90 / 100 % monthly budget alerts.
+alert_notification_emails = ["owner@example.com"]
+monthly_budget_amount     = 150
+
+# EKS has no GKE-style aggregate CPU quota; the workloads group runs customer
+# workloads and BuildKit. Check the vCPU quota with preflight-eks.sh first.
+enable_workloads_pool = true
+
+# Leave true. Teardown sets it to false only through a targeted apply.
+deletion_protection = true
