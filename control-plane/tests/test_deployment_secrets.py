@@ -13,10 +13,11 @@ from rudder_cp.security import (
     verify_deployment_secrets,
 )
 
-# Distinctive so a leak into the error message is unambiguous.
-AGENT_SECRET = "agent-secret-0f3c9e1d7b2a4c6e8f0a1b3c5d7e9f11"
-ADMIN_PASSWORD = "admin-password-6a8c0e2f4b6d8f0a"
-JWT_SECRET = "jwt-secret-9e7c5a3b1d0f2e4c6a8b0d2f4e6a8c0b"
+# Distinctive so a leak into the error message is unambiguous. These are test
+# fixtures, not real secrets, hence the gitleaks:allow markers.
+AGENT_SECRET = "agent-secret-0f3c9e1d7b2a4c6e8f0a1b3c5d7e9f11"  # gitleaks:allow
+ADMIN_PASSWORD = "admin-password-6a8c0e2f4b6d8f0a"  # gitleaks:allow
+JWT_SECRET = "jwt-secret-9e7c5a3b1d0f2e4c6a8b0d2f4e6a8c0b"  # gitleaks:allow
 
 SAFE_SECRETS = {
     "agent_shared_secret": AGENT_SECRET,
