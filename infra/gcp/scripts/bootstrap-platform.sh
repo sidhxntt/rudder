@@ -59,6 +59,13 @@ dns_suffix="${RUDDER_DNS_NAME%.}"
   "RUDDER_CONTROL_PLANE_HOST must be a hostname below RUDDER_KUBERNETES_PUBLIC_DOMAIN."
 
 command -v gcloud >/dev/null || fail "gcloud is required to verify the runtime secret."
+
+# GKE node pools are x86 (amd64). An image built with a plain `docker build`
+# on an Apple Silicon Mac is arm64 and would crash-loop with "exec format
+# error". Refuse it before any component is installed. Read-only.
+"$script_dir/check-image-arch.sh" "$RUDDER_CONTROL_PLANE_IMAGE" || fail \
+  "RUDDER_CONTROL_PLANE_IMAGE must provide linux/amd64. Build it with docker buildx --platform linux/amd64 (see docs/gke-operations.md, Image architecture)."
+
 gcloud secrets describe "$RUDDER_CONTROL_PLANE_SECRET_NAME" \
   --project "$RUDDER_GCP_PROJECT" >/dev/null || fail \
   "Secret Manager secret ${RUDDER_CONTROL_PLANE_SECRET_NAME} does not exist or is not readable."
