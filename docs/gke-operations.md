@@ -34,7 +34,8 @@ detailed section instead of repeating it.
 > secret, comes after both. Prepare the values and the image build beforehand.
 
 Keep plan files, image metadata, and database dumps outside the repository.
-None of them is in `.gitignore`:
+`.gitignore` blocks `*.tfplan`, `*.dump`, and `control-plane-image.json` as a
+backstop, but other names are not covered:
 
 ```bash
 export RESUME_DIR="$(mktemp -d)"
@@ -59,9 +60,12 @@ export RESUME_DIR="$(mktemp -d)"
   and in [Required operator inputs](#required-operator-inputs). Pin all five
   chart versions as well: `INGRESS_NGINX_CHART_VERSION`,
   `CERT_MANAGER_CHART_VERSION`, `EXTERNAL_SECRETS_CHART_VERSION`,
-  `EXTERNAL_DNS_CHART_VERSION`, and `CNPG_CHART_VERSION`. The repository does
-  not record which versions the Phase 4 run used, so choose and write them
-  down before the session.
+  `EXTERNAL_DNS_CHART_VERSION`, and `CNPG_CHART_VERSION` (the keys are listed,
+  empty, in `.env.example`).
+- [ ] **Choose and record the five chart versions before the session.** The
+  repository does not record which versions the Phase 4 run used, so pick
+  exact versions, write them down, and copy them into the step 9 evidence
+  note. Do not use `latest`.
 - [ ] Refresh Application Default Credentials with
   `gcloud auth application-default login`. *Run by the owner; Claude never
   runs this.*
@@ -732,8 +736,10 @@ Evidence labels for this section:
 
 ### Resuming
 
-Resuming reuses the normal flow in this guide:
-**preflight → apply → bootstrap → verify**. It is **Planned**, not verified,
+Resuming reuses the normal flow in this guide, in the order of the steps
+below: **apply → runtime secret and image → preflight → bootstrap → verify**.
+The preflight comes after the apply because it reads the running cluster and
+the runtime secret, which the apply recreates. It is **Planned**, not verified,
 from a fully destroyed state. For the whole paid session in order, including
 the extra checks, the evidence note, and the return to paused, use the
 [Resume checklist](#resume-checklist-one-paid-session).
@@ -768,7 +774,7 @@ the extra checks, the evidence note, and the return to paused, use the
    `cluster.tf`; check them against it before you run anything.
 
    ```bash
-   P="$RUDDER_GCP_PROJECT"; R=asia-south1; C=rudder-gke
+   P="$RUDDER_GCP_PROJECT"; R="$RUDDER_GCP_REGION"; C="$RUDDER_GKE_CLUSTER"
    # a. Create the network, NAT, and node identity first.
    terraform -chdir=infra/gcp/terraform apply -var-file=envs/production.tfvars \
      -target=google_compute_subnetwork.gke \
