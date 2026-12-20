@@ -65,10 +65,39 @@ make gke-preflight
 ```
 
 The preflight checks credentials, cluster health, Workload Identity shape,
-expected workload-pool selection, and project-wide CPU quota. It is deliberately
-read-only. A regional three-zone `e2-standard-2` pool requires six vCPUs; the
-recorded project was already 12 used of 12, so the dedicated workloads pool
-remained disabled.
+expected workload-pool selection, project-wide CPU quota, and the control-plane
+runtime secret. It is deliberately read-only. A regional three-zone
+`e2-standard-2` pool requires six vCPUs; the recorded project was already 12
+used of 12, so the dedicated workloads pool remained disabled.
+
+**Runtime secret check (Implemented; tested against a fake `gcloud`, not yet
+run against a live project).** The preflight reads the latest version of the
+Secret Manager JSON secret `rudder-control-plane-runtime` (override with
+`RUDDER_CONTROL_PLANE_SECRET_NAME`). It pipes the payload straight into
+`control-plane/scripts/check_runtime_secret.py`, so the payload never lands in
+a shell variable, a file, or an argument. The checker prints one line per key,
+with the key name and a status only, never a value:
+
+```text
+Checking Secret Manager secret rudder-control-plane-runtime (key names only; values are never printed):
+RUDDER_AGENT_SHARED_SECRET: OK
+RUDDER_ADMIN_PASSWORD: UNSAFE
+RUDDER_JWT_SECRET: MISSING
+RUDDER_SECRET_KEYS: OK
+```
+
+- `MISSING`: the key is not in the JSON object.
+- `UNSAFE`: the value is empty or only whitespace, a shipped placeholder
+  (`secret` for `RUDDER_AGENT_SHARED_SECRET`, `change-me` for
+  `RUDDER_ADMIN_PASSWORD`), or not a string. For `RUDDER_SECRET_KEYS`, it also
+  means the value is not a comma-separated list of valid Fernet keys.
+
+Any status other than `OK` fails the preflight. The rules come from the control
+plane itself. `rudder_cp.config.UNSAFE_SECRET_VALUES` drives both this check and
+the startup guard that refuses a public deployment with placeholder
+credentials. `build_fernet` is the function `verify_secret_keys` calls at boot.
+The check therefore needs `uv` as well as `gcloud` and `jq`. The operator
+identity needs `secretmanager.versions.access` on that secret.
 
 ## 3. Configure kubectl
 
@@ -405,8 +434,14 @@ from a fully destroyed state.
    the short time with no node pool is harmless.
 4. Delegate DNS again: publish the new `dns_name_servers` Terraform output
    (and the new DNSSEC `DS` record) at the parent DNS provider.
-5. Add a version to the `rudder-control-plane-runtime` secret, then run
-   `make gke-preflight` (`infra/gcp/scripts/preflight-gke.sh`),
+5. Add a version to the `rudder-control-plane-runtime` secret. It is a JSON
+   object, and it must hold unique, non-placeholder values for
+   `RUDDER_AGENT_SHARED_SECRET`, `RUDDER_ADMIN_PASSWORD` and
+   `RUDDER_JWT_SECRET`, plus valid Fernet keys in `RUDDER_SECRET_KEYS`. If you
+   kept the old payload in step 2, reuse its `RUDDER_SECRET_KEYS`, or the
+   restored database's encrypted variables will not decrypt. Then run
+   `make gke-preflight` (`infra/gcp/scripts/preflight-gke.sh`). Its runtime
+   secret check must print `OK` for all four keys before you continue. Then run
    `bash infra/gcp/scripts/configure-kubectl.sh`, `make gke-bootstrap`
    (`infra/gcp/scripts/bootstrap-platform.sh`), and `make gke-verify`
    (`infra/gcp/scripts/verify-gke.sh`). These are
