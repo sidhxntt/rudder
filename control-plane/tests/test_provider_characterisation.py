@@ -376,7 +376,7 @@ _APP_USER_SECRET = {
     "body": {
         "metadata": {"labels": _LABELS, "name": "postgres-app-user"},
         "type": "kubernetes.io/basic-auth",
-        "data": {"username": "cnVkZGVy", "password": "Zml4ZWQtcGFzc3dvcmQ="},
+        "data": {"username": "cnVkZGVy", "password": "Zml4ZWQtcGFzc3dvcmQ="},  # gitleaks:allow
     },
 }
 
@@ -417,7 +417,7 @@ async def test_kind_minio_managed_postgres_render_snapshot() -> None:
                     "type": "Opaque",
                     "data": {
                         "ACCESS_KEY_ID": "cnVkZGVyLWxvY2Fs",
-                        "ACCESS_SECRET_KEY": "bm90LWluLWxvZ3M=",
+                        "ACCESS_SECRET_KEY": "bm90LWluLWxvZ3M=",  # gitleaks:allow
                         "REGION": "dXMtZWFzdC0x",
                     },
                 },

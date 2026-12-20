@@ -1,3 +1,8 @@
 # Test fixture values in an earlier commit, not real secrets. The current file
 # marks them with inline `gitleaks:allow` comments.
 44ba17019cf9bcbe6649273b9823545dfd03026d:control-plane/tests/test_deployment_secrets.py:generic-api-key:19
+
+# Base64 test fixtures ("fixed-password", "not-in-logs") in the provider
+# characterisation snapshots, not real secrets.
+96558450869f8a517583cfe4ea8caf62a82d8a94:control-plane/tests/test_provider_characterisation.py:generic-api-key:379
+96558450869f8a517583cfe4ea8caf62a82d8a94:control-plane/tests/test_provider_characterisation.py:generic-api-key:420
