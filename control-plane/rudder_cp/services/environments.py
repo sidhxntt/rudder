@@ -46,6 +46,7 @@ from rudder_cp.services.kubernetes_namespace import environment_namespace
 
 ENVIRONMENT_NAME_TAKEN = "environment_name_taken"
 FORK_IGNORED_DETAIL = "ignored: pull request from a fork"
+LIMIT_IGNORED_DETAIL = "ignored: PR environment limit reached"
 FORK_PR_COMMENT = (
     "Rudder preview environments are disabled for pull requests from forks. "
     "No environment was created for this pull request."
@@ -438,8 +439,14 @@ async def handle_pull_request(
         ).all()
     )
     created: list[str] = []
+    updated: list[str] = []
+    limited: set[uuid.UUID] = set()
     for source_service in source_services:
         source = _require_environment(session, source_service.environment_id)
+        if source.project_id in limited:
+            # Another production service of the same project and repository
+            # already hit the cap in this delivery; comment once, not per service.
+            continue
         existing = session.exec(
             select(Environment).where(
                 Environment.project_id == source.project_id,
@@ -454,11 +461,28 @@ async def handle_pull_request(
                 )
             ).all()
             if len(active) >= settings.github_pr_environment_limit:
-                raise RudderError(
-                    "PR environment limit "
-                    f"({settings.github_pr_environment_limit}) reached for this project.",
-                    code="pr_environment_limit_reached",
+                # Still enforced: nothing is cloned.  But this is a state of
+                # the project, not a bad request, so the delivery succeeds
+                # (GitHub would otherwise retry it) and the PR author is told
+                # why there is no preview.
+                limited.add(source.project_id)
+                log.warning(
+                    "pull_request %s#%s: project %s is at its PR environment limit (%s)",
+                    repo,
+                    number,
+                    source.project_id,
+                    settings.github_pr_environment_limit,
                 )
+                if action in {"opened", "reopened"}:
+                    await _comment_pr_environment_limit_reached(
+                        session,
+                        project_id=source.project_id,
+                        repo=repo,
+                        number=number,
+                        limit=settings.github_pr_environment_limit,
+                        github=github,
+                    )
+                continue
             existing = await clone_environment(
                 session,
                 source.id,
@@ -469,6 +493,8 @@ async def handle_pull_request(
                 ),
             )
             created.append(str(existing.id))
+        else:
+            updated.append(str(existing.id))
 
         # Queue only release owners. Compose children deploy as part of their
         # imported app's single release, not as independent containers.
@@ -515,7 +541,6 @@ async def handle_pull_request(
             )
         ).first()
         if hostname and imported is not None:
-            scheme = "https" if settings.tls_mode == "acme" else "http"
             # Deployment runs asynchronously.  Do not present the URL as
             # ready before its health-gated release has actually gone live.
             # The environment/deployment rows are idempotent by project/PR
@@ -524,9 +549,18 @@ async def handle_pull_request(
                 imported.installation_id,
                 repo,
                 number,
-                f"Rudder PR environment deployment queued: {scheme}://{hostname}",
+                "Rudder PR environment deployment queued: "
+                f"{domains.public_url(hostname, settings)}",
             )
-    return {"environments": created, "detail": "created" if created else "updated"}
+    if created:
+        return {"environments": created, "detail": "created"}
+    if limited and not updated:
+        return {
+            "environments": [],
+            "detail": LIMIT_IGNORED_DETAIL,
+            "limit": settings.github_pr_environment_limit,
+        }
+    return {"environments": created, "detail": "updated"}
 
 
 def _is_same_repository_pull_request(
@@ -579,12 +613,43 @@ async def _comment_fork_pull_request_ignored(
     imported = session.exec(select(GitHubImport).where(GitHubImport.repository == repo)).first()
     if imported is None:
         return
-    try:
-        await github.comment_on_pull_request(
-            imported.installation_id, repo, number, FORK_PR_COMMENT
+    await _try_comment(github, imported.installation_id, repo, number, FORK_PR_COMMENT)
+
+
+async def _comment_pr_environment_limit_reached(
+    session: Session,
+    *,
+    project_id: uuid.UUID,
+    repo: str,
+    number: int,
+    limit: int,
+    github: GitHubAppClient,
+) -> None:
+    """Best-effort notice that the project's PR environment cap was hit."""
+    imported = session.exec(
+        select(GitHubImport).where(
+            GitHubImport.project_id == project_id, GitHubImport.repository == repo
         )
+    ).first()
+    if imported is None:
+        return
+    body = (
+        "Rudder did not create a preview environment for this pull request: the "
+        f"project already has {limit} PR environments, the limit set by "
+        "`RUDDER_GITHUB_PR_ENVIRONMENT_LIMIT`. Close or merge another pull request "
+        "(or raise the limit), then push a commit or reopen this pull request."
+    )
+    await _try_comment(github, imported.installation_id, repo, number, body)
+
+
+async def _try_comment(
+    github: GitHubAppClient, installation_id: int, repo: str, number: int, body: str
+) -> None:
+    """Post a PR comment, logging rather than failing the webhook on error."""
+    try:
+        await github.comment_on_pull_request(installation_id, repo, number, body)
     except GitHubAppError as exc:
-        log.warning("could not comment on fork pull request %s#%s: %s", repo, number, exc)
+        log.warning("could not comment on pull request %s#%s: %s", repo, number, exc)
 
 
 def _pr_environment_name(project_id: uuid.UUID, number: int) -> str:
