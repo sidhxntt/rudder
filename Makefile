@@ -37,7 +37,8 @@ verify-kind-gcs:
 	fake_gcs_id=$$(docker compose -f docker-compose.dev.yml -f docker-compose.kind.yml --profile gcs-emulator ps -q fake-gcs); test -n "$$fake_gcs_id"; docker inspect "$$fake_gcs_id" --format '{{range $$network, $$_ := .NetworkSettings.Networks}}{{println $$network}}{{end}}' | grep -Fxq kind || docker network connect --alias fake-gcs kind "$$fake_gcs_id"
 	api_server_endpoint=$$(kubectl -n default get endpoints kubernetes -o jsonpath='{.subsets[0].addresses[0].ip}'); api_server_endpoint_port=$$(kubectl -n default get endpoints kubernetes -o jsonpath='{.subsets[0].ports[0].port}'); test -n "$$api_server_endpoint"; test -n "$$api_server_endpoint_port"; cd control-plane && RUDDER_KUBERNETES_API_SERVER_ENDPOINT_CIDR="$${RUDDER_KUBERNETES_API_SERVER_ENDPOINT_CIDR:-$$api_server_endpoint/32}" RUDDER_KUBERNETES_API_SERVER_ENDPOINT_PORT="$${RUDDER_KUBERNETES_API_SERVER_ENDPOINT_PORT:-$$api_server_endpoint_port}" RUDDER_KIND_GCS_EMULATOR_HOST="$${RUDDER_KIND_GCS_EMULATOR_HOST:-http://fake-gcs:443}" RUDDER_KIND_GCS_EMULATOR_URL="$${RUDDER_KIND_GCS_EMULATOR_URL:-http://127.0.0.1:4443}" uv run python scripts/verify_kind_gcs.py
 
-## Read-only production gate: verifies Terraform ADC, live GKE health, and CPU quota.
+## Read-only production gate: verifies Terraform ADC, live GKE health, CPU quota,
+## and the Secret Manager runtime secret (key names and OK/MISSING/UNSAFE only).
 gke-preflight:
 	bash infra/gcp/scripts/preflight-gke.sh
 
