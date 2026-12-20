@@ -98,6 +98,18 @@ jobs:
         run: |
           terraform -chdir=infra/gcp/terraform init -backend=false -reconfigure
           terraform -chdir=infra/gcp/terraform validate
+      - name: Check AWS Terraform formatting
+        run: terraform fmt -check -recursive infra/aws/terraform
+      - name: Validate AWS Terraform without a remote backend
+        run: |
+          terraform -chdir=infra/aws/terraform init -backend=false -reconfigure
+          terraform -chdir=infra/aws/terraform validate
+      - name: Check Azure Terraform formatting
+        run: terraform fmt -check -recursive infra/azure/terraform
+      - name: Validate Azure Terraform without a remote backend
+        run: |
+          terraform -chdir=infra/azure/terraform init -backend=false -reconfigure
+          terraform -chdir=infra/azure/terraform validate
       - name: Check shell scripts
         run: |
           find scripts infra -type f -name '*.sh' -print0 | xargs -0 -n1 bash -n
