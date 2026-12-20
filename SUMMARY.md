@@ -131,7 +131,9 @@ There are two reconciling layers:
 **Kind** is the local Kubernetes test environment. It proves that Rudder can
 turn its application intent into correct Kubernetes objects.
 
-**GKE** is Rudder's current production-shaped cloud target. Terraform prepares
+**GKE** is Rudder's production-shaped cloud reference. Its controlled beta is
+paused for cost as of 2026-12, so Kind is the active development target; the
+GKE evidence (through 2026-08-15) remains valid but historical. Terraform prepares
 the GCP foundation: the cluster, node pools, IAM and Workload Identity, image
 registry, build service, DNS, storage/backup services, networking, and shared
 platform tools such as ingress-nginx and cert-manager.

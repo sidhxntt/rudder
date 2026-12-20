@@ -54,14 +54,35 @@ A 401 from any query or mutation lands in the cache-level handler in
 the container died afterwards. The URL 503s. That renders `failed`, never
 `live`.
 
+## Logs, metrics, and canvas edges
+
+- **Runtime logs: Implemented in the control plane and CLI, not in this UI.**
+  `GET /services/{id}/runtime-log` tails collected runtime logs over SSE
+  (`control-plane/rudder_cp/routers/services.py`), and `rudder logs --runtime`
+  streams it (`cli/node/src/index.ts`). This dashboard has no runtime log
+  view: `lib/api.ts` has no runtime-log client, and the detail panel's
+  "Build logs" tab renders `build-logs.tsx` only.
+- **Metrics: Implemented.** `api.listServiceMetrics` calls
+  `GET /services/{id}/metrics?window=…`, `useServiceMetrics` in
+  `lib/queries.ts` polls it, and the detail panel's Analytics tab
+  (`analytics.tsx`) charts the retained CPU and memory samples. Switching to
+  that tab is covered by unit tests (`detail-panel-tabs.test.tsx`); the charts
+  themselves are not.
+- **Canvas edges: Implemented, covered by unit tests.** `composeEdges` in
+  `canvas.tsx` draws an "included in release" edge from an imported Compose
+  release's route-owning service to each service that shares its lifecycle
+  (`canvas-edges.test.ts`). The edge records release ownership, not an
+  application-level dependency. Advisor proposals add dashed ghost edges from
+  `composeAdvisorGraph` (`advisor-graph.test.ts`).
+
 ## What is deliberately not here
 
-- **Runtime logs.** D4 — build logs only in Phase 1. There is no runtime log view.
 - **Variable values.** The API never returns them (they are `value_encrypted` on
   the table). They render masked with an edit affordance; the mask is not a
   reveal toggle, there is nothing to reveal.
-- **Canvas edges.** Service-to-service links would have to be read out of
-  reference variables, whose values the API never returns.
+- **Edges inferred from variables.** Service-to-service links read out of
+  reference variables are not drawn, because the API never returns variable
+  values.
 - **Reconciliation around `canvas_x/canvas_y`.** D6 — layout is UI metadata.
   Drag persists through `PATCH /services/{id}` carrying nothing but the two
   coordinates, and nothing reads it back. A stored `(0, 0)` — the server-side

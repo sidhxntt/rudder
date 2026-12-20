@@ -24,8 +24,9 @@ const TERMINAL: ReadonlySet<Deployment["status"]> = new Set([
 ]);
 
 /**
- * BUILD logs. Not runtime logs — those are Phase 5 (D4) and no view for them
- * exists anywhere in this tree.
+ * BUILD logs. Not runtime logs — those exist in the control plane (SSE
+ * `GET /services/{id}/runtime-log`) and the CLI (`rudder logs --runtime`), but
+ * this tree has no web view for them yet.
  *
  * One SSE subscription per selected deployment, opened on mount and aborted on
  * unmount or when the selection changes. A just-queued deployment has no log

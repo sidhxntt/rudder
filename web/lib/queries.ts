@@ -343,7 +343,8 @@ export function useDeleteScheduleOperation(serviceId: string | undefined) {
 // /deployments/{id}/build-log` is an SSE stream, not a document with a URL you
 // can refetch, so there is nothing for a query cache to hold. `build-logs.tsx`
 // subscribes to `api.streamBuildLog` directly. Build logs only — runtime logs
-// are Phase 5 (D4) and no view for them exists anywhere in this tree.
+// exist in the control plane (SSE `GET /services/{id}/runtime-log`) and the CLI
+// (`rudder logs --runtime`), but this tree has no web view for them yet.
 
 /** Canvas drag → PATCH /services/{id}. UI metadata only (D6). */
 export function useUpdateServicePosition(environmentId: string | undefined) {
