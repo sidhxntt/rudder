@@ -163,7 +163,7 @@ class Settings(BaseSettings):
             self.buildkit_tls_ca_file and self.buildkit_tls_cert_file and self.buildkit_tls_key_file
         )
 
-    # EKS (scaffolding; implemented by the EKS provider, not verified on AWS).
+    # EKS: Implemented (contract-tested), not Verified on a real AWS account.
     # The region selects the ECR endpoint and is passed to CNPG as AWS_REGION.
     aws_region: str = ""
     # Phase 3 — the control plane keeps its deployment model while swapping
@@ -172,7 +172,8 @@ class Settings(BaseSettings):
     # ``kind`` is an explicitly local developer target. ``gke``, ``eks`` and
     # ``aks`` mean the control plane is running inside a managed cluster and
     # must use its mounted ServiceAccount token rather than an operator's
-    # kubeconfig. ``eks`` and ``aks`` are scaffolding: this build refuses them.
+    # kubeconfig. ``eks`` and ``aks`` are Implemented (contract-tested), not
+    # Verified: no paid AWS or Azure session has proven them yet.
     kubernetes_target: KubernetesTarget = "kind"
     kubernetes_kubeconfig: str = ""
     kubernetes_namespace_prefix: str = "rudder"
