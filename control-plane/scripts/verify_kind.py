@@ -5,6 +5,9 @@ project/environment/GitHub-import graph used by the product.  The good release
 uses a recorded immutable nginx image so the acceptance check never needs a
 GitHub checkout or a network build; unit tests cover the BuildKit call itself.
 The broken candidate proves readiness-gated promotion preserves the old route.
+With the local MinIO target configured, a restore drill also recovers a scratch
+CloudNativePG cluster from that backup to a point in time; Rudder itself has no
+restore API yet, so the drill drives CNPG directly.
 """
 
 from __future__ import annotations
@@ -44,8 +47,9 @@ from rudder_cp.models import (
     User,
     Volume,
 )
-from rudder_cp.runtime.kubernetes import AsyncKubernetesApi, RuntimeSettings
+from rudder_cp.runtime.kubernetes import AsyncKubernetesApi, CloudNativePostgresBackupSpec
 from rudder_cp.runtime.models import dns_label
+from rudder_cp.runtime.targets import runtime_settings_from
 from rudder_cp.services.deploy import run_deployment
 from rudder_cp.services.operation_dispatch import reconcile_pending_rollbacks
 
@@ -71,7 +75,9 @@ async def _verify_imported_release(temp_dir: Path, suffix: str) -> None:
     namespace = release.namespace
     deployment_id = release.deployment_id
     host = release.host
-    api_settings = RuntimeSettings(local_domain=settings.kubernetes_local_domain)
+    # The same translation the control plane uses, so the restore drill sees
+    # exactly the object store and backup-egress rules Rudder rendered.
+    api_settings = runtime_settings_from(settings)
     api = await AsyncKubernetesApi.from_kubeconfig(
         api_settings,
         kubeconfig_path=settings.kubernetes_kubeconfig,
@@ -138,6 +144,16 @@ async def _verify_imported_release(temp_dir: Path, suffix: str) -> None:
                 else "; backup SKIPPED (no backup target configured)"
             )
         )
+        if settings.kubernetes_s3_backup_configured:
+            summary = await _assert_database_restore_from_backup(
+                api, namespace, suffix, kubeconfig=settings.kubernetes_kubeconfig
+            )
+            _step(
+                "CNPG point-in-time recovery from the MinIO backup restored the marker "
+                f"rows into a scratch cluster ({summary}); scratch cluster cleaned up"
+            )
+        else:
+            _step("database restore drill SKIPPED (no S3-compatible backup target configured)")
         await _assert_immutable_kubernetes_restore(
             engine,
             settings,
@@ -925,6 +941,344 @@ async def _assert_managed_postgres_controls(
             for item in backup_items
         ):
             raise RuntimeError("managed PostgreSQL physical backup did not complete")
+
+
+# Rudder has no product restore API yet (``restore_available`` is false and the
+# restore endpoint refuses every request), so this drill drives CloudNativePG
+# directly. It reuses the runtime's own object-store block and backup-egress
+# NetworkPolicy, so it proves the backups Rudder configures can be recovered
+# from inside the same default-deny environment namespace.
+_RESTORE_MARKER_TABLE = "rudder_restore_marker"
+_RESTORE_DATABASE = "app"
+_RESTORE_SOURCE_CLUSTER = "postgres"
+
+
+def _recovery_cluster_manifest(
+    *,
+    name: str,
+    source_cluster: str,
+    object_store: dict[str, object],
+    storage_size: str,
+    target_time: str,
+    labels: dict[str, str],
+    env: tuple[dict[str, str], ...] = (),
+) -> dict[str, object]:
+    """A scratch CNPG Cluster bootstrapped from ``source_cluster``'s backups.
+
+    It has no ``backup`` section, so it never archives into the source's path.
+    ``serverName`` must name the source cluster: barman-cloud stores objects
+    under ``<destinationPath>/<serverName>/`` and the external cluster's own
+    name would otherwise be used.
+    """
+    manifest: dict[str, object] = {
+        "apiVersion": "postgresql.cnpg.io/v1",
+        "kind": "Cluster",
+        "metadata": {"name": name, "labels": dict(labels)},
+        "spec": {
+            "instances": 1,
+            "storage": {"size": storage_size},
+            "bootstrap": {
+                "recovery": {
+                    "source": source_cluster,
+                    "recoveryTarget": {"targetTime": target_time},
+                }
+            },
+            "externalClusters": [
+                {
+                    "name": source_cluster,
+                    "barmanObjectStore": {**object_store, "serverName": source_cluster},
+                }
+            ],
+        },
+    }
+    if env:
+        # Optional recovery-Pod env, e.g. a local storage emulator endpoint.
+        spec = manifest["spec"]
+        assert isinstance(spec, dict)
+        spec["env"] = [dict(item) for item in env]
+    return manifest
+
+
+def _wal_segment_archived(last_archived_wal: str, target_segment: str) -> bool:
+    """True once ``pg_stat_archiver`` reports ``target_segment`` or a later one.
+
+    WAL segment names are fixed-width hex (timeline, log, segment), so a plain
+    string comparison orders them within one timeline. ``last_archived_wal``
+    may also be a ``.backup``/``.history`` file; only its segment prefix counts.
+    """
+    last = last_archived_wal.strip()[:24]
+    target = target_segment.strip()[:24]
+    if len(last) != 24 or len(target) != 24:
+        return False
+    return last[:8] == target[:8] and last >= target
+
+
+def _psql_exec_command(
+    *, kubeconfig: str, namespace: str, pod: str, database: str, sql: str
+) -> list[str]:
+    """``kubectl exec`` psql over the instance's local socket (peer auth).
+
+    No database credential is read or printed; the CNPG ``postgres`` container
+    already runs as the ``postgres`` OS user.
+    """
+    command = ["kubectl"]
+    if kubeconfig:
+        command += ["--kubeconfig", kubeconfig]
+    return command + [
+        "-n",
+        namespace,
+        "exec",
+        pod,
+        "-c",
+        "postgres",
+        "--",
+        "psql",
+        "-d",
+        database,
+        "-v",
+        "ON_ERROR_STOP=1",
+        "-X",
+        "-q",
+        "-t",
+        "-A",
+        "-c",
+        sql,
+    ]
+
+
+async def _psql(kubeconfig: str, namespace: str, pod: str, sql: str) -> str:
+    process = await asyncio.create_subprocess_exec(
+        *_psql_exec_command(
+            kubeconfig=kubeconfig,
+            namespace=namespace,
+            pod=pod,
+            database=_RESTORE_DATABASE,
+            sql=sql,
+        ),
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=60)
+    if process.returncode != 0:
+        raise RuntimeError(
+            f"psql in {namespace}/{pod} failed ({process.returncode}): "
+            f"{stderr.decode(errors='replace').strip()}"
+        )
+    return stdout.decode().strip()
+
+
+async def _assert_database_restore_from_backup(
+    api: AsyncKubernetesApi,
+    namespace: str,
+    suffix: str,
+    *,
+    kubeconfig: str,
+    recovery_env: tuple[dict[str, str], ...] = (),
+) -> str:
+    """Recover a scratch CNPG cluster from MinIO to a point in time.
+
+    Three marker rows are written to the live primary: one before a fresh base
+    backup, one after it (only reachable by WAL replay), and one after the
+    recovery target time. The recovered cluster must contain the first two and
+    not the third, which proves base-backup restore, WAL replay from the
+    archive, and point-in-time targeting together. Returns a short summary.
+    """
+    object_store = api.cloudnative_postgres_object_store(namespace, _RESTORE_SOURCE_CLUSTER)
+    if object_store is None:
+        raise RuntimeError("restore drill requires the runtime's configured object store")
+    source = await api.custom.get_namespaced_custom_object(
+        group="postgresql.cnpg.io",
+        version="v1",
+        namespace=namespace,
+        plural="clusters",
+        name=_RESTORE_SOURCE_CLUSTER,
+    )
+    primary = source.get("status", {}).get("currentPrimary")
+    storage_size = source.get("spec", {}).get("storage", {}).get("size")
+    if not primary or not storage_size:
+        raise RuntimeError("source CNPG cluster has no current primary or storage size")
+
+    markers = {
+        "base": f"before-backup-{suffix}",
+        "wal": f"after-backup-{suffix}",
+        "excluded": f"after-target-{suffix}",
+    }
+    await _psql(
+        kubeconfig,
+        namespace,
+        primary,
+        f"CREATE TABLE IF NOT EXISTS {_RESTORE_MARKER_TABLE} ("
+        "id text PRIMARY KEY, written_at timestamptz NOT NULL DEFAULT clock_timestamp())",
+    )
+    await _psql(
+        kubeconfig,
+        namespace,
+        primary,
+        f"INSERT INTO {_RESTORE_MARKER_TABLE} (id) VALUES ('{markers['base']}')",
+    )
+    backup = CloudNativePostgresBackupSpec(
+        name=dns_label(f"postgres-restore-drill-{suffix}"),
+        cluster_name=_RESTORE_SOURCE_CLUSTER,
+        retention_days=7,
+        labels={"rudder.verifier": "restore"},
+    )
+    await api.apply_cloudnative_postgres_backup(namespace, backup)
+    if not await api.wait_cloudnative_postgres_backup(
+        namespace, backup, timeout_seconds=180, poll_seconds=2
+    ):
+        raise RuntimeError("restore drill base backup did not complete")
+    await _psql(
+        kubeconfig,
+        namespace,
+        primary,
+        f"INSERT INTO {_RESTORE_MARKER_TABLE} (id) VALUES ('{markers['wal']}')",
+    )
+    # Second-granularity target strictly between the second and third rows.
+    # PostgreSQL format with a numeric offset, not RFC 3339: CNPG 1.26.3
+    # rewrites an RFC 3339 UTC time as "... 18:57:17.000000Z", which
+    # PostgreSQL 18 rejects as recovery_target_time ("invalid value"), so the
+    # recovery Job never starts the server. A "+00" offset passes through.
+    await asyncio.sleep(1.5)
+    target_time = await _psql(
+        kubeconfig,
+        namespace,
+        primary,
+        "SELECT to_char(date_trunc('second', clock_timestamp()) AT TIME ZONE 'UTC', "
+        "'YYYY-MM-DD HH24:MI:SS\"+00\"')",
+    )
+    await asyncio.sleep(1.5)
+    await _psql(
+        kubeconfig,
+        namespace,
+        primary,
+        f"INSERT INTO {_RESTORE_MARKER_TABLE} (id) VALUES ('{markers['excluded']}')",
+    )
+    # Close the current segment so every marker reaches the archive.
+    segment = await _psql(kubeconfig, namespace, primary, "SELECT pg_walfile_name(pg_switch_wal())")
+    deadline = time.monotonic() + 120
+    last_archived = ""
+    while time.monotonic() < deadline:
+        last_archived = await _psql(
+            kubeconfig,
+            namespace,
+            primary,
+            "SELECT coalesce(last_archived_wal, '') FROM pg_stat_archiver",
+        )
+        if _wal_segment_archived(last_archived, segment):
+            break
+        await asyncio.sleep(2)
+    else:
+        raise RuntimeError(
+            f"WAL segment {segment} was not archived (last archived: {last_archived!r})"
+        )
+    print(
+        f"[verify-kind] restore: backup {backup.name} completed; WAL {segment} archived "
+        f"(last_archived_wal={last_archived}); recovery targetTime={target_time}",
+        flush=True,
+    )
+
+    restore_name = dns_label(f"postgres-restore-{suffix}")
+    labels = {"rudder.verifier": "restore"}
+    try:
+        await api.apply_cloudnative_postgres_backup_egress(namespace, restore_name, labels)
+        await api.custom.create_namespaced_custom_object(
+            group="postgresql.cnpg.io",
+            version="v1",
+            namespace=namespace,
+            plural="clusters",
+            body=_recovery_cluster_manifest(
+                name=restore_name,
+                source_cluster=_RESTORE_SOURCE_CLUSTER,
+                object_store=object_store,
+                storage_size=storage_size,
+                target_time=target_time,
+                labels=labels,
+                env=recovery_env,
+            ),
+        )
+        started = time.monotonic()
+        deadline = started + 300
+        phase = ""
+        while time.monotonic() < deadline:
+            restored = await api.custom.get_namespaced_custom_object(
+                group="postgresql.cnpg.io",
+                version="v1",
+                namespace=namespace,
+                plural="clusters",
+                name=restore_name,
+            )
+            status = restored.get("status", {}) if isinstance(restored, dict) else {}
+            phase = str(status.get("phase", ""))
+            if status.get("readyInstances") == 1 and phase == "Cluster in healthy state":
+                break
+            # A failed recovery Job Pod is deterministic (bad target, no
+            # store access); report it instead of waiting out the deadline.
+            pods = await api.core.list_namespaced_pod(
+                namespace, label_selector=f"cnpg.io/cluster={restore_name}"
+            )
+            failed = [pod.metadata.name for pod in pods.items if pod.status.phase == "Failed"]
+            if failed:
+                raise RuntimeError(
+                    f"recovery Pod(s) {failed} failed in {namespace}; "
+                    f"see `kubectl -n {namespace} logs {failed[0]}` (phase: {phase!r})"
+                )
+            await asyncio.sleep(3)
+        else:
+            raise RuntimeError(f"recovery cluster {restore_name} not ready (phase: {phase!r})")
+        recovered_seconds = time.monotonic() - started
+        rows = await _psql(
+            kubeconfig,
+            namespace,
+            f"{restore_name}-1",
+            f"SELECT id FROM {_RESTORE_MARKER_TABLE} ORDER BY written_at",
+        )
+        recovered = [row for row in rows.splitlines() if row]
+        if recovered != [markers["base"], markers["wal"]]:
+            raise RuntimeError(
+                f"recovered markers {recovered} != expected "
+                f"{[markers['base'], markers['wal']]} (excluded {markers['excluded']})"
+            )
+        print(
+            f"[verify-kind] restore: {namespace}/{restore_name} ready in "
+            f"{recovered_seconds:.0f}s; rows={recovered}; excluded={markers['excluded']}",
+            flush=True,
+        )
+    finally:
+        await _delete_recovery_cluster(api, namespace, restore_name)
+    return f"{restore_name} recovered to {target_time}"
+
+
+async def _delete_recovery_cluster(api: AsyncKubernetesApi, namespace: str, name: str) -> None:
+    """Remove the scratch cluster, its egress policy, and wait for its Pods."""
+    for delete in (
+        lambda: api.custom.delete_namespaced_custom_object(
+            group="postgresql.cnpg.io",
+            version="v1",
+            namespace=namespace,
+            plural="clusters",
+            name=name,
+        ),
+        lambda: api.networking.delete_namespaced_network_policy(
+            dns_label(f"{name}-backup-egress"), namespace
+        ),
+    ):
+        try:
+            await delete()
+        except ApiException as exc:
+            if exc.status != 404:
+                raise
+    deadline = time.monotonic() + 120
+    while time.monotonic() < deadline:
+        pods = await api.core.list_namespaced_pod(
+            namespace, label_selector=f"cnpg.io/cluster={name}"
+        )
+        pvcs = await api.core.list_namespaced_persistent_volume_claim(
+            namespace, label_selector=f"cnpg.io/cluster={name}"
+        )
+        if not pods.items and not pvcs.items:
+            return
+        await asyncio.sleep(2)
+    raise RuntimeError(f"recovery cluster {namespace}/{name} was not cleaned up")
 
 
 async def _assert_autoscaling_and_jobs(
