@@ -19,9 +19,15 @@ from rudder_cp.models import (
     Project,
     Service,
     User,
+    Variable,
 )
 from rudder_cp.services import pr_notifications
-from rudder_cp.services.environments import handle_pull_request
+from rudder_cp.services.environments import (
+    FORK_IGNORED_DETAIL,
+    FORK_PR_COMMENT,
+    handle_pull_request,
+)
+from rudder_cp.services.github_app import GitHubAppError
 
 
 class FakeGitHub:
@@ -32,12 +38,30 @@ class FakeGitHub:
         self.comments.append(_args)
 
 
-def _payload(action: str, *, number: int = 42, branch: str = "feature/login") -> dict[str, object]:
+BASE_REPO = {"id": 1001, "full_name": "acme/shop", "fork": False}
+FORK_REPO = {"id": 2002, "full_name": "mallory/shop", "fork": True}
+_SAME_REPO = object()
+
+
+def _payload(
+    action: str,
+    *,
+    number: int = 42,
+    branch: str = "feature/login",
+    head_repo: object = _SAME_REPO,
+) -> dict[str, object]:
     return {
         "action": action,
         "number": number,
-        "repository": {"full_name": "acme/shop"},
-        "pull_request": {"head": {"ref": branch, "sha": "a" * 40}},
+        "repository": dict(BASE_REPO),
+        "pull_request": {
+            "head": {
+                "ref": branch,
+                "sha": "a" * 40,
+                "repo": dict(BASE_REPO) if head_repo is _SAME_REPO else head_repo,
+            },
+            "base": {"ref": "main", "repo": dict(BASE_REPO)},
+        },
     }
 
 
@@ -245,3 +269,155 @@ async def test_ready_notification_is_persisted_and_retried(
     assert await pr_notifications.deliver_due_notifications(
         session, settings=Settings(traefik_dynamic_dir=str(tmp_path))
     ) == 0
+
+
+def _counts(session: Session) -> tuple[int, int, int, int]:
+    return (
+        len(session.exec(select(Environment)).all()),
+        len(session.exec(select(Service)).all()),
+        len(session.exec(select(Variable)).all()),
+        len(session.exec(select(Deployment)).all()),
+    )
+
+
+def _add_production_secret(session: Session) -> None:
+    api = session.exec(
+        select(Service)
+        .join(Environment, Environment.id == Service.environment_id)  # type: ignore[arg-type]
+        .where(Environment.is_production.is_(True))
+    ).one()
+    session.add(Variable(service_id=api.id, key="STRIPE_KEY", value_encrypted=b"ciphertext"))
+    session.commit()
+
+
+@pytest.mark.asyncio
+async def test_same_repo_pr_still_creates_environment_with_variables(
+    session: Session, tmp_path
+) -> None:
+    _add_production_secret(session)
+    result = await handle_pull_request(
+        session,
+        payload=_payload("opened"),
+        agent=object(),
+        settings=Settings(traefik_dynamic_dir=str(tmp_path)),
+        github=FakeGitHub(),  # type: ignore[arg-type]
+    )
+    assert result["detail"] == "created"
+    preview = session.exec(select(Environment).where(Environment.github_pr_number == 42)).one()
+    cloned = session.exec(select(Service).where(Service.environment_id == preview.id)).one()
+    copied = session.exec(select(Variable).where(Variable.service_id == cloned.id)).all()
+    assert [variable.key for variable in copied] == ["STRIPE_KEY"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "head_repo",
+    [
+        pytest.param(FORK_REPO, id="fork"),
+        pytest.param(None, id="deleted-fork"),
+        # Same name but a different repository id: renamed/recreated repo.
+        pytest.param({"id": 9999, "full_name": "acme/shop"}, id="id-mismatch"),
+    ],
+)
+@pytest.mark.parametrize("action", ["opened", "reopened", "synchronize"])
+async def test_fork_pr_creates_nothing_and_copies_no_variables(
+    session: Session, tmp_path, head_repo: object, action: str
+) -> None:
+    _add_production_secret(session)
+    before = _counts(session)
+    github = FakeGitHub()
+    settings = Settings(traefik_dynamic_dir=str(tmp_path))
+    result = await handle_pull_request(
+        session,
+        payload=_payload(action, head_repo=head_repo),
+        agent=object(),
+        settings=settings,
+        github=github,  # type: ignore[arg-type]
+    )
+    assert result == {"environments": [], "detail": FORK_IGNORED_DETAIL}
+    assert _counts(session) == before
+    assert session.exec(select(Environment).where(Environment.github_pr_number == 42)).all() == []
+    if action == "synchronize":
+        # Pushes to a fork PR must not repeat the notice on every commit.
+        assert github.comments == []
+    else:
+        assert github.comments == [(1, "acme/shop", 42, FORK_PR_COMMENT)]
+
+
+@pytest.mark.asyncio
+async def test_fork_pr_redelivery_is_idempotent(session: Session, tmp_path) -> None:
+    _add_production_secret(session)
+    before = _counts(session)
+    settings = Settings(traefik_dynamic_dir=str(tmp_path))
+    results = [
+        await handle_pull_request(
+            session,
+            payload=_payload("opened", head_repo=FORK_REPO),
+            agent=object(),
+            settings=settings,
+            github=FakeGitHub(),  # type: ignore[arg-type]
+        )
+        for _ in range(3)
+    ]
+    assert all(result == results[0] for result in results)
+    assert results[0]["detail"] == FORK_IGNORED_DETAIL
+    assert _counts(session) == before
+
+
+@pytest.mark.asyncio
+async def test_fork_comment_failure_does_not_fail_the_delivery(
+    session: Session, tmp_path
+) -> None:
+    class FailingGitHub:
+        async def comment_on_pull_request(self, *_args: object) -> None:
+            raise GitHubAppError("GitHub App credentials are not configured.")
+
+    result = await handle_pull_request(
+        session,
+        payload=_payload("opened", head_repo=FORK_REPO),
+        agent=object(),
+        settings=Settings(traefik_dynamic_dir=str(tmp_path)),
+        github=FailingGitHub(),  # type: ignore[arg-type]
+    )
+    assert result["detail"] == FORK_IGNORED_DETAIL
+
+
+@pytest.mark.asyncio
+async def test_closed_fork_pr_is_a_no_op(session: Session, tmp_path) -> None:
+    before = _counts(session)
+    github = FakeGitHub()
+    result = await handle_pull_request(
+        session,
+        payload=_payload("closed", head_repo=None),
+        agent=object(),
+        settings=Settings(traefik_dynamic_dir=str(tmp_path)),
+        github=github,  # type: ignore[arg-type]
+    )
+    assert result == {"environments": [], "detail": FORK_IGNORED_DETAIL}
+    assert _counts(session) == before
+    assert github.comments == []
+
+
+@pytest.mark.asyncio
+async def test_closed_fork_pr_still_tears_down_a_pre_existing_environment(
+    session: Session, tmp_path
+) -> None:
+    """An environment created for a fork PR before the fix is not orphaned."""
+    settings = Settings(traefik_dynamic_dir=str(tmp_path))
+    await handle_pull_request(
+        session,
+        payload=_payload("opened"),
+        agent=object(),
+        settings=settings,
+        github=FakeGitHub(),  # type: ignore[arg-type]
+    )
+    assert session.exec(select(Environment).where(Environment.github_pr_number == 42)).one()
+    result = await handle_pull_request(
+        session,
+        payload=_payload("closed", head_repo=FORK_REPO),
+        agent=object(),
+        settings=settings,
+        github=FakeGitHub(),  # type: ignore[arg-type]
+    )
+    assert result["detail"] == "destroyed"
+    assert session.exec(select(Environment).where(Environment.github_pr_number == 42)).all() == []

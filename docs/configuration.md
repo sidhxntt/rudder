@@ -158,7 +158,7 @@ is `POST /webhooks/github`. It handles three `X-GitHub-Event` values:
 | --- | --- |
 | `ping` | Returns `202` with `"detail": "pong"`. Useful as a first delivery check. |
 | `push` | For `refs/heads/<branch>`, queues one deployment per service whose `source_repo` and `source_branch` match, deduplicated by service and commit SHA. Branch deletions and tags are ignored. |
-| `pull_request` | `opened`, `reopened`, and `synchronize` create or update the PR environment; `closed` (merged or not) destroys it. Other actions are ignored. |
+| `pull_request` | `opened`, `reopened`, and `synchronize` create or update the PR environment for a same-repository PR; `closed` (merged or not) destroys it. A PR from a fork is acknowledged with `"ignored: pull request from a fork"` and builds nothing (see [Pull requests from forks](#pull-requests-from-forks)). Other actions are ignored. |
 
 Every other event, including `installation`, is acknowledged with `202` and
 `"ignored event: <name>"`; it changes nothing.
@@ -280,7 +280,9 @@ This is what the code does for each step. You can use either relay.
    and import it into a project. A PR only produces an environment when the
    project's **production** environment holds a service whose `source_repo`
    equals the repository's `owner/name`. The PR comment additionally needs the
-   App import record for that project and repository.
+   App import record for that project and repository. Open the PR from a
+   branch of that repository, not from a fork: fork PRs never get an
+   environment.
 2. **Open a PR.** The `pull_request` `opened` delivery clones the production
    service graph into a new environment named
    `pr-<number>-<first 8 hex characters of the project id>`. The clone uses the
@@ -314,10 +316,45 @@ tab instead of opening new PRs. The handlers are idempotent by PR number and
 commit SHA. A redelivered `opened` returns `"updated"` without creating a
 second environment, and a redelivered `closed` returns `"already absent"`.
 
-The handler does not treat pull requests from forks differently. On a
-repository that accepts outside PRs, a fork PR receives a PR environment built
-from the fork's head commit with the production variables copied in. Keep
-local testing to a private repository you control.
+### Pull requests from forks
+
+> **Status.** **Implemented** in
+> [`services/environments.py`](../control-plane/rudder_cp/services/environments.py)
+> and unit tested in
+> [`tests/test_pr_environments.py`](../control-plane/tests/test_pr_environments.py)
+> and
+> [`tests/test_deployments_api.py`](../control-plane/tests/test_deployments_api.py).
+> Not yet Verified against a real fork PR on GitHub.
+
+A PR environment is a clone of production, including its variables, built from
+the PR head commit. For a fork that commit is code from outside the project, so
+Rudder never builds it. A `pull_request` delivery counts as same-repository
+only when `pull_request.head.repo` is present and matches the delivery's
+`repository` (the base repository that services are matched against) by
+`full_name` and, when both carry one, by repository `id`. `pull_request.base.repo`,
+when present, must match the same repository. Everything else is treated as a
+fork, including a deleted fork, which GitHub reports as `head.repo: null`.
+
+For a fork PR:
+
+- `opened`, `reopened`, and `synchronize` create no environment, copy no
+  variables, and queue no deployment. The delivery returns `202` with
+  `"detail": "ignored: pull request from a fork"`, so GitHub records a
+  successful delivery and does not retry. Redelivery returns the same result
+  and still changes nothing.
+- On `opened` and `reopened`, Rudder tries to post one comment saying preview
+  environments are disabled for pull requests from forks. It uses the same App
+  installation as the "deployment queued" comment, so it is skipped when the
+  repository has no import record. A failed comment is logged and does not
+  fail the delivery. `synchronize` does not comment, so pushes to the fork do
+  not repeat the notice. Redelivering an `opened` event can post the notice
+  again.
+- `closed` is a no-op that returns the same `ignored` detail. If an
+  environment for that PR number already exists (for example, one created
+  before this rule), it is still torn down and the delivery returns
+  `"destroyed"`.
+
+There is no setting to allow fork PRs.
 
 ## Runtime selection
 

@@ -507,6 +507,39 @@ def test_ping_is_answered_and_other_events_ignored(client: TestClient) -> None:
     assert other.json()["queued"] == []
 
 
+def test_a_signed_fork_pull_request_is_acknowledged_and_builds_nothing(
+    client: TestClient, engine: Engine
+) -> None:
+    """GitHub must see a 202 (no retry storm) while the fork PR changes nothing."""
+    client.app.state.agent = object()  # type: ignore[attr-defined]
+    client.app.state.github = AsyncMock()  # type: ignore[attr-defined]
+    base = {"id": 1, "full_name": "me/shop-api"}
+    body = json.dumps(
+        {
+            "action": "opened",
+            "number": 7,
+            "repository": base,
+            "pull_request": {
+                "head": {"ref": "main", "sha": "c" * 40, "repo": None},
+                "base": {"ref": "main", "repo": base},
+            },
+        }
+    ).encode()
+    response = client.post(
+        "/webhooks/github",
+        content=body,
+        headers={"X-Hub-Signature-256": _sign(body), "X-GitHub-Event": "pull_request"},
+    )
+    assert response.status_code == 202
+    assert response.json() == {
+        "environments": [],
+        "detail": "ignored: pull request from a fork",
+    }
+    with Session(engine) as session:
+        assert session.exec(select(Deployment)).all() == []
+        assert len(session.exec(select(Environment)).all()) == 1
+
+
 def test_an_unconfigured_secret_refuses_rather_than_trusting_the_caller(
     engine: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -8,6 +8,7 @@ Takes ``Session`` as an argument. Never imports FastAPI.
 
 import asyncio
 import copy
+import logging
 import uuid
 
 from sqlalchemy.exc import IntegrityError
@@ -40,10 +41,17 @@ from rudder_cp.schemas.environment import (
 )
 from rudder_cp.services import domains, services, traefik
 from rudder_cp.services.agent_client import AgentClient
-from rudder_cp.services.github_app import GitHubAppClient
+from rudder_cp.services.github_app import GitHubAppClient, GitHubAppError
 from rudder_cp.services.kubernetes_namespace import environment_namespace
 
 ENVIRONMENT_NAME_TAKEN = "environment_name_taken"
+FORK_IGNORED_DETAIL = "ignored: pull request from a fork"
+FORK_PR_COMMENT = (
+    "Rudder preview environments are disabled for pull requests from forks. "
+    "No environment was created for this pull request."
+)
+
+log = logging.getLogger(__name__)
 
 
 class KubernetesNamespaceTeardownError(RudderError):
@@ -362,6 +370,11 @@ async def handle_pull_request(
 
     The PR number is the durable idempotency key.  Open/reopen/synchronize
     creates (or updates) the one matching environment; close/merge removes it.
+
+    Only pull requests whose head branch lives in the base repository get an
+    environment.  A fork's head commit is code from outside the project, and a
+    PR environment is a clone of production *including its variables*, so a
+    fork PR is acknowledged and ignored rather than built.
     """
     action = str(payload.get("action", ""))
     pull_request = payload.get("pull_request")
@@ -373,7 +386,12 @@ async def handle_pull_request(
     if not isinstance(number, int) or not isinstance(repo, str):
         return {"environments": [], "detail": "ignored pull_request without repository or number"}
 
+    from_fork = not _is_same_repository_pull_request(pull_request, repository)
+
     if action in {"closed"}:
+        # Teardown runs for forks too: an environment created for a fork PR
+        # before fork PRs were refused must still be removed on close.  When
+        # none exists, closing a fork PR is a no-op reported as ignored.
         removed: list[str] = []
         candidates = list(
             session.exec(select(Environment).where(Environment.github_pr_number == number)).all()
@@ -388,10 +406,24 @@ async def handle_pull_request(
                 continue
             await delete_environment(session, environment.id, agent=agent, settings=settings)
             removed.append(str(environment.id))
-        return {"environments": removed, "detail": "destroyed" if removed else "already absent"}
+        if removed:
+            return {"environments": removed, "detail": "destroyed"}
+        return {
+            "environments": [],
+            "detail": FORK_IGNORED_DETAIL if from_fork else "already absent",
+        }
 
     if action not in {"opened", "reopened", "synchronize"}:
         return {"environments": [], "detail": f"ignored action: {action}"}
+    if from_fork:
+        # Checked before any row is read or written: nothing is cloned, no
+        # production variable is copied, and no deployment is queued.
+        if action in {"opened", "reopened"}:
+            await _comment_fork_pull_request_ignored(
+                session, repo=repo, number=number, github=github
+            )
+        log.info("pull_request %s#%s is from a fork; no PR environment", repo, number)
+        return {"environments": [], "detail": FORK_IGNORED_DETAIL}
     head = pull_request.get("head")
     if not isinstance(head, dict) or not isinstance(head.get("ref"), str):
         return {"environments": [], "detail": "ignored pull_request without a head branch"}
@@ -495,6 +527,64 @@ async def handle_pull_request(
                 f"Rudder PR environment deployment queued: {scheme}://{hostname}",
             )
     return {"environments": created, "detail": "created" if created else "updated"}
+
+
+def _is_same_repository_pull_request(
+    pull_request: dict[object, object], repository: dict[object, object]
+) -> bool:
+    """True only when the PR head branch lives in the connected base repository.
+
+    ``repository`` is the delivery's top-level repository: the base repository
+    that services are matched against.  Anything that cannot be proven to be
+    that same repository is treated as a fork, including a deleted fork, whose
+    ``head.repo`` GitHub reports as ``null``.
+    """
+    head = pull_request.get("head")
+    head_repo = head.get("repo") if isinstance(head, dict) else None
+    if not isinstance(head_repo, dict) or not _same_repository(head_repo, repository):
+        return False
+    base = pull_request.get("base")
+    base_repo = base.get("repo") if isinstance(base, dict) else None
+    # The base is normally the delivery repository.  If GitHub ever reports a
+    # different one, refuse rather than guess which repository is trusted.
+    return base_repo is None or (
+        isinstance(base_repo, dict) and _same_repository(base_repo, repository)
+    )
+
+
+def _same_repository(candidate: dict[object, object], expected: dict[object, object]) -> bool:
+    name = candidate.get("full_name")
+    expected_name = expected.get("full_name")
+    if not isinstance(name, str) or not isinstance(expected_name, str):
+        return False
+    if name.casefold() != expected_name.casefold():
+        return False
+    # A repository id survives renames and cannot be reused, so when both
+    # sides carry one it must match too.
+    candidate_id = candidate.get("id")
+    expected_id = expected.get("id")
+    if isinstance(candidate_id, int) and isinstance(expected_id, int):
+        return candidate_id == expected_id
+    return True
+
+
+async def _comment_fork_pull_request_ignored(
+    session: Session, *, repo: str, number: int, github: GitHubAppClient
+) -> None:
+    """Best-effort notice on a fork PR; the webhook still succeeds without it.
+
+    Uses the same App installation as the queued comment.  A repository with
+    no import record has no installation to comment through and is skipped.
+    """
+    imported = session.exec(select(GitHubImport).where(GitHubImport.repository == repo)).first()
+    if imported is None:
+        return
+    try:
+        await github.comment_on_pull_request(
+            imported.installation_id, repo, number, FORK_PR_COMMENT
+        )
+    except GitHubAppError as exc:
+        log.warning("could not comment on fork pull request %s#%s: %s", repo, number, exc)
 
 
 def _pr_environment_name(project_id: uuid.UUID, number: int) -> str:
