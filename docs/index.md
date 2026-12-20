@@ -95,6 +95,7 @@ point-in-time evidence rather than a blanket production guarantee.
 | If you want to understand… | Read… |
 |---|---|
 | GitHub OAuth, App access, signed webhooks, Packages, and preview environments | [Engineering challenges](engineering-challenges.md#github-has-four-separate-jobs-in-rudder), [Features](features.md), and [Phase 5](phases/phase-5.md) |
+| Receiving GitHub App webhooks on a local stack (smee.io or Cloudflare quick tunnel) and testing PR environments end to end | [Configuration: local GitHub webhook delivery](configuration.md#local-github-webhook-delivery) |
 | The hardest problem and solution in every phase | [Engineering challenges](engineering-challenges.md) and the linked Phase 0–9 retrospectives |
 | Why the CLI is not a second control plane | [Phase 9](phases/phase-9.md) and [architecture](architecture.md) |
 | AI summary, Advisor, build diagnosis, or Ask Rudder | [Phase 8](phases/phase-8.md) and [features](features.md) |
