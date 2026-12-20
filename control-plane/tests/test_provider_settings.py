@@ -1,19 +1,14 @@
-"""Target-wide settings rules: public targets, foreign fields, fail-closed stubs."""
+"""Target-wide settings rules: public targets, foreign fields, shared managed rules."""
 
 from __future__ import annotations
 
 from typing import Any
 
 import pytest
-from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-from rudder_cp.backup_broker import create_backup_identity_broker_app
 from rudder_cp.config import MANAGED_KUBERNETES_TARGETS, Settings
-from rudder_cp.runtime import targets
-from rudder_cp.runtime.providers import broker_for_target, validate_target_settings
 from rudder_cp.runtime.providers.base import validate_buildkit_mtls, validate_managed_cluster
-from rudder_cp.runtime.providers.eks import EksProvider
 from rudder_cp.security import UnsafeDefaultSecrets, verify_deployment_secrets
 
 
@@ -66,33 +61,6 @@ def test_unsafe_default_secrets_refuse_an_eks_or_aks_start(target: str) -> None:
 
     with pytest.raises(UnsafeDefaultSecrets, match=f"RUDDER_KUBERNETES_TARGET={target}"):
         verify_deployment_secrets(settings)
-
-
-@pytest.mark.parametrize("target", ["eks"])
-def test_eks_and_aks_fail_closed_in_this_build(target: str) -> None:
-    with pytest.raises(
-        ValidationError,
-        match=f"RUDDER_KUBERNETES_TARGET={target} is not available in this build yet",
-    ):
-        _settings(kubernetes_target=target)
-
-
-@pytest.mark.parametrize("target", ["eks"])
-def test_even_a_complete_eks_or_aks_configuration_fails_closed(target: str) -> None:
-    with pytest.raises(ValidationError, match="is not available in this build yet"):
-        _settings(
-            runtime="kubernetes",
-            kubernetes_target=target,
-            base_domain="rudder.example.com",
-            kubernetes_public_domain="rudder.example.com",
-            kubernetes_certificate_issuer="rudder-acme",
-            registry="registry.example.com/rudder",
-            kubernetes_workload_pool="workloads",
-            buildkit_addr="tcp://buildkitd.rudder-build.svc.cluster.local:1234",
-            buildkit_tls_ca_file="/tls/ca.crt",
-            buildkit_tls_cert_file="/tls/tls.crt",
-            buildkit_tls_key_file="/tls/tls.key",
-        )
 
 
 _GCS_FIELDS: list[dict[str, Any]] = [
@@ -148,13 +116,8 @@ def test_the_broker_url_is_rejected_only_on_kind() -> None:
     ):
         _settings(kubernetes_backup_identity_broker_url="http://broker.rudder-system")
 
-    # On EKS and AKS the broker URL is shared; the stub is what refuses.
-    for target in ("eks",):
-        with pytest.raises(ValidationError, match="is not available in this build yet"):
-            _settings(
-                kubernetes_target=target,
-                kubernetes_backup_identity_broker_url="http://broker.rudder-system",
-            )
+    # On EKS and AKS the broker URL is shared and accepted; their provider
+    # tests (test_eks_provider_settings.py, test_aks_provider_*.py) cover it.
 
 
 def test_aws_and_azure_backup_readiness_need_every_input() -> None:
@@ -314,63 +277,3 @@ def test_buildkit_mtls_rule() -> None:
         ),
         "aks",
     )
-
-
-# ------------------------------------------------------------ the stubs
-
-
-def test_stub_providers_carry_their_final_flags_and_refuse_work() -> None:
-    for provider_type, name, display in (
-        (EksProvider, "eks", "EKS"),
-    ):
-        provider = targets.cloud_provider(Settings.model_construct(kubernetes_target=name))
-        assert type(provider) is provider_type
-        assert (provider.name, provider.display_name) == (name, display)
-        assert provider.image_builder == "buildkit"
-        assert provider.requires_immutable_digest is True
-        assert provider.registry_insecure is False
-        for method in (
-            provider.workload_placement,
-            provider.certificate_issuer,
-            provider.backup_store,
-            provider.accounting_node_hostname,
-        ):
-            with pytest.raises(NotImplementedError, match="not available in this build yet"):
-                method()
-        with pytest.raises(NotImplementedError):
-            provider.validate_image_reference("x")
-
-
-@pytest.mark.parametrize("target", ["eks"])
-def test_stub_validation_and_broker_refuse(target: str) -> None:
-    message = f"RUDDER_KUBERNETES_TARGET={target} is not available in this build yet."
-    with pytest.raises(ValueError) as excinfo:
-        validate_target_settings(Settings.model_construct(kubernetes_target=target))
-    assert str(excinfo.value) == message
-
-    with pytest.raises(ValueError) as excinfo:
-        broker_for_target(
-            target, project_id="p", backup_service_account="sa", iam_factory=object
-        )
-    assert str(excinfo.value) == message
-
-
-@pytest.mark.parametrize("target", ["eks"])
-def test_broker_app_fails_closed_for_an_unavailable_target(
-    target: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("RUDDER_KUBERNETES_TARGET", target)
-    app = create_backup_identity_broker_app(
-        project_id="example",
-        backup_service_account="backup@example.iam.gserviceaccount.com",
-        iam_factory=lambda: pytest.fail("no GKE IAM client for EKS/AKS"),
-    )
-
-    with TestClient(app) as client:
-        response = client.post(
-            "/internal/backup-identities/cloudnativepg",
-            json={"namespace": "rudder-shop-production", "service_account_name": "postgres"},
-        )
-
-    assert response.status_code == 503
-    assert "not available in this build yet" in response.text
