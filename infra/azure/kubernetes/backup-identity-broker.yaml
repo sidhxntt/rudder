@@ -1,0 +1,141 @@
+# AKS overlay of infra/kubernetes/platform/backup-identity-broker.yaml.
+# The broker adds one federated identity credential per environment to the
+# rudder-backup identity (ARM PUT .../federatedIdentityCredentials/<name>).
+# Its identity, rudder-backup-identity-broker, holds a custom role that can
+# only read and write FICs on that one identity (infra/azure/terraform/identity.tf).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: rudder-backup-identity-broker
+  namespace: rudder-system
+  labels:
+    app.kubernetes.io/name: rudder-backup-identity-broker
+    app.kubernetes.io/part-of: rudder
+  annotations:
+    azure.workload.identity/client-id: ${RUDDER_BACKUP_IDENTITY_BROKER_CLIENT_ID}
+    azure.workload.identity/tenant-id: ${RUDDER_AZURE_TENANT_ID}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rudder-backup-identity-broker
+  namespace: rudder-system
+  labels:
+    app.kubernetes.io/name: rudder-backup-identity-broker
+    app.kubernetes.io/part-of: rudder
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: rudder-backup-identity-broker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: rudder-backup-identity-broker
+        app.kubernetes.io/part-of: rudder
+        azure.workload.identity/use: "true"
+    spec:
+      serviceAccountName: rudder-backup-identity-broker
+      nodeSelector:
+        rudder.pool: platform
+      tolerations:
+        - key: rudder.pool
+          operator: Equal
+          value: platform
+          effect: NoSchedule
+      containers:
+        - name: broker
+          image: ${RUDDER_CONTROL_PLANE_IMAGE}
+          imagePullPolicy: IfNotPresent
+          command: ["uvicorn"]
+          args: ["rudder_cp.backup_broker:app", "--host", "0.0.0.0", "--port", "8000"]
+          env:
+            # backup_broker.py selects the broker with broker_for_target().
+            - name: RUDDER_KUBERNETES_TARGET
+              value: aks
+            - name: RUDDER_AZURE_SUBSCRIPTION_ID
+              value: ${RUDDER_AZURE_SUBSCRIPTION_ID}
+            - name: RUDDER_AZURE_RESOURCE_GROUP
+              value: ${RUDDER_AZURE_RESOURCE_GROUP}
+            - name: RUDDER_AZURE_BACKUP_IDENTITY_NAME
+              value: ${RUDDER_AZURE_BACKUP_IDENTITY_NAME}
+            - name: RUDDER_AZURE_AKS_OIDC_ISSUER_URL
+              value: ${RUDDER_AZURE_AKS_OIDC_ISSUER_URL}
+          ports:
+            - containerPort: 8000
+              name: http
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 250m
+              memory: 256Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rudder-backup-identity-broker
+  namespace: rudder-system
+  labels:
+    app.kubernetes.io/name: rudder-backup-identity-broker
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: rudder-backup-identity-broker
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+# The broker is not public. Only control-plane Pods can request a binding.
+# Egress is DNS plus TCP/443 to Microsoft Entra ID (token exchange) and Azure
+# Resource Manager (FIC read and write). NetworkPolicy cannot name those
+# FQDNs, so 443 is open from this one identity only. Workload ID needs no
+# node-local metadata proxy, unlike GKE's 169.254.169.252:987/988.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: rudder-backup-identity-broker
+  namespace: rudder-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: rudder-backup-identity-broker
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: rudder-control-plane
+      ports:
+        - protocol: TCP
+          port: 8000
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - ports:
+        - protocol: TCP
+          port: 443

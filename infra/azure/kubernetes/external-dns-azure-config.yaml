@@ -1,0 +1,20 @@
+# ExternalDNS reads its Azure settings from /etc/kubernetes/azure.json. With
+# Workload ID the file names only the subscription, tenant and resource group;
+# it contains no client secret, so a Secret is used only because the chart
+# mounts one.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: external-dns-azure
+  namespace: external-dns
+  labels:
+    app.kubernetes.io/part-of: rudder
+type: Opaque
+stringData:
+  azure.json: |
+    {
+      "tenantId": "${RUDDER_AZURE_TENANT_ID}",
+      "subscriptionId": "${RUDDER_AZURE_SUBSCRIPTION_ID}",
+      "resourceGroup": "${RUDDER_AZURE_RESOURCE_GROUP}",
+      "useWorkloadIdentityExtension": true
+    }
