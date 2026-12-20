@@ -1,0 +1,59 @@
+# Isolates the BuildKit Pod, which runs untrusted Dockerfile RUN steps.
+#
+# Ingress: only control-plane Pods in rudder-system, only on the mTLS port.
+# The namespace and Pod selectors sit in one `from` element, so both must
+# match.
+#
+# Egress: DNS, plus TCP 80 and 443 for base-image pulls, package downloads and
+# the registry push. Link-local addresses (169.254.0.0/16) are excluded from
+# the web rule, so a build step cannot reach a node's instance metadata
+# service or a cloud credential agent on port 80 or 443. Private ranges stay
+# reachable on 80 and 443, because a registry behind a private endpoint
+# resolves to them; other Rudder namespaces carry their own ingress policies.
+# The rule is IPv4 only, matching the IPv4 cluster networks Rudder provisions.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: buildkitd
+  namespace: rudder-build
+  labels:
+    app.kubernetes.io/name: buildkitd
+    app.kubernetes.io/part-of: rudder
+    app.kubernetes.io/managed-by: rudder
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: buildkitd
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: rudder-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: rudder-control-plane
+      ports:
+        - protocol: TCP
+          port: 1234
+  egress:
+    # Cluster DNS. No destination is pinned: CNIs differ in whether policy
+    # sees the kube-dns ClusterIP, a CoreDNS Pod IP or a node-local cache
+    # address, so only the port is constrained.
+    - ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 169.254.0.0/16
+      ports:
+        - protocol: TCP
+          port: 80
+        - protocol: TCP
+          port: 443
