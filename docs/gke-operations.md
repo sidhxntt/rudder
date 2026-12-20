@@ -131,6 +131,54 @@ release acceptance additionally exercises GitHub delivery, immutable image
 publication, workload readiness, HTTPS, failed-candidate continuity, rollback,
 isolation, and backup restore as described in the evidence record.
 
+## Image architecture
+
+GKE nodes are x86 (`linux/amd64`). Every image that runs on them must provide
+`linux/amd64`. An arm64-only image fails on every node with
+`exec format error`. What was checked (line numbers as of this change):
+
+| Path | Architecture | Where |
+| --- | --- | --- |
+| Node pools | amd64. The temporary default pool created with the cluster and the system, platform and workloads pools all use `var.node_machine_type`, which defaults to `e2-standard-2`. A validation now rejects the Arm families `t2a`, `c4a`, `n4a` and `a4x`. | `infra/gcp/terraform/cluster.tf:35,134,176,221`, `infra/gcp/terraform/variables.tf:48-61` |
+| Customer releases on GKE | amd64. `_start_cloud_build` runs `gcr.io/cloud-builders/docker build` on Cloud Build's default workers, which are x86. There is no `cloudbuild.yaml`; the request body is built in code. | `control-plane/rudder_cp/services/builder.py:427-461` |
+| Customer releases on Kind | Host architecture. `buildctl` talks to the local BuildKit service, so an Apple Silicon Mac builds arm64 images for its arm64 Kind node. These images never go to Artifact Registry. | `control-plane/rudder_cp/services/builder.py:557-605` |
+| Control-plane image (also used by the migration Job and the backup-identity broker) | **Risk.** No script in the repository builds or pushes it. `ARG TARGETARCH=amd64` only applies when no platform is set, as in Cloud Build's classic builder. A plain `docker build` on an Apple Silicon Mac sets `TARGETARCH=arm64` and pulls the arm64 `python:3.12-slim` base. | `control-plane/Dockerfile:1,8-15` |
+
+**Guard (Implemented; tested against fake `gcloud` and `curl`, not yet run
+against Artifact Registry).** `make gke-bootstrap` now runs
+`infra/gcp/scripts/check-image-arch.sh` on `RUDDER_CONTROL_PLANE_IMAGE` before
+it changes anything in the cluster (`infra/gcp/scripts/bootstrap-platform.sh:63-67`).
+The script makes read-only Registry API `GET` requests for the manifest, and
+for a single-platform image it also reads the config blob. It refuses an image
+that does not provide `linux/amd64`, for example:
+
+```text
+Image architecture check failed: <image>@sha256:... is linux/arm64 but GKE nodes need linux/amd64.
+```
+
+The access token reaches `curl` on stdin, never in its arguments. To check an
+image by hand:
+
+```bash
+bash infra/gcp/scripts/check-image-arch.sh "$RUDDER_CONTROL_PLANE_IMAGE"
+```
+
+**Building the control-plane image from a Mac.** Always set the platform and
+record the pushed digest:
+
+```bash
+gcloud auth configure-docker "${RUDDER_GCP_REGION}-docker.pkg.dev"
+docker buildx build --platform linux/amd64 \
+  --tag "${RUDDER_REGISTRY}/rudder-control-plane:$(git rev-parse --short HEAD)" \
+  --metadata-file control-plane-image.json \
+  --push control-plane
+export RUDDER_CONTROL_PLANE_IMAGE="${RUDDER_REGISTRY}/rudder-control-plane@$(jq -r '."containerimage.digest"' control-plane-image.json)"
+```
+
+`--platform linux/amd64` builds under emulation on Apple Silicon, which is
+slower but produces the image the nodes can run. The bootstrap guard refuses
+an image that skipped it.
+
 ## Capacity expansion
 
 Do not enable a dedicated workloads pool until `CPUS_ALL_REGIONS` provides at
@@ -445,8 +493,12 @@ from a fully destroyed state.
    `bash infra/gcp/scripts/configure-kubectl.sh`, `make gke-bootstrap`
    (`infra/gcp/scripts/bootstrap-platform.sh`), and `make gke-verify`
    (`infra/gcp/scripts/verify-gke.sh`). These are
-   [sections 2–5](#2-run-the-read-only-preflight) above. Rebuild and push the
-   images, because the Artifact Registry repository was recreated empty.
+   [sections 2–5](#2-run-the-read-only-preflight) above. The Artifact Registry
+   repository was recreated empty, so before `make gke-bootstrap`, rebuild and
+   push the control-plane image for `linux/amd64` and set
+   `RUDDER_CONTROL_PLANE_IMAGE` to its digest. See
+   [Image architecture](#image-architecture). The bootstrap refuses an image
+   that does not provide `linux/amd64`.
 6. Restore the platform database from the step 2 dump if you need it. Then
    repeat the acceptance checks in the
    [Phase 4 evidence record](evidence/phase-4-controlled-beta.md) before
