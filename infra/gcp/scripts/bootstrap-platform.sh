@@ -158,6 +158,14 @@ kubectl -n rudder-system wait --for=create secret/rudder-control-plane-runtime -
 envsubst < "$platform_dir/control-plane-database.yaml" | kubectl apply -f -
 kubectl -n rudder-system wait --for=condition=Ready cluster.postgresql.cnpg.io/rudder-control-plane-db --timeout=15m
 kubectl -n rudder-system wait --for=create secret/rudder-control-plane-db-app --timeout=5m
+# The migration Job runs as the rudder-control-plane ServiceAccount, which
+# only control-plane.yaml defines, and that manifest is applied after the
+# migration. On a fresh cluster the Job's Pods would be rejected and the wait
+# below would time out. Apply just the ServiceAccount first: the first
+# document of control-plane.yaml, with its Workload Identity annotation, so
+# there is one definition and the later full apply leaves it unchanged.
+envsubst < "$platform_dir/control-plane.yaml" | awk '/^---$/ { exit } { print }' | kubectl apply -f -
+kubectl -n rudder-system wait --for=create serviceaccount/rudder-control-plane --timeout=1m
 kubectl -n rudder-system delete job/rudder-control-plane-migrate --ignore-not-found --wait=true
 envsubst < "$platform_dir/control-plane-migration.yaml" | kubectl apply -f -
 kubectl -n rudder-system wait --for=condition=complete job/rudder-control-plane-migrate --timeout=10m
