@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Read-only Phase 4 capacity and identity checks. It intentionally creates
-# nothing and must pass before enabling the regional workloads node pool.
+# Read-only Phase 4 capacity, identity, and runtime-secret checks. It
+# intentionally creates nothing and must pass before enabling the regional
+# workloads node pool or rolling out the control plane.
 set -euo pipefail
 
 : "${RUDDER_GCP_PROJECT:?Set RUDDER_GCP_PROJECT}"
@@ -14,6 +15,9 @@ set -euo pipefail
 required_total_cpus="${RUDDER_REQUIRED_GKE_CPUS:-12}"
 required_available_cpus="${RUDDER_REQUIRED_WORKLOAD_CPUS:-0}"
 expected_workload_pool="${RUDDER_GCP_PROJECT}.svc.id.goog"
+runtime_secret="${RUDDER_CONTROL_PLANE_SECRET_NAME:-rudder-control-plane-runtime}"
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+control_plane_dir="$(cd "${script_dir}/../../../control-plane" && pwd)"
 
 command -v gcloud >/dev/null || {
   printf 'gcloud is required for the GKE preflight.\n' >&2
@@ -21,6 +25,10 @@ command -v gcloud >/dev/null || {
 }
 command -v jq >/dev/null || {
   printf 'jq is required for the GKE preflight.\n' >&2
+  exit 1
+}
+command -v uv >/dev/null || {
+  printf 'uv is required for the GKE preflight runtime-secret check.\n' >&2
   exit 1
 }
 
@@ -89,6 +97,31 @@ GKE aggregate CPU quota is insufficient for the workloads node pool.
 Project CPUS_ALL_REGIONS: ${quota_usage} used / ${quota_limit} limit (${available_cpus} available).
 Need at least ${required_total_cpus} total and ${required_available_cpus} available vCPUs.
 Request a project-wide CPUS_ALL_REGIONS quota increase before setting enable_workloads_pool = true.
+EOF
+  exit 1
+fi
+
+# The control plane refuses to start on GKE when a credential is empty or a
+# shipped placeholder, or when RUDDER_SECRET_KEYS is unusable. Check the
+# Secret Manager payload that the ExternalSecret syncs before a rollout finds
+# out. The payload only travels through this pipe: it is never stored in a
+# shell variable, a file, or an argument. The checker prints key names with
+# OK/MISSING/UNSAFE and never a value. It reuses the control plane's own rules
+# (rudder_cp.config.UNSAFE_SECRET_VALUES and build_fernet).
+printf 'Checking Secret Manager secret %s (key names only; values are never printed):\n' \
+  "$runtime_secret"
+if ! gcloud secrets versions access latest \
+  --secret "$runtime_secret" \
+  --project "$RUDDER_GCP_PROJECT" |
+  uv run --quiet --locked --project "$control_plane_dir" \
+    python "${control_plane_dir}/scripts/check_runtime_secret.py"; then
+  cat >&2 <<EOF
+The runtime secret ${runtime_secret} is not ready for the control plane.
+MISSING means the key is absent from the JSON payload. UNSAFE means it is
+empty, a shipped placeholder, not a string, or (for RUDDER_SECRET_KEYS) not a
+comma-separated list of valid Fernet keys. Add a corrected secret version,
+then rerun this preflight. An access error above means the secret or its
+latest version could not be read.
 EOF
   exit 1
 fi

@@ -90,7 +90,10 @@ against the live Secret Manager value, so no length rule was added.
 `RUDDER_AGENT_SHARED_SECRET`, `RUDDER_ADMIN_PASSWORD`, and `RUDDER_JWT_SECRET`.
 `.env.local.production.example` already lists all three as Secret Manager
 entries. If any is missing, the new Pods fail their readiness probe and stop
-the rollout.
+the rollout. `make gke-preflight` checks this read-only, together with
+`RUDDER_SECRET_KEYS`, and prints only key names with `OK`, `MISSING` or
+`UNSAFE`. See
+[GKE operations, section 2](gke-operations.md#2-run-the-read-only-preflight).
 
 **Out of scope.** The Phase 2 private GCP lab (`deploy/gcp/`) keeps
 `RUDDER_BASE_DOMAIN=localhost` and is reached through IAP, so the startup guard

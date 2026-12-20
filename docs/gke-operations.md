@@ -65,10 +65,39 @@ make gke-preflight
 ```
 
 The preflight checks credentials, cluster health, Workload Identity shape,
-expected workload-pool selection, and project-wide CPU quota. It is deliberately
-read-only. A regional three-zone `e2-standard-2` pool requires six vCPUs; the
-recorded project was already 12 used of 12, so the dedicated workloads pool
-remained disabled.
+expected workload-pool selection, project-wide CPU quota, and the control-plane
+runtime secret. It is deliberately read-only. A regional three-zone
+`e2-standard-2` pool requires six vCPUs; the recorded project was already 12
+used of 12, so the dedicated workloads pool remained disabled.
+
+**Runtime secret check (Implemented; tested against a fake `gcloud`, not yet
+run against a live project).** The preflight reads the latest version of the
+Secret Manager JSON secret `rudder-control-plane-runtime` (override with
+`RUDDER_CONTROL_PLANE_SECRET_NAME`). It pipes the payload straight into
+`control-plane/scripts/check_runtime_secret.py`, so the payload never lands in
+a shell variable, a file, or an argument. The checker prints one line per key,
+with the key name and a status only, never a value:
+
+```text
+Checking Secret Manager secret rudder-control-plane-runtime (key names only; values are never printed):
+RUDDER_AGENT_SHARED_SECRET: OK
+RUDDER_ADMIN_PASSWORD: UNSAFE
+RUDDER_JWT_SECRET: MISSING
+RUDDER_SECRET_KEYS: OK
+```
+
+- `MISSING`: the key is not in the JSON object.
+- `UNSAFE`: the value is empty or only whitespace, a shipped placeholder
+  (`secret` for `RUDDER_AGENT_SHARED_SECRET`, `change-me` for
+  `RUDDER_ADMIN_PASSWORD`), or not a string. For `RUDDER_SECRET_KEYS`, it also
+  means the value is not a comma-separated list of valid Fernet keys.
+
+Any status other than `OK` fails the preflight. The rules come from the control
+plane itself. `rudder_cp.config.UNSAFE_SECRET_VALUES` drives both this check and
+the startup guard that refuses a public deployment with placeholder
+credentials. `build_fernet` is the function `verify_secret_keys` calls at boot.
+The check therefore needs `uv` as well as `gcloud` and `jq`. The operator
+identity needs `secretmanager.versions.access` on that secret.
 
 ## 3. Configure kubectl
 
@@ -101,6 +130,54 @@ Verification is read-only and checks the shared platform contract. A complete
 release acceptance additionally exercises GitHub delivery, immutable image
 publication, workload readiness, HTTPS, failed-candidate continuity, rollback,
 isolation, and backup restore as described in the evidence record.
+
+## Image architecture
+
+GKE nodes are x86 (`linux/amd64`). Every image that runs on them must provide
+`linux/amd64`. An arm64-only image fails on every node with
+`exec format error`. What was checked (line numbers as of this change):
+
+| Path | Architecture | Where |
+| --- | --- | --- |
+| Node pools | amd64. The temporary default pool created with the cluster and the system, platform and workloads pools all use `var.node_machine_type`, which defaults to `e2-standard-2`. A validation now rejects the Arm families `t2a`, `c4a`, `n4a` and `a4x`. | `infra/gcp/terraform/cluster.tf:35,134,176,221`, `infra/gcp/terraform/variables.tf:48-61` |
+| Customer releases on GKE | amd64. `_start_cloud_build` runs `gcr.io/cloud-builders/docker build` on Cloud Build's default workers, which are x86. There is no `cloudbuild.yaml`; the request body is built in code. | `control-plane/rudder_cp/services/builder.py:427-461` |
+| Customer releases on Kind | Host architecture. `buildctl` talks to the local BuildKit service, so an Apple Silicon Mac builds arm64 images for its arm64 Kind node. These images never go to Artifact Registry. | `control-plane/rudder_cp/services/builder.py:557-605` |
+| Control-plane image (also used by the migration Job and the backup-identity broker) | **Risk.** No script in the repository builds or pushes it. `ARG TARGETARCH=amd64` only applies when no platform is set, as in Cloud Build's classic builder. A plain `docker build` on an Apple Silicon Mac sets `TARGETARCH=arm64` and pulls the arm64 `python:3.12-slim` base. | `control-plane/Dockerfile:1,8-15` |
+
+**Guard (Implemented; tested against fake `gcloud` and `curl`, not yet run
+against Artifact Registry).** `make gke-bootstrap` now runs
+`infra/gcp/scripts/check-image-arch.sh` on `RUDDER_CONTROL_PLANE_IMAGE` before
+it changes anything in the cluster (`infra/gcp/scripts/bootstrap-platform.sh:63-67`).
+The script makes read-only Registry API `GET` requests for the manifest, and
+for a single-platform image it also reads the config blob. It refuses an image
+that does not provide `linux/amd64`, for example:
+
+```text
+Image architecture check failed: <image>@sha256:... is linux/arm64 but GKE nodes need linux/amd64.
+```
+
+The access token reaches `curl` on stdin, never in its arguments. To check an
+image by hand:
+
+```bash
+bash infra/gcp/scripts/check-image-arch.sh "$RUDDER_CONTROL_PLANE_IMAGE"
+```
+
+**Building the control-plane image from a Mac.** Always set the platform and
+record the pushed digest:
+
+```bash
+gcloud auth configure-docker "${RUDDER_GCP_REGION}-docker.pkg.dev"
+docker buildx build --platform linux/amd64 \
+  --tag "${RUDDER_REGISTRY}/rudder-control-plane:$(git rev-parse --short HEAD)" \
+  --metadata-file control-plane-image.json \
+  --push control-plane
+export RUDDER_CONTROL_PLANE_IMAGE="${RUDDER_REGISTRY}/rudder-control-plane@$(jq -r '."containerimage.digest"' control-plane-image.json)"
+```
+
+`--platform linux/amd64` builds under emulation on Apple Silicon, which is
+slower but produces the image the nodes can run. The bootstrap guard refuses
+an image that skipped it.
 
 ## Capacity expansion
 
@@ -277,7 +354,11 @@ Evidence labels for this section:
 
 8. Initialize Terraform, apply option B if you chose it, and clear deletion
    protection with a targeted apply. Review the plan: it should show only an
-   in-place update of `deletion_protection`.
+   in-place update of `deletion_protection`. On a cluster that was imported
+   before the fresh-create fix, the plan may also show
+   `remove_default_node_pool` changing to `true`. That change is harmless: the
+   provider tries to delete `default-pool`, which no longer exists, and treats
+   the not-found answer as already done.
 
    ```bash
    terraform -chdir=infra/gcp/terraform init \
@@ -352,21 +433,78 @@ from a fully destroyed state.
    Do not pass `deletion_protection=false`; let it return to its default of
    `true`.
 3. Plan and apply as in
-   [section 1](#1-provision-or-review-the-foundation). Caveat: the
-   original cluster was created with `gcloud` and then imported, because GKE
-   rejected a combined private-node and endpoint create request in this
-   project (see the comments in `infra/gcp/terraform/cluster.tf`). A fresh
-   `terraform apply` may hit the same rejection and need the same two-step
-   create and import.
+   [section 1](#1-provision-or-review-the-foundation).
+
+   **Fresh create: Implemented, not Verified.** The original cluster was
+   created with `gcloud` and then imported. Afterwards `cluster.tf` was cut
+   down to match the imported object, so it had no `initial_node_count`, no
+   `node_pool`, and no `remove_default_node_pool`. GKE rejects a Standard
+   cluster create request that has zero nodes and no node pool, so a fresh
+   `terraform apply` could not succeed. The cluster now creates a temporary
+   one-node-per-zone default pool on the `rudder-gke-nodes` identity and
+   deletes it before the system and platform pools are created. It also no
+   longer sends the legacy `enable_private_endpoint` field next to
+   `control_plane_endpoints_config`. These changes pass
+   `terraform validate`, but only a paid apply can prove them. Expect the plan
+   to create `google_container_cluster.rudder` and both node pools. It should
+   not replace anything you kept.
+
+   **Fallback if GKE still rejects the create.** Do the same two-step
+   create and import that built the original cluster. The flags below mirror
+   `cluster.tf`; check them against it before you run anything.
+
+   ```bash
+   P="$RUDDER_GCP_PROJECT"; R=asia-south1; C=rudder-gke
+   # a. Create the network, NAT, and node identity first.
+   terraform -chdir=infra/gcp/terraform apply -var-file=envs/production.tfvars \
+     -target=google_compute_subnetwork.gke \
+     -target=google_compute_router_nat.rudder \
+     -target=google_project_iam_member.node_registry_reader
+   # b. Create the base private-node cluster with gcloud.
+   gcloud container clusters create "$C" --project "$P" --region "$R" \
+     --network rudder-gke-vpc --subnetwork "${C}-subnet" \
+     --enable-ip-alias \
+     --cluster-secondary-range-name pods --services-secondary-range-name services \
+     --enable-private-nodes \
+     --release-channel regular \
+     --workload-pool "${P}.svc.id.goog" \
+     --enable-network-policy \
+     --logging SYSTEM,WORKLOAD \
+     --num-nodes 1 --machine-type e2-standard-2 --disk-size 25 \
+     --service-account "rudder-gke-nodes@${P}.iam.gserviceaccount.com" \
+     --scopes cloud-platform
+   # c. Import it, then apply everything else from a reviewed plan.
+   terraform -chdir=infra/gcp/terraform import -var-file=envs/production.tfvars \
+     google_container_cluster.rudder "projects/${P}/locations/${R}/clusters/${C}"
+   terraform -chdir=infra/gcp/terraform plan -var-file=envs/production.tfvars -out=resume.tfplan
+   terraform -chdir=infra/gcp/terraform apply resume.tfplan
+   ```
+
+   The plan after the import should update the cluster in place: it adds the
+   DNS endpoint settings and sets `remove_default_node_pool`, which deletes
+   `default-pool`. It then creates the system and platform pools. It must not
+   replace the cluster: `initial_node_count` and `node_config` are ignored
+   after creation for that reason. The new cluster runs no workloads yet, so
+   the short time with no node pool is harmless.
 4. Delegate DNS again: publish the new `dns_name_servers` Terraform output
    (and the new DNSSEC `DS` record) at the parent DNS provider.
-5. Add a version to the `rudder-control-plane-runtime` secret, then run
-   `make gke-preflight` (`infra/gcp/scripts/preflight-gke.sh`),
+5. Add a version to the `rudder-control-plane-runtime` secret. It is a JSON
+   object, and it must hold unique, non-placeholder values for
+   `RUDDER_AGENT_SHARED_SECRET`, `RUDDER_ADMIN_PASSWORD` and
+   `RUDDER_JWT_SECRET`, plus valid Fernet keys in `RUDDER_SECRET_KEYS`. If you
+   kept the old payload in step 2, reuse its `RUDDER_SECRET_KEYS`, or the
+   restored database's encrypted variables will not decrypt. Then run
+   `make gke-preflight` (`infra/gcp/scripts/preflight-gke.sh`). Its runtime
+   secret check must print `OK` for all four keys before you continue. Then run
    `bash infra/gcp/scripts/configure-kubectl.sh`, `make gke-bootstrap`
    (`infra/gcp/scripts/bootstrap-platform.sh`), and `make gke-verify`
    (`infra/gcp/scripts/verify-gke.sh`). These are
-   [sections 2–5](#2-run-the-read-only-preflight) above. Rebuild and push the
-   images, because the Artifact Registry repository was recreated empty.
+   [sections 2–5](#2-run-the-read-only-preflight) above. The Artifact Registry
+   repository was recreated empty, so before `make gke-bootstrap`, rebuild and
+   push the control-plane image for `linux/amd64` and set
+   `RUDDER_CONTROL_PLANE_IMAGE` to its digest. See
+   [Image architecture](#image-architecture). The bootstrap refuses an image
+   that does not provide `linux/amd64`.
 6. Restore the platform database from the step 2 dump if you need it. Then
    repeat the acceptance checks in the
    [Phase 4 evidence record](evidence/phase-4-controlled-beta.md) before

@@ -14,6 +14,22 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 _DEFAULT_AGENT_SHARED_SECRET = "secret"
 _DEFAULT_ADMIN_PASSWORD = "change-me"
 
+# Credential env var -> values that are unsafe on a public deployment. Values
+# are compared after stripping whitespace, so an all-space value counts as
+# empty. This is the single source of truth for both the startup guard
+# (Settings.unsafe_default_secrets) and the read-only GKE preflight check of
+# the Secret Manager payload (control-plane/scripts/check_runtime_secret.py).
+UNSAFE_SECRET_VALUES: dict[str, frozenset[str]] = {
+    "RUDDER_AGENT_SHARED_SECRET": frozenset({"", _DEFAULT_AGENT_SHARED_SECRET}),
+    "RUDDER_ADMIN_PASSWORD": frozenset({"", _DEFAULT_ADMIN_PASSWORD}),
+    "RUDDER_JWT_SECRET": frozenset({""}),
+}
+
+
+def is_unsafe_secret_value(name: str, value: str) -> bool:
+    """Whether ``value`` is empty or a shipped placeholder for env var ``name``."""
+    return value.strip() in UNSAFE_SECRET_VALUES[name]
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -359,14 +375,14 @@ class Settings(BaseSettings):
         Returns names only, never values, so callers can put the result in an
         error message or a log line without leaking a credential.
         """
-        unsafe: list[str] = []
-        if self.agent_shared_secret.strip() in ("", _DEFAULT_AGENT_SHARED_SECRET):
-            unsafe.append("RUDDER_AGENT_SHARED_SECRET")
-        if self.admin_password.strip() in ("", _DEFAULT_ADMIN_PASSWORD):
-            unsafe.append("RUDDER_ADMIN_PASSWORD")
-        if not self.jwt_secret.strip():
-            unsafe.append("RUDDER_JWT_SECRET")
-        return unsafe
+        configured = {
+            "RUDDER_AGENT_SHARED_SECRET": self.agent_shared_secret,
+            "RUDDER_ADMIN_PASSWORD": self.admin_password,
+            "RUDDER_JWT_SECRET": self.jwt_secret,
+        }
+        return [
+            name for name in UNSAFE_SECRET_VALUES if is_unsafe_secret_value(name, configured[name])
+        ]
 
 
 def _is_local_domain(domain: str) -> bool:
