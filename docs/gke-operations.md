@@ -9,10 +9,284 @@ upgrade, or delete the cluster or its node pools.
 > [Phase 4 evidence](evidence/phase-4-controlled-beta.md) remains valid but is
 > historical: it is dated through 2026-08-15 and describes a cluster that is
 > no longer kept running. **Kind is the active development target**
-> (`make kind-up`, `make verify-kind`). To tear the GKE foundation down, confirm
-> that nothing still bills, or bring it back, follow
-> [Pausing and resuming GKE](#pausing-and-resuming-gke). The numbered steps
-> below describe how to operate a running cluster.
+> (`make kind-up`, `make verify-kind`). To bring GKE back for one paid
+> re-verification and pause it again, follow the
+> [Resume checklist](#resume-checklist-one-paid-session). The detail behind it
+> is in [Pausing and resuming GKE](#pausing-and-resuming-gke). The numbered
+> steps below describe how to operate a running cluster.
+
+## Resume checklist (one paid session)
+
+**Status: Planned.** Nobody has run this end to end. It takes the beta from
+paused to re-verified and back to paused, in order. Each step links to the
+detailed section instead of repeating it.
+
+> **Paid** marks a step that creates, changes, deletes, or reads live cloud
+> resources. **Run by the owner; Claude never runs this.** Unmarked steps are
+> local and free. Use placeholders such as `<project-id>` in shared text, and
+> never copy values from `infra/gcp/terraform/envs/production.tfvars` into docs.
+
+> **Why the order differs from "preflight, then apply".** Teardown deletes the
+> `rudder-control-plane-runtime` secret, the Artifact Registry repository, and
+> the cluster, and only `terraform apply` creates them again. After a full
+> pause, the secret version and the image push therefore come **after** the
+> apply, and `make gke-preflight`, which reads the running cluster and the
+> secret, comes after both. Prepare the values and the image build beforehand.
+
+Keep plan files, image metadata, and database dumps outside the repository.
+`.gitignore` blocks `*.tfplan`, `*.dump`, and `control-plane-image.json` as a
+backstop, but other names are not covered:
+
+```bash
+export RESUME_DIR="$(mktemp -d)"
+```
+
+### Step 0: Before you start
+
+- [ ] **A budget alert exists on the project.** Use the command in
+  [teardown step 11](#teardown-sequence). It only needs doing once. Budgets
+  alert; they do not cap spending. *Live cloud change (a budget itself costs
+  nothing). Run by the owner; Claude never runs this.*
+- [ ] **Book one sitting of about 3 to 4 hours.** This is an estimate, not a
+  measurement: it covers cluster and node-pool creation, bootstrap, DNS
+  delegation and certificate issuance, the checks, and teardown. Billing runs
+  from the first apply until step 11 exits `0`. Do it all in one sitting and
+  never leave the cluster up overnight. If you have to stop early, go straight
+  to step 10.
+- [ ] Tools: `gcloud`, `terraform` 1.9.x (CI pins 1.9.8), `kubectl`, `helm`,
+  `jq`, `uv`, and `docker buildx`.
+- [ ] Export every input in your shell and commit none of them. The required
+  `RUDDER_*` names are at the top of `infra/gcp/scripts/bootstrap-platform.sh`
+  and in [Required operator inputs](#required-operator-inputs). Pin all five
+  chart versions as well: `INGRESS_NGINX_CHART_VERSION`,
+  `CERT_MANAGER_CHART_VERSION`, `EXTERNAL_SECRETS_CHART_VERSION`,
+  `EXTERNAL_DNS_CHART_VERSION`, and `CNPG_CHART_VERSION` (the keys are listed,
+  empty, in `.env.example`).
+- [ ] **Choose and record the five chart versions before the session.** The
+  repository does not record which versions the Phase 4 run used, so pick
+  exact versions, write them down, and copy them into the step 9 evidence
+  note. Do not use `latest`.
+- [ ] Refresh Application Default Credentials with
+  `gcloud auth application-default login`. *Run by the owner; Claude never
+  runs this.*
+
+### Step 1: Free local checks
+
+```bash
+make kind-up && make kind-control-plane
+make verify-kind
+make verify-kind-gcs   # see "Local GCS backup drill" below
+terraform -chdir=infra/gcp/terraform fmt -check -recursive
+terraform -chdir=infra/gcp/terraform init -backend=false -reconfigure
+terraform -chdir=infra/gcp/terraform validate
+find scripts infra -type f -name '*.sh' -print0 | xargs -0 -n1 bash -n
+(cd control-plane && uv sync --locked --all-extras && uv run ruff check . && uv run pytest -q)
+make kind-down         # optional: frees Docker for the amd64 build
+```
+
+- [ ] All of the above pass. The `CI` and `Secret scan` workflows are green on
+  the exact commit you will deploy.
+- [ ] Optional, and free: prove the fork-PR refusal locally now rather than in
+  the paid session. See
+  [Testing PR environments end to end](configuration.md#testing-pr-environments-end-to-end)
+  and [Pull requests from forks](configuration.md#pull-requests-from-forks).
+
+### Step 2: Prepare the secret payload and the image build (free)
+
+- [ ] In your password manager, prepare the JSON object for
+  `rudder-control-plane-runtime`. It needs unique, non-placeholder values for
+  `RUDDER_AGENT_SHARED_SECRET`, `RUDDER_ADMIN_PASSWORD`, and
+  `RUDDER_JWT_SECRET`, and a comma-separated list of valid Fernet keys in
+  `RUDDER_SECRET_KEYS`. If you will restore a saved platform database dump,
+  reuse its old `RUDDER_SECRET_KEYS`. The rules are in
+  [Run the read-only preflight](#2-run-the-read-only-preflight). Never put the
+  payload in the repository, in a file in the working tree, or in shell
+  history.
+- [ ] Warm the build cache so the paid push is quick. This builds under
+  emulation on Apple Silicon and pushes nothing:
+  `docker buildx build --platform linux/amd64 control-plane`.
+
+### Step 3: Recreate the foundation with Terraform
+
+*Paid. Run by the owner; Claude never runs this.* Follow
+[Resuming](#resuming) steps 1 to 4:
+
+```bash
+export RUDDER_GCP_PROJECT=<project-id> RUDDER_GCP_REGION=<region> \
+  RUDDER_GKE_CLUSTER=<cluster-name> RUDDER_TF_STATE_BUCKET=<terraform-state-bucket>
+bash infra/gcp/scripts/bootstrap-state.sh   # only if the state bucket was deleted
+# -reconfigure because step 1 initialised the same directory with -backend=false.
+terraform -chdir=infra/gcp/terraform init -reconfigure \
+  -backend-config="bucket=${RUDDER_TF_STATE_BUCKET}" \
+  -backend-config="prefix=rudder/production"
+# Only if you kept the backups bucket (teardown option B):
+# terraform -chdir=infra/gcp/terraform import google_storage_bucket.backups "<project-id>-rudder-backups"
+terraform -chdir=infra/gcp/terraform plan -var-file=envs/production.tfvars \
+  -out="${RESUME_DIR}/resume.tfplan"
+terraform -chdir=infra/gcp/terraform apply "${RESUME_DIR}/resume.tfplan"
+```
+
+- [ ] Review the plan first. It should create `google_container_cluster.rudder`
+  and the system and platform node pools, and replace nothing you kept. Do not
+  pass `deletion_protection=false`.
+- [ ] A fresh create is **Implemented, not Verified** (it passes
+  `terraform validate` only). If GKE rejects it, use the
+  gcloud-create-then-import fallback in [Resuming](#resuming), step 3, and do
+  not improvise.
+- [ ] Delegate DNS again: publish the `dns_name_servers` output and the new
+  DNSSEC `DS` record at the parent DNS provider.
+
+### Step 4: Add the runtime secret version
+
+*Paid. Run by the owner; Claude never runs this.* Paste the JSON from your
+password manager on stdin, then press Ctrl-D, so the payload never becomes an
+argument or a file:
+
+```bash
+gcloud secrets versions add rudder-control-plane-runtime \
+  --project "$RUDDER_GCP_PROJECT" --data-file=-
+```
+
+### Step 5: Build and push the control-plane image for amd64, pinned by digest
+
+*Paid. Run by the owner; Claude never runs this.* The full rules are in
+[Image architecture](#image-architecture).
+
+```bash
+gcloud auth configure-docker "${RUDDER_GCP_REGION}-docker.pkg.dev"
+docker buildx build --platform linux/amd64 \
+  --tag "${RUDDER_REGISTRY}/rudder-control-plane:$(git rev-parse --short HEAD)" \
+  --metadata-file "${RESUME_DIR}/control-plane-image.json" \
+  --push control-plane
+export RUDDER_CONTROL_PLANE_IMAGE="${RUDDER_REGISTRY}/rudder-control-plane@$(jq -r '."containerimage.digest"' "${RESUME_DIR}/control-plane-image.json")"
+bash infra/gcp/scripts/check-image-arch.sh "$RUDDER_CONTROL_PLANE_IMAGE"
+```
+
+`make gke-bootstrap` runs the same check and refuses an image that does not
+provide `linux/amd64`, such as one built with a plain `docker build` on an
+arm64 Mac.
+
+### Step 6: Run the preflight
+
+*Paid (read-only). Run by the owner; Claude never runs this.* See
+[Run the read-only preflight](#2-run-the-read-only-preflight).
+
+```bash
+export RUDDER_KUBERNETES_WORKLOAD_POOL=platform
+make gke-preflight
+```
+
+- [ ] All four runtime-secret keys print `OK`, and the output ends with
+  `GKE preflight passed`.
+
+### Step 7: Bootstrap and verify
+
+*Paid. Run by the owner; Claude never runs this.* See
+[sections 3 to 5](#3-configure-kubectl).
+
+```bash
+bash infra/gcp/scripts/configure-kubectl.sh
+make gke-bootstrap
+make gke-verify
+```
+
+- [ ] `make gke-verify` prints `Phase 4 GKE read-only verification passed.`
+  It is narrow. It checks nodes, pods, kube-dns, the control-plane
+  ServiceAccount, and that this ServiceAccount cannot delete PVCs. It does not
+  test delivery, HTTPS, backups, or restore.
+- [ ] If you need it, restore the platform database from your teardown dump
+  ([Resuming](#resuming), step 6).
+- [ ] Repeat the acceptance path from the
+  [Phase 4 evidence record](evidence/phase-4-controlled-beta.md#recorded-acceptance-evidence):
+  a real GitHub delivery, an immutable Cloud Build digest, HTTPS `200`,
+  rollback without a rebuild, and a broken candidate that keeps the live route.
+
+### Step 8: Extra checks to record this time
+
+*Paid. Run by the owner; Claude never runs this.*
+
+- [ ] **A backup lands in real GCS.** On a test environment's managed
+  PostgreSQL service, request a backup from the dashboard's operations panel,
+  or with `POST /services/{service_id}/operations/data/backups`. Then:
+
+  ```bash
+  kubectl get backups.postgresql.cnpg.io --all-namespaces
+  gcloud storage ls --recursive "gs://${RUDDER_BACKUP_BUCKET}/rudder/" | head -20
+  gcloud storage buckets describe "gs://${RUDDER_BACKUP_BUCKET}" --format=json
+  ```
+
+  Expect `base/` and `wals/` objects under `rudder/<namespace>/<cluster>/`,
+  and a lifecycle rule whose prefix is `rudder/`. This proves what the
+  [emulator drill](#local-gcs-backup-drill-no-gke-no-cost) cannot: Workload
+  Identity, IAM, the backup identity broker, and TLS to real GCS. It cannot
+  prove that noncurrent versions expire, because that takes at least
+  `backup_retention_days` (7 at minimum).
+- [ ] **Point-in-time restore on GKE: no verifier supports it (Planned).**
+  `make gke-verify` has no backup or restore step. `verify_kind.py` and
+  `verify_kind_gcs.py` target Kind only, and Rudder has no restore API (the
+  endpoint returns 422). A manual drill could follow the three-marker method
+  in the
+  [Kind evidence](evidence/kind-local-2026-12-21.md#what-was-proven). On GKE,
+  though, the scratch recovery Cluster gets its own ServiceAccount, because
+  CNPG names it after the Cluster, and the backup identity broker binds only
+  the ServiceAccounts of clusters the runtime creates. The drill would
+  therefore also need a temporary, hand-made Workload Identity binding on the
+  backup service account, which this checklist does not script. If you skip
+  it, the evidence note must say that point-in-time recovery on GKE has not
+  been re-proven since 2026-08-15.
+- [ ] **Optional: fork-PR refusal against the GKE control plane.** Point the
+  GitHub App webhook at the control-plane host and open a PR from a fork.
+  Expect a `202` delivery with `ignored: pull request from a fork`, a PR
+  comment, and no new `rudder-*` namespace (`kubectl get namespaces`). Step 1
+  can prove this for free.
+
+### Step 9: Record a dated evidence note
+
+- [ ] Write `docs/evidence/gke-<YYYY-MM-DD>.md`, laid out like the
+  [Kind evidence notes](evidence/kind-local-2026-12-21.md): an evidence
+  boundary; the environment (tool versions, the five chart versions, and the
+  image digest, with the project ID as a placeholder); the commands run, with
+  UTC times and exit codes; what was proven; what was not; drift found; and the
+  step 11 leftovers result. Link it from `docs/index.md` and from the
+  [Phase 4 evidence record](evidence/phase-4-controlled-beta.md).
+- [ ] Only then move a label from **Implemented** to **Verified**, citing the
+  note, and only for what the note shows. Candidates this session can move:
+  the fresh Terraform create; the preflight runtime-secret check; the image
+  architecture guard (an accepted amd64 image proves the check runs, not that
+  it refuses arm64); the GKE backup path with real identity; the unsafe-secret
+  startup guard ([Configuration](configuration.md#unsafe-default-secrets-on-public-deployments));
+  the fork-PR refusal, if tested; and this pause and resume runbook together
+  with `scripts/gcp-leftovers.sh`.
+
+### Step 10: Tear down
+
+*Paid. Run by the owner; Claude never runs this.* Follow the
+[teardown sequence](#teardown-sequence), steps 1 to 9, in order. Delete the
+load balancer and PVCs **before** the cluster, empty the buckets, and clear
+deletion protection with the targeted apply. Write the step 2 dump and the
+`pause.tfplan` file into `$RESUME_DIR`, not the repository. The budget alert
+from step 11 of that sequence is already in place from step 0.
+
+### Step 11: Confirm nothing still bills
+
+*Paid (read-only). Run by the owner; Claude never runs this.*
+
+```bash
+bash scripts/gcp-leftovers.sh "$RUDDER_GCP_PROJECT" \
+  --keep-bucket "$RUDDER_TF_STATE_BUCKET"
+# If you kept the backups bucket, add:
+#   --keep-bucket "${RUDDER_GCP_PROJECT}-rudder-backups"
+```
+
+- [ ] It exits `0`. On `1`, delete what it lists and rerun. On `2`, the result
+  is incomplete: fix the error and rerun. Record the final exit code in the
+  evidence note, then commit the note.
+
+Out of scope for this session: the rootless BuildKit component in
+`infra/kubernetes/buildkit/` (`make gke-bootstrap` does not install it, and
+customer builds on GKE use Cloud Build); the dedicated workloads pool, which
+stays disabled behind the [quota gate](#capacity-expansion); and the
+cloud-provider interface, which is a design only.
 
 ## Safety boundary
 
@@ -462,9 +736,13 @@ Evidence labels for this section:
 
 ### Resuming
 
-Resuming reuses the normal flow in this guide:
-**preflight → apply → bootstrap → verify**. It is **Planned**, not verified,
-from a fully destroyed state.
+Resuming reuses the normal flow in this guide, in the order of the steps
+below: **apply → runtime secret and image → preflight → bootstrap → verify**.
+The preflight comes after the apply because it reads the running cluster and
+the runtime secret, which the apply recreates. It is **Planned**, not verified,
+from a fully destroyed state. For the whole paid session in order, including
+the extra checks, the evidence note, and the return to paused, use the
+[Resume checklist](#resume-checklist-one-paid-session).
 
 1. If the state bucket was deleted, recreate it with
    `infra/gcp/scripts/bootstrap-state.sh`. The script is idempotent.
@@ -496,7 +774,7 @@ from a fully destroyed state.
    `cluster.tf`; check them against it before you run anything.
 
    ```bash
-   P="$RUDDER_GCP_PROJECT"; R=asia-south1; C=rudder-gke
+   P="$RUDDER_GCP_PROJECT"; R="$RUDDER_GCP_REGION"; C="$RUDDER_GKE_CLUSTER"
    # a. Create the network, NAT, and node identity first.
    terraform -chdir=infra/gcp/terraform apply -var-file=envs/production.tfvars \
      -target=google_compute_subnetwork.gke \

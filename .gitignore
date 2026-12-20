@@ -45,3 +45,10 @@ keys/
 
 # Local Netlify folder
 .netlify
+
+# GKE session files: Terraform plans, platform database dumps, and image build
+# metadata. Write them outside the repository (see docs/gke-operations.md,
+# Resume checklist); these patterns stop an accidental commit.
+*.tfplan
+*.dump
+control-plane-image.json
