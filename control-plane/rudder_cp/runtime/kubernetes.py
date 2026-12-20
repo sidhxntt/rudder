@@ -1780,6 +1780,10 @@ class AsyncKubernetesApi:
                 cluster_backup["serviceAccountTemplate"] = {
                     "metadata": {"annotations": dict(store.service_account_annotations)}
                 }
+            if store.pod_labels:
+                # CNPG copies inheritedMetadata onto the instance and recovery
+                # Pods it generates, e.g. the Entra Workload ID opt-in label.
+                cluster_backup["inheritedMetadata"] = {"labels": dict(store.pod_labels)}
         try:
             existing = await self.custom.get_namespaced_custom_object(
                 group="postgresql.cnpg.io",

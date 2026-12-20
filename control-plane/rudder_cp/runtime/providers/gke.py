@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 from typing import Any, ClassVar
 
+from rudder_cp.config import KubernetesTarget, Settings
 from rudder_cp.runtime.backup_identity import HttpBackupIdentityBroker
 from rudder_cp.runtime.providers.base import (
     BackupIdentityBinder,
@@ -21,6 +22,7 @@ from rudder_cp.runtime.providers.base import (
     ImageBuilder,
     WorkloadPlacement,
     static_s3_runtime_fields,
+    validate_managed_cluster,
 )
 
 _SHA256_DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -80,8 +82,46 @@ def gcs_backup_store(*, bucket: str, service_account: str, project_id: str) -> B
     )
 
 
+def validate_settings(settings: Settings) -> None:
+    """The GKE settings rules. Messages are part of the contract: tests and
+    operators match on them, so they must not drift."""
+
+    validate_managed_cluster(
+        settings,
+        "gke",
+        registry_description="an Artifact Registry hostname",
+        identity_backup_description="the GCS Workload Identity backup integration",
+        # The 12-vCPU quota forces customer workloads onto the shared pool.
+        allowed_workload_pools=frozenset({"platform"}),
+        workload_pool_message=(
+            "The current 12-vCPU GKE topology requires "
+            "RUDDER_KUBERNETES_WORKLOAD_POOL=platform."
+        ),
+    )
+    if bool(settings.kubernetes_backup_gcs_bucket) != bool(
+        settings.kubernetes_backup_gcp_service_account
+    ):
+        raise ValueError("GKE GCS backups require both a GCS bucket and service account.")
+    if (
+        settings.kubernetes_backup_gcs_identity_ready
+        and not settings.kubernetes_gcs_backup_configured
+    ):
+        raise ValueError(
+            "GKE GCS backups require a bucket and service account before the "
+            "identity-ready flag can be enabled."
+        )
+    if (
+        settings.kubernetes_backup_gcs_identity_ready
+        and not settings.kubernetes_backup_identity_broker_url
+    ):
+        raise ValueError(
+            "GKE GCS backups require RUDDER_KUBERNETES_BACKUP_IDENTITY_BROKER_URL "
+            "before the identity-ready flag can be enabled."
+        )
+
+
 class GkeProvider(CloudProvider):
-    name: ClassVar[str] = "gke"
+    name: ClassVar[KubernetesTarget] = "gke"
     display_name: ClassVar[str] = "GKE"
     image_builder: ClassVar[ImageBuilder] = "cloud-build"
     requires_immutable_digest: ClassVar[bool] = True

@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Any, ClassVar
 from urllib.parse import urlsplit
 
+from rudder_cp.config import KubernetesTarget, Settings
 from rudder_cp.runtime.kubernetes import AsyncKubernetesApi, RuntimeSettings
 from rudder_cp.runtime.providers.base import (
     BackupObjectStore,
@@ -53,8 +54,12 @@ def _endpoint_port(endpoint: str) -> int:
     return parsed.port or (80 if parsed.scheme == "http" else 443)
 
 
+def validate_settings(settings: Settings) -> None:
+    """Kind is the unrestricted local developer target: no extra rules."""
+
+
 class KindProvider(CloudProvider):
-    name: ClassVar[str] = "kind"
+    name: ClassVar[KubernetesTarget] = "kind"
     display_name: ClassVar[str] = "Kind"
     image_builder: ClassVar[ImageBuilder] = "buildkit"
     requires_immutable_digest: ClassVar[bool] = False

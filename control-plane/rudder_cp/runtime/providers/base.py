@@ -18,7 +18,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, ClassVar, Literal, Protocol
 
-from rudder_cp.config import Settings
+from rudder_cp.config import KubernetesTarget, Settings
 from rudder_cp.runtime.kubernetes import AsyncKubernetesApi, RuntimeSettings
 
 ImageBuilder = Literal["buildkit", "cloud-build"]
@@ -90,8 +90,8 @@ class BackupIdentityBinder(Protocol):
 class CloudProvider(ABC):
     """One Kubernetes target. Subclasses state only how they differ."""
 
-    name: ClassVar[str]  # "kind" | "gke"
-    display_name: ClassVar[str]  # "Kind" | "GKE"
+    name: ClassVar[KubernetesTarget]  # "kind" | "gke" | "eks" | "aks"
+    display_name: ClassVar[str]  # "Kind" | "GKE" | "EKS" | "AKS"
     image_builder: ClassVar[ImageBuilder]
     requires_immutable_digest: ClassVar[bool]
     registry_insecure: ClassVar[bool] = False
@@ -187,3 +187,93 @@ def static_s3_runtime_fields(settings: Settings) -> dict[str, Any]:
         "backup_s3_secret_key": settings.kubernetes_backup_s3_secret_key,
         "backup_s3_region": settings.kubernetes_backup_s3_region,
     }
+
+
+def validate_managed_cluster(
+    settings: Settings,
+    target: str,
+    *,
+    registry_description: str,
+    identity_backup_description: str,
+    allowed_workload_pools: frozenset[str] = frozenset({"platform", "workloads"}),
+    workload_pool_message: str | None = None,
+) -> None:
+    """The rules every managed cloud target shares; raise ValueError.
+
+    The checks run in a fixed order so that the first message names the
+    first problem: the Kubernetes runtime, the workload pool, a public
+    non-localhost domain equal to ``base_domain``, a certificate issuer, a
+    non-local registry, and no static S3 keys.
+    """
+
+    if settings.runtime != "kubernetes":
+        raise ValueError(
+            f"RUDDER_KUBERNETES_TARGET={target} requires RUDDER_RUNTIME=kubernetes."
+        )
+    if settings.kubernetes_workload_pool not in allowed_workload_pools:
+        raise ValueError(
+            workload_pool_message
+            or (
+                f"RUDDER_KUBERNETES_TARGET={target} requires "
+                "RUDDER_KUBERNETES_WORKLOAD_POOL="
+                + " or ".join(sorted(allowed_workload_pools))
+                + "."
+            )
+        )
+    if (
+        not settings.kubernetes_public_domain
+        or settings.kubernetes_public_domain.endswith(".localhost")
+        or settings.kubernetes_public_domain == "localhost"
+    ):
+        raise ValueError(
+            f"RUDDER_KUBERNETES_TARGET={target} requires a non-localhost "
+            "RUDDER_KUBERNETES_PUBLIC_DOMAIN."
+        )
+    if settings.base_domain != settings.kubernetes_public_domain:
+        raise ValueError(
+            f"RUDDER_KUBERNETES_TARGET={target} requires RUDDER_BASE_DOMAIN to match "
+            "RUDDER_KUBERNETES_PUBLIC_DOMAIN."
+        )
+    if not settings.kubernetes_certificate_issuer:
+        raise ValueError(
+            f"RUDDER_KUBERNETES_TARGET={target} requires RUDDER_KUBERNETES_CERTIFICATE_ISSUER."
+        )
+    if settings.registry.startswith("localhost:") or settings.registry.startswith(
+        "kind-registry:"
+    ):
+        raise ValueError(
+            f"RUDDER_KUBERNETES_TARGET={target} requires {registry_description}, "
+            "not a local registry."
+        )
+    if any(
+        (
+            settings.kubernetes_backup_s3_endpoint,
+            settings.kubernetes_backup_s3_bucket,
+            settings.kubernetes_backup_s3_access_key,
+            settings.kubernetes_backup_s3_secret_key,
+        )
+    ):
+        raise ValueError(
+            f"RUDDER_KUBERNETES_TARGET={target} forbids static S3 backup credentials. "
+            f"Use {identity_backup_description} instead."
+        )
+
+
+def validate_buildkit_mtls(settings: Settings, target: str) -> None:
+    """A managed cluster's in-cluster BuildKit must be dialled over mTLS.
+
+    The Compose default address only exists on a local machine, and an
+    unauthenticated builder would run anyone's Dockerfile steps.
+    """
+
+    if settings.buildkit_addr == Settings.model_fields["buildkit_addr"].default:
+        raise ValueError(
+            f"RUDDER_KUBERNETES_TARGET={target} requires RUDDER_BUILDKIT_ADDR to name "
+            "the in-cluster BuildKit service, not the local Compose builder."
+        )
+    if not settings.buildkit_tls_configured:
+        raise ValueError(
+            f"RUDDER_KUBERNETES_TARGET={target} requires BuildKit mTLS: set "
+            "RUDDER_BUILDKIT_TLS_CA_FILE, RUDDER_BUILDKIT_TLS_CERT_FILE and "
+            "RUDDER_BUILDKIT_TLS_KEY_FILE."
+        )
