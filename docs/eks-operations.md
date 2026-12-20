@@ -58,8 +58,12 @@ the owner only.** Claude and CI never run them. Agents only run
 | `infra/aws/scripts/verify-eks.sh` | No (read-only) | Owner only (needs credentials) |
 | `scripts/aws-leftovers.sh` | No (read-only) | Owner only (needs credentials) |
 
-Make targets (`eks-preflight`, `eks-bootstrap`, `eks-verify`) are added
-separately; the scripts above work without them.
+`make eks-preflight`, `make eks-bootstrap`, and `make eks-verify` run
+`preflight-eks.sh`, `bootstrap-platform.sh`, and `verify-eks.sh` with the same
+inputs (each target's comment in the `Makefile` lists them). They are
+owner-run too: `make eks-bootstrap` bills, and `make eks-verify` needs
+`configure-kubectl.sh` to have run first, because it refuses any other kube
+context. The scripts work without them.
 
 ## Safety boundary
 

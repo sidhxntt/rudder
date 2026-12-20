@@ -5,7 +5,9 @@
 > evidence on this page is unchanged and remains valid as a historical record
 > dated through 2026-08-15. See
 > [GKE operations: Pausing and resuming GKE](../gke-operations.md#pausing-and-resuming-gke)
-> for the teardown and resume procedure.
+> for the teardown and resume procedure. The evidence was recorded before the
+> GKE code path moved behind the `CloudProvider` interface (December 2026);
+> that refactor is contract-tested but has not been re-verified live.
 
 > **Evidence boundary:** this page preserves point-in-time GKE evidence
 > recorded through 2026-08-15. It supports a controlled-beta architecture

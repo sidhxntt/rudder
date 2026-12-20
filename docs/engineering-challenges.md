@@ -194,7 +194,9 @@ publishes immutable Artifact Registry digests. Workload Identity and scoped
 RBAC avoid static cloud keys. Bootstrap fails closed on identity, database,
 migration, image, hostname, DNS, and secret prerequisites. Promotion remains
 health-gated, and CloudNativePG backup, restore, point-in-time recovery, and
-normal node-drain behavior have explicit drills.
+normal node-drain behavior have explicit drills. Those restore drills are
+operator procedures: Rudder has no product restore API, and its restore
+endpoint refuses every request with `422`.
 
 Capacity was treated as a product boundary rather than bypassed. The recorded
 project quota was 12 of 12 vCPUs used. A three-zone `e2-standard-2` pool needs
@@ -213,7 +215,11 @@ drain, metrics, secrets, DNS, and certificate checks.
 
 This is one regional GKE cluster, not six clusters. Six is the vCPU requirement
 of one proposed regional pool. The shared-pool beta is not hardened hosted
-multi-tenancy or unlimited production capacity. See [Phase 4](phases/phase-4.md)
+multi-tenancy or unlimited production capacity. It has been paused for cost
+since 2026-12, so the evidence is historical (through 2026-08-15). The same
+attach-mode shape now exists for EKS and AKS behind one `CloudProvider`
+interface, Implemented (contract-tested) but not Verified on either cloud; see
+[multi-cloud.md](multi-cloud.md). See [Phase 4](phases/phase-4.md)
 and [GKE operations](gke-operations.md).
 
 ## Phase 5: making pull-request environments disposable without making them unsafe
@@ -438,9 +444,11 @@ See [Configuration](configuration.md) for credentials and callbacks, the
 - [`control-plane/rudder_cp/services/deploy.py`](../control-plane/rudder_cp/services/deploy.py) — deployment sequencing, locking, promotion, and compensation.
 - [`control-plane/rudder_cp/services/reconciler.py`](../control-plane/rudder_cp/services/reconciler.py) — desired/observed-state repair and node-loss policy.
 - [`control-plane/rudder_cp/runtime/kubernetes.py`](../control-plane/rudder_cp/runtime/kubernetes.py) — Kubernetes translation, readiness, routing, logs, and metrics.
+- [`control-plane/rudder_cp/runtime/providers/`](../control-plane/rudder_cp/runtime/providers/) — the `CloudProvider` interface and the Kind, GKE, EKS, and AKS providers.
 - [`control-plane/rudder_cp/services/github_oauth.py`](../control-plane/rudder_cp/services/github_oauth.py) — human OAuth authorization-code flow.
 - [`control-plane/rudder_cp/services/github_app.py`](../control-plane/rudder_cp/services/github_app.py) — installation-scoped repository access and PR comments.
 - [`control-plane/rudder_cp/routers/webhooks.py`](../control-plane/rudder_cp/routers/webhooks.py) — signed push and pull-request delivery.
 - [`control-plane/rudder_cp/services/advisor.py`](../control-plane/rudder_cp/services/advisor.py) — bounded deterministic repository analysis.
 - [`cli/node/`](../cli/node/) — terminal client, browser handoff, and GitHub Packages installation.
 - [`infra/gcp/terraform/`](../infra/gcp/terraform/) — GCP foundation, identity, registry, cluster, DNS, and backup infrastructure.
+- [`infra/aws/terraform/`](../infra/aws/terraform/) and [`infra/azure/terraform/`](../infra/azure/terraform/) — the EKS and AKS foundations (Implemented, not Verified).

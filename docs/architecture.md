@@ -130,11 +130,14 @@ This path is valuable for development and for explaining the desired/actual
 state model. It is not the production network model for cross-host private
 services.
 
-### Kubernetes path: Kind locally, GKE as the implemented cloud target
+### Kubernetes path: one adapter, one provider per cluster
 
-**Implemented; local Kind verification and the
-[GKE controlled-beta evidence](evidence/phase-4-controlled-beta.md) are
-documented separately.** Each environment gets a namespace derived from
+**Implemented.** Kind is Verified locally
+([2026-12-20](evidence/kind-local-2026-12-20.md),
+[2026-12-21](evidence/kind-local-2026-12-21.md)); GKE is Verified
+(historical) by the [controlled-beta evidence](evidence/phase-4-controlled-beta.md)
+through 2026-08-15 and is paused for cost; EKS and AKS are Implemented
+(contract-tested), not Verified. Each environment gets a namespace derived from
 its immutable environment identifier. The adapter renders:
 
 | Rudder concept | Kubernetes representation |
@@ -153,6 +156,51 @@ release route gives the immutable deployment URL; and the stable route moves
 only during promotion. Database state and route state are deliberately kept in
 agreement as far as failures permit, with rollback/cleanup paths tested using
 fakes.
+
+#### The cloud-provider seam
+
+Everything above is provider-neutral and lives in `runtime/kubernetes.py`.
+What differs by cluster sits behind **one interface**, the abstract
+`CloudProvider` in `control-plane/rudder_cp/runtime/providers/base.py`. Each
+target is a plain in-repo module (`kind.py`, `gke.py`, `eks.py`, `aks.py`);
+there is no plugin loading. `runtime/targets.py` turns
+`RUDDER_KUBERNETES_TARGET` into a provider in one place, and the control plane
+resolves it once at startup and logs the selection, so an unusable target
+stops the process before it serves traffic. `Settings` validation also runs the
+selected module's `validate_settings` at load time.
+
+| Concern | Kind | GKE | EKS | AKS |
+|---|---|---|---|---|
+| Status | Verified (local) | Verified (historical, through 2026-08-15); paused | Implemented, not Verified | Implemented, not Verified |
+| Cluster auth | operator kubeconfig | mounted ServiceAccount | mounted ServiceAccount | mounted ServiceAccount |
+| Image build | Compose BuildKit | Cloud Build (publisher identity) | in-cluster rootless BuildKit, mTLS | in-cluster rootless BuildKit, mTLS |
+| Image reference | `repo:sha` on `kind-registry:5000` | Artifact Registry digest | ECR digest | ACR digest |
+| TLS | none | cert-manager ClusterIssuer | cert-manager ClusterIssuer | cert-manager ClusterIssuer |
+| PostgreSQL backups | MinIO, static S3 keys | GCS via Workload Identity | S3 via EKS Pod Identity | Blob via Entra Workload ID |
+| Backup identity binding | none | broker | broker | broker |
+
+See [multi-cloud.md](multi-cloud.md#7-the-cloud-provider-interface) for every
+interface member.
+
+#### The backup identity broker
+
+On a managed cloud, CloudNativePG backups use a cloud identity, never a key.
+Binding an environment's CloudNativePG ServiceAccount to that identity is an
+IAM write, so the control plane does not hold that permission. A separate,
+internal-only broker Pod (`control-plane/rudder_cp/backup_broker.py`) does,
+and a NetworkPolicy admits only the control plane. It has two routes:
+
+| Route | When the control plane calls it | Cloud effect |
+|---|---|---|
+| `POST /internal/backup-identities/cloudnativepg` | Before it creates a CloudNativePG `Cluster` whose backups need a cloud identity | GKE: add the Workload Identity member to the backup service account. EKS: create a Pod Identity association to the backup role. AKS: add a federated identity credential to the backup identity. |
+| `DELETE /internal/backup-identities/cloudnativepg/{namespace}` | After Kubernetes confirms a deleted environment's namespace is gone | Remove only Rudder's bindings for that namespace. Idempotent; the control plane treats it as best effort and finishes the deletion even if it fails. |
+
+Both routes refuse a namespace that is not a `rudder-` DNS label, or a
+ServiceAccount that is not a DNS label, before any cloud call. The broker is
+used only when backups are identity-ready (`RUDDER_KUBERNETES_BACKUP_*_IDENTITY_READY`);
+Kind has no broker. GKE has no reclaim for a leftover member, AKS reclaims
+stale credentials at its 20-per-identity cap, and EKS relies on the delete
+call and duplicate checks.
 
 ## Network and security boundaries
 
@@ -203,32 +251,53 @@ observability configuration) rather than client-side `kubectl` actions. The
 reconciler dispatches them and records their result, making refreshes and
 retried requests safe to reason about.
 
+Database backup is an operation; database restore is not. `POST
+/services/{id}/operations/data/restore` always answers `422`, because Rudder
+has no recovery-cluster cutover. Point-in-time recovery from a
+Rudder-configured backup is proven on Kind by driving CloudNativePG directly
+(see [Phase 3](phases/phase-3.md#database-restore-drill-2026-12-21)).
+
 Eligible Kubernetes application workloads also support autoscaling intent. The
 runtime reconciles that intent as a `HorizontalPodAutoscaler`, leaving the HPA
 as the sole replica controller. This does not add Docker autoscaling, provision
 a GKE cluster/node autoscaler, or guarantee that the cluster has spare
 capacity.
 
-## GCP production topology
+## Cloud foundations
 
-Terraform is the source of truth for the GCP foundation: VPC, private regional
-GKE Standard cluster, Artifact Registry, object storage for backups/remote
-state, service accounts, IAM, and DNS-related prerequisites. Rudder uses
-**attach mode**: it owns environment namespaces and workloads but does not create,
-upgrade, or delete the GKE cluster/node pools itself.
+Each cloud has its own Terraform root, and Terraform is the source of truth
+for that foundation. Rudder uses **attach mode** everywhere: it owns
+environment namespaces and workloads but does not create, upgrade, or delete a
+cluster or its node pools itself.
+
+| Root | Foundation | Status | Runbook |
+|---|---|---|---|
+| `infra/gcp/terraform` | VPC, private regional GKE Standard cluster, Artifact Registry, build and backup buckets, service accounts, IAM, DNS | Verified (historical, through 2026-08-15); paused for cost | [GKE operations](gke-operations.md) |
+| `infra/aws/terraform` | VPC, EKS, ECR, S3 backups, IAM roles with Pod Identity associations, Secrets Manager, Route 53 | Implemented, not Verified | [EKS operations](eks-operations.md) |
+| `infra/azure/terraform` | VNet, AKS, ACR, Blob backups, user-assigned identities, Key Vault, Azure DNS | Implemented, not Verified | [AKS operations](aks-operations.md) |
 
 Portable in-cluster components include ingress-nginx, cert-manager,
-CloudNativePG, and the Rudder control plane. Provider-specific components stay
-at the edge: GCP load balancing, Artifact Registry, GCS, Cloud DNS, and
-Workload Identity. The exact budget/capacity caveats belong in the Phase 4 and
+ExternalDNS, External Secrets, CloudNativePG, the Rudder control plane, and the
+backup identity broker. EKS and AKS also run the portable rootless BuildKit
+component in `infra/kubernetes/buildkit/` (namespace `rudder-build`, on the
+`workloads` pool, mTLS only); GKE keeps Cloud Build. Provider-specific
+components stay at the edge: load balancing, the registry, object storage, DNS,
+and workload identity. Each cloud has a read-only leftovers check
+(`scripts/gcp-leftovers.sh`, `scripts/aws-leftovers.sh`,
+`scripts/azure-leftovers.sh`) to confirm that nothing still bills after
+teardown. CI runs `terraform fmt`, `init -backend=false`, and `validate` on
+all three roots with Terraform 1.9.8; that proves syntax and provider schema,
+not a working cloud. The exact budget/capacity caveats belong in the Phase 4 and
 [multi-cloud guide](multi-cloud.md) documents.
 
 ## Deliberate boundaries
 
 Rudder does not presently promise teams/RBAC, billing, Docker or cluster/node
 autoscaling, multi-region routing, an HA control plane, a serverless execution
-model, or hardened SaaS multitenancy. Workload-level HPA reconciliation is
-implemented only for eligible Kubernetes applications. Rudder also does not
-currently provision AWS or Azure. Those boundaries are explicit rather than
-hidden limitations. See
+model, a product database-restore API, or hardened SaaS multitenancy.
+Workload-level HPA reconciliation is implemented only for eligible Kubernetes
+applications. Rudder ships AWS and Azure foundations and providers, but they
+are Implemented, not Verified: nothing has run on either cloud. An operator
+applies a foundation; Rudder never provisions a cloud itself. Those boundaries
+are explicit rather than hidden limitations. See
 [conclusion.md](conclusion.md) and [multi-cloud.md](multi-cloud.md).

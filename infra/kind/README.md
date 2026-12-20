@@ -14,15 +14,37 @@ PostgreSQL, and Redis. It enters through the normal control-plane deployment
 path, verifies the ingress at `127.0.0.1:80` (Kind's port mapping), proves
 cross-namespace traffic is denied by Calico-enforced NetworkPolicy (with a
 same-namespace positive control), takes a real CNPG physical backup into the
-local MinIO bucket `rudder-backups`, restores a superseded immutable release
-by re-pointing the Ingress, submits a deliberately broken immutable candidate,
+local MinIO bucket `rudder-backups`, recovers that backup to a point in time
+in a scratch CloudNativePG cluster, restores a superseded immutable release by
+re-pointing the Ingress, submits a deliberately broken immutable candidate,
 confirms the live URL still works, then drains and removes the namespace.
-Each passing check prints a `[verify-kind] ok:` line.
+Each passing check prints a `[verify-kind] ok:` line. The point-in-time
+recovery drives CloudNativePG directly: Rudder has no restore API (the
+endpoint returns `422`). See the dated evidence for
+[2026-12-20](../../docs/evidence/kind-local-2026-12-20.md) and
+[2026-12-21](../../docs/evidence/kind-local-2026-12-21.md).
+
+`make verify-kind-gcs` runs the GCS backup path against a local
+`fake-gcs-server` emulator instead of MinIO. It cannot exercise Workload
+Identity or IAM.
 
 `make verify-kind` discovers the Kind API-server endpoint the same way as
 `make kind-control-plane` (CNPG Pods need that single egress rule) and passes
 the local MinIO target from `docker-compose.kind.yml`. Any of those
 `RUDDER_KUBERNETES_*` values can be overridden from the environment.
+
+**Stale kube context.** That discovery runs `kubectl` through the
+`kind-rudder-kind` context in your own kubeconfig, not
+`infra/kind/kubeconfig`. If the context is missing, or points at a Kind
+cluster you have since recreated, the lookup fails. The targets used to
+continue anyway with `RUDDER_KUBERNETES_API_SERVER_ENDPOINT_CIDR=/32`, which
+leaves CloudNativePG unable to reach the API server. `make kind-control-plane`,
+`make verify-kind`, and `make verify-kind-gcs` now stop with
+`Kind API-server endpoint lookup failed` instead. Refresh the context with
+`kind export kubeconfig --name rudder-kind`, or rerun `make kind-up`, which
+also regenerates `infra/kind/kubeconfig`; then rerun `make kind-control-plane`
+so the container picks up the new endpoint. `KIND_CONTEXT=<context>` overrides
+the context name.
 
 If macOS AirPlay Receiver (ControlCenter) holds host port 5000, `make kind-up`
 publishes the local registry on host port 5001 instead; Kind and BuildKit

@@ -14,7 +14,7 @@ Volumes are pinned to a node in the Docker runtime. A volume-backed service cann
 
 Postgres, Redis, and MySQL templates produce database-kind services with generated credentials stored through the normal encrypted-variable path. Regeneration on redeploy is forbidden: dependent services would otherwise lose connectivity. Database-kind services are private by default and do not receive public routing.
 
-On the production Kubernetes path, Phase 4’s CloudNativePG contract supersedes a hand-built Postgres StatefulSet for durable workload data. PVC deletion is deliberately outside normal Rudder authority.
+On the production Kubernetes path, Phase 4’s CloudNativePG contract supersedes a hand-built Postgres StatefulSet for durable workload data. PVC deletion is deliberately outside normal Rudder authority. Backups are an operation; restore is not: the restore endpoint refuses every request with `422`, and recovery from a backup is an operator procedure proven on Kind (see [Phase 3](phase-3.md#database-restore-drill-2026-12-21)).
 
 ### Logs, metrics, and rollback
 

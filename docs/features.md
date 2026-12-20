@@ -99,6 +99,11 @@ for actions such as restart, scale, rollback, backup, and observability
 configuration. Operations are executed by the control plane/reconciler, not by
 a browser making privileged infrastructure calls.
 
+Database restore is not one of them. A restore request is accepted only to be
+refused with `422`, because Rudder has no recovery-cluster cutover. Restoring a
+CloudNativePG backup is an operator procedure, proven on Kind by
+`make verify-kind` (see [Phase 3](phases/phase-3.md#database-restore-drill-2026-12-21)).
+
 Eligible Kubernetes application workloads can persist autoscaling bounds and
 CPU/memory targets. Rudder reconciles those settings as a Kubernetes
 `HorizontalPodAutoscaler`; manual replica intent and HPA intent are mutually
@@ -107,8 +112,9 @@ Rudder.
 
 Persistent Docker volumes have a special rule: they are node-local and cannot
 be safely rescheduled to a new host as though their data moved with them. The
-Kubernetes model uses StatefulSets/PVCs and, on GKE, CloudNativePG for the
-PostgreSQL durability contract.
+Kubernetes model uses StatefulSets/PVCs and CloudNativePG (on Kind and GKE,
+and in the not-yet-verified EKS and AKS providers) for the PostgreSQL
+durability contract.
 
 ## CLI — implemented
 

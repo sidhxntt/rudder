@@ -141,9 +141,15 @@ platform tools such as ingress-nginx and cert-manager.
 Rudder uses an **attach model** on GKE: Terraform owns the cluster and cloud
 foundation; Rudder owns the application environments and workloads inside it.
 
+**EKS** (AWS) and **AKS** (Azure) follow the same attach model. Their code and
+Terraform exist and pass offline tests, but they have never run on a real
+cloud account, so they are labelled *Implemented, not Verified*.
+
 ## 5. Multi-cloud: what stays the same and what changes
 
-Multi-cloud would require more than swapping Terraform files.
+Multi-cloud requires more than swapping Terraform files. Rudder keeps every
+cloud difference behind one `CloudProvider` interface in the control plane,
+with one module per cluster type (Kind, GKE, EKS, AKS).
 
 | Usually portable | Changes by cloud provider |
 |---|---|
@@ -151,17 +157,18 @@ Multi-cloud would require more than swapping Terraform files.
 | Kubernetes objects: Deployments, Services, PVCs, Secrets, and health checks | Identity, load balancers, ingress, DNS, certificates, storage, and backups |
 | Immutable releases, promotion, and rollback | Build/registry permissions, pricing, error handling, and cloud-specific tests |
 
-Example GCP-to-AWS mapping:
+What Rudder uses on each cloud (GCP has historical live evidence; AWS and
+Azure are implemented but not verified):
 
-| GCP | AWS |
-|---|---|
-| GKE | EKS |
-| Artifact Registry | ECR |
-| Cloud Build | CodeBuild |
-| Cloud DNS | Route 53 |
-| Cloud Storage | S3 |
-| Workload Identity | IRSA or EKS Pod Identity |
-| Cloud Monitoring | CloudWatch |
+| Job | GCP | AWS | Azure |
+|---|---|---|---|
+| Kubernetes cluster | GKE | EKS | AKS |
+| Image registry | Artifact Registry | ECR | ACR |
+| Image build | Cloud Build | In-cluster BuildKit | In-cluster BuildKit |
+| DNS | Cloud DNS | Route 53 | Azure DNS |
+| Database backups | Cloud Storage | S3 | Blob Storage |
+| Pod cloud identity | Workload Identity | EKS Pod Identity | Entra Workload ID |
+| Runtime secrets | Secret Manager | Secrets Manager | Key Vault |
 
 The goal is to keep cloud differences at the infrastructure boundary, not
 spread them through the web UI, CLI, or core deployment logic.

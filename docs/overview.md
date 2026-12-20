@@ -10,8 +10,9 @@ than handing both to a hosted PaaS.
 > **Reality check.** Rudder is currently a learning build and is deliberately
 > **single-tenant**. A project is isolated from other projects in the current
 > system, but it is not a hardened SaaS boundary for mutually untrusted
-> customers. The multi-cloud material in [multi-cloud.md](multi-cloud.md)
-> describes a future provider-portability design, not an AWS or Azure release.
+> customers. [multi-cloud.md](multi-cloud.md) describes the EKS (AWS) and AKS
+> (Azure) providers, which are implemented and contract-tested but have never
+> run on either cloud. They are not an AWS or Azure release.
 
 ## The problem it addresses
 
@@ -29,7 +30,8 @@ Rudder makes the deployment intent explicit:
 3. The control plane records the desired project, environment, services,
    variables, domains, and deployment.
 4. A runtime adapter turns that intent into Docker resources locally or
-   Kubernetes resources in Kind/GKE.
+   Kubernetes resources in Kind or GKE (EKS and AKS are implemented but not
+   yet verified).
 5. Rudder waits for health, exposes only declared public services, retains the
    prior working release during a failed rollout, and projects state, logs, and
    metrics back to the operator.
@@ -147,10 +149,14 @@ This documentation intentionally uses three labels:
   provider or product guarantee.
 
 Examples: the local Docker flow and the Kubernetes resource contract have
-implementation and tests; GKE has a Terraform landing zone and a
-[controlled-beta evidence record](evidence/phase-4-controlled-beta.md); AWS and
-Azure are provider mappings only. Consult each phase's verification section
-for the exact strength of evidence.
+implementation and tests, and Kind has dated end-to-end evidence; GKE has a
+Terraform landing zone and a
+[controlled-beta evidence record](evidence/phase-4-controlled-beta.md) that is
+historical (through 2026-08-15) because the beta is paused for cost; AWS and
+Azure have providers and Terraform foundations that are implemented and
+contract-tested but not verified. Hardened multi-tenancy is planned only.
+Consult each phase's verification section for the exact strength of
+evidence.
 
 ## Why the work is split into phases
 
@@ -190,8 +196,10 @@ cloud capacity.
 4. Follow the [phase sequence](index.md#phases-how-the-platform-was-built) from Phase 0 to Phase 9 for the
    chronological engineering story.
 5. Use the [technology guide](tech-stack.md),
-   [configuration guide](configuration.md), and
-   [GKE operations guide](gke-operations.md) when configuring a real environment.
+   [configuration guide](configuration.md), and the
+   [GKE](gke-operations.md), [EKS](eks-operations.md), or
+   [AKS](aks-operations.md) operations guide when configuring a real
+   environment.
 
 For the complete navigation map, use [index.md](index.md). The final
 perspective and current boundaries are collected in [conclusion.md](conclusion.md).

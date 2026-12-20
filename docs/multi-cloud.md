@@ -1,20 +1,47 @@
-# Rudder across clouds: a GCP reference and a portable target architecture
+# Rudder across clouds: a GCP reference and providers for AWS and Azure
 
-This guide explains how Rudder is designed to move from its **GCP-first
-reference implementation** toward a multi-cloud deployment platform. It is
-written for a reader who knows neither Kubernetes nor public-cloud terminology.
-It deliberately separates three things that can otherwise sound the same:
+This guide explains how Rudder moves from its **GCP-first reference
+implementation** toward a multi-cloud deployment platform. It is written for a
+reader who knows neither Kubernetes nor public-cloud terminology. It
+deliberately separates four things that can otherwise sound the same:
 
-1. **Implemented now** — local Docker/Kind support and the GCP/GKE foundation
-   described in this repository.
-2. **GCP controlled beta** — the guarded production-shaped path that has
-   Terraform, manifests, identities, operational runbooks, and automated
-   contract tests, but is not a claim of generally available SaaS hosting.
-3. **Target design** — how the same product concepts would map to AWS and
-   Azure. Those clouds are *not implemented or provisioned by Rudder today*.
+1. **Verified locally** — Docker and Kind, with dated `make verify-kind`
+   evidence.
+2. **Verified (historical) on GCP** — the GKE controlled beta, which has
+   Terraform, manifests, identities, runbooks, contract tests, and live
+   evidence recorded through 2026-08-15. It is **paused for cost** and is not a
+   claim of generally available SaaS hosting.
+3. **Implemented (contract-tested), not Verified** — the AWS (EKS) and Azure
+   (AKS) providers, Terraform foundations, platform overlays, and runbooks.
+   The code and infrastructure exist and pass offline tests, but **none of it
+   has ever run against a real AWS or Azure account**.
+4. **Target design** — what is still a map rather than code, such as hardened
+   multi-tenancy, dedicated tenant clusters, and billing.
 
 Read [overview.md](overview.md) first for the product story and
 [architecture.md](architecture.md) for the control-plane/runtime model.
+
+## Status by target
+
+| Target | Status | Evidence and boundary |
+|---|---|---|
+| Kind (local) | **Verified** locally | Dated `make verify-kind` runs on [2026-12-20](evidence/kind-local-2026-12-20.md) and [2026-12-21](evidence/kind-local-2026-12-21.md). The 2026-12-21 run includes a CloudNativePG point-in-time recovery from the MinIO backup and the `make verify-kind-gcs` emulator drill. Kind cannot prove cloud IAM, DNS, quota, or load-balancer behavior. |
+| GKE (GCP) | **Verified (historical, through 2026-08-15)**; paused for cost | [Phase 4 evidence](evidence/phase-4-controlled-beta.md). That evidence was recorded before the `CloudProvider` refactor; the GKE provider is contract-tested against the pre-refactor behavior, and live re-verification waits for the [resume checklist](gke-operations.md#resume-checklist-one-paid-session). |
+| EKS (AWS) | **Implemented (contract-tested), not Verified** | Provider (`runtime/providers/eks.py`), Terraform root `infra/aws/terraform`, overlays, scripts, and [EKS operations](eks-operations.md). Offline tests only; no AWS account has ever been used. |
+| AKS (Azure) | **Implemented (contract-tested), not Verified** | Provider (`runtime/providers/aks.py`), Terraform root `infra/azure/terraform`, overlays, scripts, and [AKS operations](aks-operations.md). Offline tests only; no Azure subscription has ever been used. |
+| Rootless BuildKit component | **Implemented (contract-tested)**, not Verified on a cloud | `infra/kubernetes/buildkit/`, used by EKS and AKS. `make gke-bootstrap` does not install it; GKE keeps Cloud Build. |
+
+Database restore needs its own line. CloudNativePG point-in-time recovery from
+a Rudder-configured backup is **Verified on Kind** (2026-12-21), and GKE
+recorded backup, restore, and point-in-time recovery drills through
+2026-08-15. Rudder itself has **no restore API**: `POST
+/services/{id}/operations/data/restore` always answers `422`. A restore is an
+operator procedure that drives CloudNativePG directly
+([Phase 3](phases/phase-3.md#database-restore-drill-2026-12-21)).
+
+A provider becomes Verified only when an owner-run paid session records a dated
+evidence note (`docs/evidence/eks-<date>.md`, `docs/evidence/aks-<date>.md`).
+No document may call EKS or AKS Verified before that.
 
 ## 1. The problem in plain language
 
@@ -121,8 +148,11 @@ That rule is cloud-independent.
 
 ### Current status and scope
 
-GCP is Rudder's implemented cloud reference. The intended production-shaped
-target is a regional GKE Standard cluster in **attach mode**: Terraform creates
+GCP is Rudder's reference cloud and the only one with live evidence. That
+evidence is historical: the GKE controlled beta has been **paused for cost**
+since 2026-12, and nothing on GCP is running today. The intended
+production-shaped target is a regional GKE Standard cluster in **attach
+mode**: Terraform creates
 and owns the shared cloud foundation; Rudder attaches from `rudder-system` and
 creates environment namespaces and workloads. It does not let a normal Rudder
 deployment create, resize, upgrade, or destroy the cluster itself.
@@ -237,30 +267,47 @@ For example, storage class semantics, load-balancer controller permissions,
 identity federation subjects, DNS APIs, and quota error formats need distinct
 adapter/configuration code and acceptance tests.
 
-## 5. AWS target mapping — design only
+## 5. AWS (EKS) — Implemented (contract-tested), not Verified
 
-AWS is not provisioned by Rudder today. A future AWS implementation should
-retain the contracts above while replacing GCP integrations as follows.
+Rudder ships an EKS provider (`control-plane/rudder_cp/runtime/providers/eks.py`
+and `aws_api.py`), a Terraform root (`infra/aws/terraform`), platform overlays
+(`infra/aws/kubernetes`), operator scripts (`infra/aws/scripts`), and a
+read-only leftovers check (`scripts/aws-leftovers.sh`). They pass `terraform
+validate`, `bash -n`, and offline contract tests
+(`control-plane/tests/test_eks_provider_*.py`, `test_eks_sigv4.py`,
+`test_aws_infra_*.py`) that use fake AWS endpoints and a fake `aws` CLI.
+**Nothing has run against a real AWS account.** The owner-run procedure, its
+cost warning, and the list of items only a paid session can prove are in
+[EKS operations](eks-operations.md).
 
-| GCP reference | Probable AWS equivalent | Important difference to design/test |
+| Rudder need | GKE (reference) | EKS as implemented |
 |---|---|---|
-| GKE Standard | Amazon EKS | EKS version/add-on lifecycle, endpoint exposure, node groups/Fargate choice, and IAM integration differ. |
-| VPC-native pod/service ranges | VPC + EKS CNI (or another approved CNI) | IP consumption and security-group model are materially different; plan subnet capacity early. |
-| Cloud NAT | NAT Gateway | billed per gateway/hour and per GB; multi-AZ resilience can be expensive. |
-| Artifact Registry | Amazon ECR | repository policies, lifecycle rules, scanning, and cross-account distribution must be defined. |
-| Cloud Build | CodeBuild, or another isolated build service | use immutable source handoff and separate publish role; do not give the control-plane role ECR write by default. |
-| Cloud Storage | S3 | define versioning, object lock/retention policy, lifecycle, encryption/KMS, and bucket policy separately for source, logs, and backups. |
-| Secret Manager | AWS Secrets Manager or SSM Parameter Store | decide rotation, KMS key ownership, External Secrets provider, and replication behavior. |
-| Cloud DNS | Route 53 hosted zone | delegated zone and TXT ownership remain important; DNS API IAM should be hosted-zone scoped where possible. |
-| Workload Identity | EKS Pod Identity or IRSA | pod ServiceAccount-to-IAM-role association replaces GKE federation; trust policies must constrain issuer, namespace, and service-account subject. |
-| Cloud Logging/Monitoring | CloudWatch Logs, Metrics, Alarms | retention and ingestion costs/labels differ; consider OpenTelemetry for a consistent application layer. |
-| GCP load balancer via ingress | AWS Load Balancer Controller / NLB or ALB design | choose controller and route model deliberately; ingress-nginx behind NLB is not equivalent to ALB Ingress resources. |
+| Cluster | Regional GKE Standard, private nodes | EKS with access entries (`authentication_mode = "API"`), `STANDARD` support, `system`/`platform`/`workloads` node groups with the same labels and platform taint |
+| Network and policy | VPC-native ranges, Cloud NAT, Calico | VPC across the configured AZs, one NAT gateway (cheaper, not AZ-redundant), S3 gateway endpoint, VPC CNI with `enableNetworkPolicy` |
+| Build | Cloud Build as a publisher identity | In-cluster rootless BuildKit on the `workloads` pool, dialled over mTLS |
+| Registry and push | Artifact Registry; the control plane cannot push | ECR. The control plane creates `rudder/<service_id>` repositories and gets a short-lived push token with `ecr:GetAuthorizationToken` (SigV4, Pod Identity credentials). Push is limited to `repository/rudder/*`, so `RUDDER_REGISTRY` must end in `/rudder` |
+| Image rule | Artifact Registry digest | ECR digest in `RUDDER_AWS_REGION`, under `RUDDER_REGISTRY` |
+| Backup store | GCS, `googleCredentials.gkeEnvironment` | S3, `s3Credentials.inheritFromIAMRole`, `AWS_REGION` and `AWS_DEFAULT_REGION` on the CNPG Cluster, egress to the Pod Identity agent (`169.254.170.23/32` TCP 80) and TCP 443 |
+| Backup identity | Workload Identity member on one backup service account | EKS Pod Identity association per (namespace, ServiceAccount) to one backup role. The role's S3 policy grants only `rudder/${aws:PrincipalTag/kubernetes-namespace}/*`, so one environment cannot read another's backups |
+| Broker permission | `iam.serviceAccounts.get/setIamPolicy` on the backup service account | Create, list, describe, and delete Pod Identity associations on the cluster, plus `iam:PassRole` on the backup role only |
+| Runtime secret | Secret Manager + External Secrets | Secrets Manager + External Secrets (`aws` provider) |
+| DNS and TLS | Cloud DNS, ExternalDNS `google`, cert-manager `cloudDNS` | Route 53, ExternalDNS `aws`, cert-manager DNS-01 `route53` |
+| Ingress | ingress-nginx behind a Google load balancer | ingress-nginx behind an NLB |
+| Logs and spend | Cloud Logging/Monitoring policies | CloudWatch log group for the cluster's `api` and `audit` logs (7-day retention) and a monthly budget alert |
 
-### AWS multi-tenant design decisions
+EKS Pod Identity was chosen over IRSA because the per-environment binding is
+one EKS API call rather than an edit to a size-limited trust policy, and
+because the session tags give per-namespace S3 isolation. CloudNativePG's
+documentation describes IRSA, so the first paid-session item is to prove that
+barman-cloud picks up Pod Identity credentials for a base backup, WAL
+archiving, and a restore. IRSA is the documented fallback.
+
+### AWS multi-tenant design decisions (target design)
 
 An AWS tenant can live in a namespace inside one EKS cluster, a dedicated EKS
 cluster, or a dedicated AWS account. These are increasing isolation tiers, not
-interchangeable implementation details:
+interchangeable implementation details. Rudder implements only the first, and
+only as single-operator environment isolation:
 
 - **Shared EKS / namespace:** lowest operational overhead and fastest to start;
   requires strong admission, network, IAM, resource, and observability policy.
@@ -271,31 +318,44 @@ interchangeable implementation details:
   account vending, cross-account control-plane roles, central logging, DNS
   delegation, and an explicit support model.
 
-EKS Pod Identity or IRSA roles must be tenant/environment scoped. Never solve
-tenant cloud access by placing broadly privileged AWS credentials in a
-namespace secret or inheriting the node instance profile. For database backups,
-a dedicated role should be restricted to the appropriate S3 prefix/bucket and
-KMS permissions, with an independently verified restore drill.
+Never solve tenant cloud access by placing broadly privileged AWS credentials
+in a namespace secret or inheriting the node instance profile.
 
-## 6. Azure target mapping — design only
+## 6. Azure (AKS) — Implemented (contract-tested), not Verified
 
-Azure is not provisioned by Rudder today. A future Azure implementation would
-make the following substitutions.
+Rudder ships an AKS provider (`control-plane/rudder_cp/runtime/providers/aks.py`
+and `azure_api.py`), a Terraform root (`infra/azure/terraform`), platform
+overlays (`infra/azure/kubernetes`), operator scripts (`infra/azure/scripts`),
+and a read-only leftovers check (`scripts/azure-leftovers.sh`). They pass
+`terraform validate` and offline contract tests
+(`control-plane/tests/test_aks_provider_*.py`, `test_azure_infra_*.py`) that
+use fake Azure endpoints and a fake `az` CLI. **Nothing has run against a real
+Azure subscription.** The owner-run procedure is in
+[AKS operations](aks-operations.md).
 
-| GCP reference | Probable Azure equivalent | Important difference to design/test |
+| Rudder need | GKE (reference) | AKS as implemented |
 |---|---|---|
-| GKE Standard | Azure Kubernetes Service (AKS) | node pool, upgrade channel, private cluster, and Azure RBAC choices must be fixed in the foundation contract. |
-| GCP VPC/subnet/NAT | Azure VNet, subnets, NAT Gateway | Kubernetes network plugin choice (Azure CNI overlay/other approved mode) drives IP and policy behavior. |
-| Artifact Registry | Azure Container Registry (ACR) | use managed identity/RBAC pull and push assignments; define retention/geo-replication/scanning. |
-| Cloud Build | Azure DevOps Pipelines, GitHub Actions with Azure identity, or Azure Container Registry Tasks | select one isolated build authority and preserve digest/provenance controls. |
-| Cloud Storage | Azure Blob Storage | distinct containers/accounts for build source, build logs, and backups; lifecycle, immutability, and customer-managed keys require explicit policy. |
-| Secret Manager | Azure Key Vault | workload identity access policies/RBAC, secret rotation, and CSI/External Secrets delivery need an agreed pattern. |
-| Cloud DNS | Azure DNS | limit DNS update identity to the delegated zone and preserve ExternalDNS TXT ownership convention. |
-| GKE Workload Identity | Microsoft Entra Workload ID / managed identities | federated identity credentials bind a Kubernetes ServiceAccount subject to a user-assigned managed identity. |
-| Cloud Monitoring | Azure Monitor, Log Analytics, Managed Prometheus | workspace topology, retention, and ingestion costs differ from GCP. |
-| ingress load balancer | Azure Load Balancer / Application Gateway / approved ingress controller | choose the controller and WAF/L7 model before promising route behaviour. |
+| Cluster | Regional GKE Standard | AKS, `sku_tier = "Free"` by default, Entra ID with Azure RBAC, local accounts disabled, authorized API ranges, `system`/`platform`/`workloads` pools with the same labels and taint |
+| Network and policy | VPC-native ranges, Cloud NAT, Calico | VNet, Azure CNI Overlay powered by Cilium; egress through the Standard Load Balancer by default, NAT gateway optional |
+| Build | Cloud Build | The same in-cluster rootless BuildKit component as EKS |
+| Registry and push | Artifact Registry | ACR Basic, admin user disabled. The control plane exchanges its Entra token for an ACR refresh token; repositories are created on push |
+| Image rule | Artifact Registry digest | ACR digest under `RUDDER_REGISTRY` (`<name>.azurecr.io/rudder`) |
+| Backup store | GCS | Azure Blob, `azureCredentials.inheritFromAzureAD`; versions under `backups/rudder/` expire after `backup_retention_days` |
+| Backup identity | Workload Identity member on one backup service account | Entra Workload ID: one federated identity credential (FIC) per environment on one user-assigned backup identity, with the ServiceAccount annotation `azure.workload.identity/client-id` and the Pod label `azure.workload.identity/use: "true"` |
+| Broker permission | `iam.serviceAccounts.get/setIamPolicy` | Custom role with FIC read, write, and delete on the backup identity, plus a ClusterRole that can only `get` namespaces |
+| Runtime secret | Secret Manager + External Secrets | Key Vault (RBAC) + External Secrets (`azurekv`) |
+| DNS and TLS | Cloud DNS, ExternalDNS `google`, cert-manager `cloudDNS` | Azure DNS, ExternalDNS `azure`, cert-manager DNS-01 `azureDNS` with Workload ID |
+| Deletion guard | `deletion_protection` on the cluster | `CanNotDelete` locks on the cluster and the backups storage account |
+| Spend | Cloud Monitoring policies | A subscription budget alert; no Log Analytics workspace is created |
 
-### Azure multi-tenant design decisions
+Azure allows at most **20 FICs per managed identity**. The broker removes a
+deleted environment's FIC and, at the cap, reclaims a Rudder-created FIC whose
+namespace no longer exists. Twenty environments with managed PostgreSQL that
+exist at the same time remain the hard limit; sharding across several backup
+identities is future work. See
+[AKS operations: the 20-FIC backup ceiling](aks-operations.md#the-20-fic-backup-ceiling).
+
+### Azure multi-tenant design decisions (target design)
 
 The shared cluster versus dedicated cluster/subscription decision has the same
 security trade-off as AWS, but Azure's management-group/subscription/resource-
@@ -307,37 +367,54 @@ decide whether an organization/tenant receives:
 - a dedicated AKS cluster in a shared subscription; or
 - a dedicated subscription with central-policy and management-group controls.
 
-Use Entra Workload ID with subject-restricted federated credentials and
-least-privilege Azure RBAC. Do not use kubelet/node credentials or long-lived
-service-principal secrets as a shortcut. Backups require a separate managed
-identity restricted to the intended Blob container/path; restoration must be
-tested before the feature is advertised.
+None of these tenant tiers is implemented. Do not use kubelet/node credentials
+or long-lived service-principal secrets as a shortcut.
 
-## 7. The cloud-adapter boundary Rudder should maintain
+## 7. The cloud-provider interface
 
-The current Kubernetes runtime already hides many implementation details behind
-runtime operations such as apply, observe readiness, get logs/metrics, delete
-release, and route management. A future multi-cloud design should avoid a
-single giant `if provider == ...` branch. Instead, retain small boundaries:
+The control plane has **one** provider seam, the abstract `CloudProvider`
+class in `control-plane/rudder_cp/runtime/providers/base.py`. There is no
+plugin loading and no `if provider == ...` branch in the deployment code.
+`rudder_cp.runtime.targets.cloud_provider` is the single place a
+`RUDDER_KUBERNETES_TARGET` value becomes a provider object, and the control
+plane resolves it once at startup, so an unusable target stops the process
+before it serves traffic. Each target is a plain in-repo module:
 
 ```text
-Portable deployment service
-   ├─ source/build publisher interface
-   ├─ image registry interface
-   ├─ Kubernetes runtime interface
-   ├─ DNS/route integration interface
-   ├─ secrets/identity broker interface
-   ├─ backup object-store interface
-   └─ monitoring/alert integration interface
+control-plane/rudder_cp/runtime/providers/
+  base.py   CloudProvider, value types, shared validation
+  kind.py   KindProvider   (local)
+  gke.py    GkeProvider    (Cloud Build, Artifact Registry, GCS)
+  eks.py    EksProvider    (BuildKit, ECR, S3, Pod Identity)   + aws_api.py
+  aks.py    AksProvider    (BuildKit, ACR, Blob, Workload ID)  + azure_api.py
 ```
 
-Each provider module should expose the same safety-oriented capabilities, not
-just raw SDK calls. For example, a DNS method should accept a managed Rudder
-route and enforce its delegated-zone boundary; an identity broker should bind
-only an approved namespace/service-account subject; a storage module should
-make retention/encryption policy visible. The control plane must not need to
-know whether a route became an ALB listener rule, an Azure gateway rule, or a
-GCP-backed ingress.
+A provider answers only the questions that differ by cluster:
+
+| Member | What it decides |
+|---|---|
+| `image_builder`, `requires_immutable_digest`, `registry_insecure` | Cloud Build or BuildKit; digest or tag references; plain-HTTP registry (Kind only) |
+| `kubernetes_client()` | Kubeconfig (Kind) or the mounted ServiceAccount (managed clusters) |
+| `workload_placement()` | The node selector and tolerations that customer Pods always receive |
+| `certificate_issuer()` | The cert-manager ClusterIssuer name; empty on Kind (no TLS) |
+| `validate_image_reference()`, `ensure_image_repository()`, `registry_credentials()` | Which images may run, whether a repository must be created first, and a short-lived push credential for BuildKit |
+| `backup_store()`, `backup_identity_binder()` | Where CloudNativePG backups go, with which credentials and egress, and whether the backup identity broker must bind the ServiceAccount first |
+| `accounting_node_hostname()` | The accounting anchor for instances (`gke-runtime`, `eks-runtime`, `aks-runtime`; a real node on Kind) |
+
+Each provider module also exposes `validate_settings(settings)`, which
+`Settings` runs at load time, and, for a managed cloud,
+`broker_from_environment()`, which builds the broker-side binder. Everything
+above these answers (namespaces, Deployments, Services, Ingresses,
+NetworkPolicies, promotion, rollback) stays provider-neutral in
+`runtime/kubernetes.py`. DNS records and certificates are not provider calls:
+ExternalDNS and cert-manager, installed by each cloud's bootstrap, act on the
+Ingresses that the neutral runtime writes.
+
+The design keeps the original rule: each module exposes safety-oriented
+capabilities, not raw SDK calls. The identity broker binds only a `rudder-`
+environment namespace and a DNS-label ServiceAccount; the image check accepts
+only immutable digests under the configured registry; and the control plane
+never learns whether a route became a Google, AWS, or Azure load-balancer rule.
 
 ## 8. Multi-tenant security requirements before expansion
 
@@ -392,7 +469,7 @@ billed egress semantics.
 | Concern | GCP | AWS | Azure |
 |---|---|---|---|
 | Regional capacity gotcha | aggregate CPU quota for regional pools | account/region vCPU quota, ENI/IP/subnet capacity, NAT-per-AZ choice | regional vCPU quota, subnet/IP allocation, SKU availability |
-| Identity primitive | Workload Identity federation | Pod Identity or IRSA role trust | Entra Workload ID / managed identity federation |
+| Identity primitive | Workload Identity federation | EKS Pod Identity (IRSA is the documented fallback) | Entra Workload ID federated credentials on a user-assigned identity |
 | Object storage pricing shape | storage class + operations + network | class + requests + retrieval/egress | access tier + operations + retrieval/egress |
 | Ingress cost shape | cloud LBs and egress | ALB/NLB, LCU, NAT, data transfer | LB/App Gateway/WAF, data processing, egress |
 | Logging | Logging ingestion/retention | CloudWatch ingestion/retention | Log Analytics ingestion/retention |
@@ -405,35 +482,46 @@ to a tenant tier or margin.
 ## 10. Migration and rollout approach
 
 The safest way to become multi-cloud is not to run every provider at once.
+Where Rudder stands on each step, as of 2026-12:
 
-1. **Stabilize the GCP reference.** Complete GKE controlled-beta acceptance:
-   quota-backed workload pool, identity/backup restore proof, route/DNS/TLS
-   verification, failure drills, observability, and cost baselines.
-2. **Make provider assumptions explicit.** Keep cloud SDK calls, IAM policy
-   templates, registry naming, DNS behavior, and storage settings behind
-   documented modules/interfaces.
-3. **Add one cloud at a time.** First implement its foundation Terraform,
-   identity federation, registry/build path, storage/backup path, ingress/DNS,
-   telemetry, and provider acceptance matrix.
-4. **Run a non-production compatibility suite.** Deploy the same bounded
-   sample graph, exercise candidate failure/promotion/rollback, test isolation
-   probes, and perform a restore drill.
-5. **Choose tenant isolation tiers.** Do not put customers into shared clusters
-   before their risk, compliance, billing, and support requirements are known.
+1. **Stabilize the GCP reference.** GKE controlled-beta acceptance was
+   recorded through 2026-08-15; the quota-backed workload pool was never
+   enabled, and the beta is now paused for cost.
+2. **Make provider assumptions explicit.** Done in code: cloud calls, registry
+   rules, backup stores, and identity binding sit behind the single
+   `CloudProvider` interface (section 7).
+3. **Add one cloud's foundation at a time.** Foundation Terraform, identity
+   federation, registry/build path, storage/backup path, ingress/DNS, and
+   runbooks exist for AWS and Azure. Both are Implemented, not Verified.
+4. **Run a non-production compatibility suite.** Not done on AWS or Azure. The
+   owner-run paid session in each runbook deploys the bounded sample graph,
+   exercises candidate failure, promotion, and rollback, runs the isolation
+   probes from section 8, performs a backup, WAL, and restore drill, checks a
+   TLS route, and records a dated evidence note. Run one cloud at a time and
+   tear it down the same day.
+5. **Choose tenant isolation tiers.** Not started. Do not put customers into
+   shared clusters before their risk, compliance, billing, and support
+   requirements are known.
 6. **Publish capability truthfully.** A provider is supported only when its
    implementation, runbooks, operational ownership, and recovery evidence are
-   complete—not when a diagram maps service names.
+   complete, not when a diagram maps service names or contract tests pass.
 
 ## 11. Current boundaries and honest conclusion
 
-Rudder has a strong portable direction: one durable control plane, a
-Kubernetes-oriented runtime contract, safe promotion semantics, and a GCP
-foundation with least-privilege cloud identities. That gives AWS and Azure a
-clear map, but a map is not an implementation.
+Rudder has a portable core: one durable control plane, a Kubernetes-oriented
+runtime contract, safe promotion semantics, and one `CloudProvider` interface
+with Kind, GKE, EKS, and AKS implementations. GCP is the only cloud with live
+evidence, and that evidence is historical (through 2026-08-15) because the GKE
+beta is paused for cost.
 
-Today, use GCP as the cloud reference and local Kind/Docker for development and
-contract verification. Treat AWS/Azure material in this guide as a detailed
-target architecture and checklist for future work. Treat namespace isolation
-as a useful baseline, not a substitute for a published hardened multi-tenant
-security model. This clarity is intentional: it lets readers understand both
-what Rudder can do now and what must be proven before it promises more.
+Today, use Kind for development and contract verification. Treat GKE as
+Verified (historical) and resumable through the
+[resume checklist](gke-operations.md#resume-checklist-one-paid-session). Treat
+EKS and AKS as Implemented (contract-tested), not Verified: the code and
+Terraform exist, and nothing has run on AWS or Azure. Rudder has no product
+database-restore API; restore is a CloudNativePG operator procedure proven on
+Kind. Treat namespace isolation as a useful baseline, not a substitute for a
+published hardened multi-tenant security model, and do not read HA, billing,
+or autoscaling beyond workload-level HPA into any of this. This clarity is
+intentional: it lets readers understand both what Rudder can do now and what
+must be proven before it promises more.

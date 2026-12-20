@@ -25,16 +25,18 @@ backend for the CLI, static sites, or cloud provider.
   preservation, explicit public routes, encrypted variables, ownership checks,
   and durable operation/notification records are more important than a fast
   happy path.
-- **Kubernetes is the portable runtime contract.** GCP is the implemented
-  production-oriented provider, while the resource model deliberately avoids
-  making GCP concepts leak into projects and deployments.
+- **Kubernetes is the portable runtime contract.** One `CloudProvider`
+  interface keeps cloud differences out of projects and deployments. GCP is
+  the production-oriented provider with live evidence (historical, through
+  2026-08-15; the beta is paused for cost). The EKS and AKS providers are
+  implemented and contract-tested, but not verified on either cloud.
 - **AI is advisory.** Rudder Advisor and Ask Rudder make recommendations or
   explain evidence; an operator remains responsible for mutation.
 - **Honest boundaries are part of the architecture.** Rudder is a single-tenant
   learning build with Kubernetes workload-level HPA support, but no Docker or
-  cluster/node autoscaling, billing, HA control plane, global edge, or
-  implemented AWS/Azure adapters. Those are current facts—not omissions that
-  this documentation hides.
+  cluster/node autoscaling, billing, HA control plane, global edge, product
+  database-restore API, or verified AWS/Azure deployment. Those are current
+  facts—not omissions that this documentation hides.
 
 ## Suggested reading paths
 
@@ -49,20 +51,25 @@ topic.
 Read the [technology guide](tech-stack.md),
 [multi-cloud guide](multi-cloud.md), the phase corresponding to the
 area being changed, and the relevant [configuration](configuration.md) or
-[GKE operations](gke-operations.md) guide. Do not make a production claim
+operations guide ([GKE](gke-operations.md), [EKS](eks-operations.md),
+[AKS](aks-operations.md)). Do not make a production claim
 solely from unit tests; follow the documented verification drill.
 
 ### I want to reason about portability or tenancy
 
 Read [multi-cloud.md](multi-cloud.md) together with the GCP Phase 4 material.
-It explains the common contract and where AWS/Azure diverge. Treat it as a
-design map, not proof that those provider adapters exist.
+It explains the common contract, the `CloudProvider` interface, and where AWS
+and Azure diverge. The AWS and Azure providers exist in code, but treat them
+as unproven until a dated evidence note records an owner-run session; the
+tenancy material is a design map only.
 
 ## Current evidence boundary
 
 The repository contains extensive automated tests and documented evidence
 records, including the
-[Phase 4 controlled-beta record](evidence/phase-4-controlled-beta.md).
+[Phase 4 controlled-beta record](evidence/phase-4-controlled-beta.md) and the
+Kind runs of [2026-12-20](evidence/kind-local-2026-12-20.md) and
+[2026-12-21](evidence/kind-local-2026-12-21.md).
 Some cloud or live-cluster acceptance requires real credentials, a correctly
 provisioned cluster, DNS, and sufficient capacity. Such work must be verified
 in that target environment; a green fake-runtime test is valuable but not a
@@ -70,6 +77,6 @@ substitute. The phase documents identify that evidence precisely.
 
 Rudder is therefore best understood as an explicit control-plane architecture:
 it makes source, intent, execution, observation, and recovery visible. That is
-the foundation on which future multi-cloud or hardened multi-tenant work could
-be built—after their additional security, operational, and economic contracts
-are intentionally designed.
+the foundation on which verified multi-cloud operation or hardened
+multi-tenant work could be built—after their additional security, operational,
+and economic contracts are intentionally designed and proven.
