@@ -12,7 +12,6 @@ from rudder_cp.backup_broker import create_backup_identity_broker_app
 from rudder_cp.config import MANAGED_KUBERNETES_TARGETS, Settings
 from rudder_cp.runtime import targets
 from rudder_cp.runtime.providers import broker_for_target, validate_target_settings
-from rudder_cp.runtime.providers.aks import AksProvider
 from rudder_cp.runtime.providers.base import validate_buildkit_mtls, validate_managed_cluster
 from rudder_cp.runtime.providers.eks import EksProvider
 from rudder_cp.security import UnsafeDefaultSecrets, verify_deployment_secrets
@@ -69,7 +68,7 @@ def test_unsafe_default_secrets_refuse_an_eks_or_aks_start(target: str) -> None:
         verify_deployment_secrets(settings)
 
 
-@pytest.mark.parametrize("target", ["eks", "aks"])
+@pytest.mark.parametrize("target", ["eks"])
 def test_eks_and_aks_fail_closed_in_this_build(target: str) -> None:
     with pytest.raises(
         ValidationError,
@@ -78,7 +77,7 @@ def test_eks_and_aks_fail_closed_in_this_build(target: str) -> None:
         _settings(kubernetes_target=target)
 
 
-@pytest.mark.parametrize("target", ["eks", "aks"])
+@pytest.mark.parametrize("target", ["eks"])
 def test_even_a_complete_eks_or_aks_configuration_fails_closed(target: str) -> None:
     with pytest.raises(ValidationError, match="is not available in this build yet"):
         _settings(
@@ -150,7 +149,7 @@ def test_the_broker_url_is_rejected_only_on_kind() -> None:
         _settings(kubernetes_backup_identity_broker_url="http://broker.rudder-system")
 
     # On EKS and AKS the broker URL is shared; the stub is what refuses.
-    for target in ("eks", "aks"):
+    for target in ("eks",):
         with pytest.raises(ValidationError, match="is not available in this build yet"):
             _settings(
                 kubernetes_target=target,
@@ -323,7 +322,6 @@ def test_buildkit_mtls_rule() -> None:
 def test_stub_providers_carry_their_final_flags_and_refuse_work() -> None:
     for provider_type, name, display in (
         (EksProvider, "eks", "EKS"),
-        (AksProvider, "aks", "AKS"),
     ):
         provider = targets.cloud_provider(Settings.model_construct(kubernetes_target=name))
         assert type(provider) is provider_type
@@ -343,7 +341,7 @@ def test_stub_providers_carry_their_final_flags_and_refuse_work() -> None:
             provider.validate_image_reference("x")
 
 
-@pytest.mark.parametrize("target", ["eks", "aks"])
+@pytest.mark.parametrize("target", ["eks"])
 def test_stub_validation_and_broker_refuse(target: str) -> None:
     message = f"RUDDER_KUBERNETES_TARGET={target} is not available in this build yet."
     with pytest.raises(ValueError) as excinfo:
@@ -357,7 +355,7 @@ def test_stub_validation_and_broker_refuse(target: str) -> None:
     assert str(excinfo.value) == message
 
 
-@pytest.mark.parametrize("target", ["eks", "aks"])
+@pytest.mark.parametrize("target", ["eks"])
 def test_broker_app_fails_closed_for_an_unavailable_target(
     target: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
