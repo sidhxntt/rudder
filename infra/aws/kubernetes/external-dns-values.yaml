@@ -1,0 +1,36 @@
+# EKS overlay of infra/kubernetes/platform/external-dns-values.yaml.
+# Expanded by bootstrap-platform.sh immediately before Helm applies ExternalDNS.
+# Keep this controller constrained to the delegated Rudder zone and routes that
+# Rudder itself owns. TXT ownership makes `policy: sync` safe for co-existing
+# DNS records: only records owned by this controller may be removed.
+#
+# AWS access comes from the Pod Identity association
+# external-dns/external-dns -> the external_dns role, which can change records
+# only in the Rudder hosted zone. No annotation and no static key.
+provider:
+  name: aws
+
+sources:
+  - ingress
+
+policy: sync
+registry: txt
+txtOwnerId: rudder-${RUDDER_EKS_CLUSTER}
+domainFilters:
+  - ${RUDDER_DNS_NAME}
+labelFilter: app.kubernetes.io/managed-by=rudder
+
+serviceAccount:
+  create: true
+  name: external-dns
+
+env:
+  - name: AWS_DEFAULT_REGION
+    value: ${RUDDER_AWS_REGION}
+
+extraArgs:
+  aws-zone-type: public
+  # Pin writes to Rudder's hosted zone even if the account holds another zone
+  # for the same or a parent suffix.
+  zone-id-filter: ${RUDDER_ROUTE53_ZONE_ID}
+  ingress-class: nginx

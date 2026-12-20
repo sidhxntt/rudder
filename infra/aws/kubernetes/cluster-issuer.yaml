@@ -1,0 +1,24 @@
+# EKS overlay of infra/kubernetes/platform/cluster-issuer.yaml.
+# A cluster-scoped issuer lets every isolated Rudder environment request a
+# certificate without receiving Route 53 credentials. cert-manager's own
+# ServiceAccount (cert-manager/cert-manager) has a Pod Identity association
+# with a role that may change only TXT records in the Rudder hosted zone.
+# ClusterIssuers use ambient credentials by default, and the Pod Identity agent
+# also sets AWS_REGION, so no region or key is configured here.
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: ${RUDDER_KUBERNETES_CERTIFICATE_ISSUER}
+spec:
+  acme:
+    email: ${RUDDER_ACME_EMAIL}
+    server: https://acme-v02.api.letsencrypt.org/directory
+    privateKeySecretRef:
+      name: ${RUDDER_KUBERNETES_CERTIFICATE_ISSUER}-account-key
+    solvers:
+      - dns01:
+          route53:
+            # The parent zone may be hosted elsewhere. Pin DNS-01 writes to
+            # Rudder's delegated Route 53 child zone instead of letting
+            # cert-manager search for the broader parent suffix.
+            hostedZoneID: ${RUDDER_ROUTE53_ZONE_ID}

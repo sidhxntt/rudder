@@ -1,0 +1,159 @@
+# EKS overlay of infra/kubernetes/platform/control-plane.yaml. Expanded by
+# infra/aws/scripts/bootstrap-platform.sh with envsubst.
+#
+# The ServiceAccount carries no annotation. AWS access comes from the EKS Pod
+# Identity association rudder-system/rudder-control-plane -> the runtime role
+# (infra/aws/terraform/identity.tf), which allows ECR push and repository
+# creation under rudder/* and nothing else.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: rudder-control-plane
+  namespace: rudder-system
+  labels:
+    app.kubernetes.io/name: rudder-control-plane
+    app.kubernetes.io/part-of: rudder
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rudder-control-plane
+  namespace: rudder-system
+  labels:
+    app.kubernetes.io/name: rudder-control-plane
+    app.kubernetes.io/part-of: rudder
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: rudder-control-plane
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: rudder-control-plane
+        app.kubernetes.io/part-of: rudder
+    spec:
+      serviceAccountName: rudder-control-plane
+      # The control plane itself runs on the tainted platform node group.
+      # Customer workloads go to the workloads group (see
+      # RUDDER_KUBERNETES_WORKLOAD_POOL below).
+      nodeSelector:
+        rudder.pool: platform
+      tolerations:
+        - key: rudder.pool
+          operator: Equal
+          value: platform
+          effect: NoSchedule
+      containers:
+        - name: control-plane
+          image: ${RUDDER_CONTROL_PLANE_IMAGE}
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - secretRef:
+                name: rudder-control-plane-runtime
+          env:
+            # CNPG owns this generated credential Secret. Its standard URI is
+            # normalised to SQLAlchemy's psycopg driver by Settings.
+            - name: RUDDER_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: rudder-control-plane-db-app
+                  key: uri
+            - name: RUDDER_RUNTIME
+              value: kubernetes
+            - name: RUDDER_KUBERNETES_TARGET
+              value: eks
+            # EKS has no GKE-style aggregate CPU quota, so customer workloads
+            # get their own untainted node group instead of sharing platform.
+            - name: RUDDER_KUBERNETES_WORKLOAD_POOL
+              value: workloads
+            # CNPG must reach the API server through its private ENIs. EKS
+            # replaces those ENIs on upgrades, so the bootstrap sets the CIDR
+            # of the dedicated control-plane subnets (Terraform output
+            # control_plane_endpoint_cidr), never a /32.
+            - name: RUDDER_KUBERNETES_API_SERVER_ENDPOINT_CIDR
+              value: ${RUDDER_KUBERNETES_API_SERVER_ENDPOINT_CIDR}
+            - name: RUDDER_BASE_DOMAIN
+              value: ${RUDDER_KUBERNETES_PUBLIC_DOMAIN}
+            - name: RUDDER_KUBERNETES_PUBLIC_DOMAIN
+              value: ${RUDDER_KUBERNETES_PUBLIC_DOMAIN}
+            - name: RUDDER_KUBERNETES_CERTIFICATE_ISSUER
+              value: ${RUDDER_KUBERNETES_CERTIFICATE_ISSUER}
+            - name: RUDDER_KUBERNETES_POSTGRES_OPERATOR
+              value: cloudnativepg
+            - name: RUDDER_AWS_REGION
+              value: ${RUDDER_AWS_REGION}
+            # ECR, ACCOUNT.dkr.ecr.REGION.amazonaws.com/rudder. Releases pin an
+            # immutable @sha256 digest.
+            - name: RUDDER_REGISTRY
+              value: ${RUDDER_REGISTRY}
+            # This is the private ClusterIP broker. The control plane never
+            # receives eks:CreatePodIdentityAssociation or iam:PassRole.
+            - name: RUDDER_KUBERNETES_BACKUP_IDENTITY_BROKER_URL
+              value: http://rudder-backup-identity-broker.rudder-system.svc.cluster.local
+            # The broker associates each environment's CNPG ServiceAccount
+            # with the backup role before a Cluster can use this bucket. No
+            # static storage key is present. Backups stay off
+            # (identity_ready=false) until a paid session has proven a base
+            # backup, WAL archiving and a restore with Pod Identity.
+            - name: RUDDER_KUBERNETES_BACKUP_AWS_S3_BUCKET
+              value: ${RUDDER_BACKUP_BUCKET}
+            - name: RUDDER_KUBERNETES_BACKUP_AWS_IDENTITY_READY
+              value: "${RUDDER_KUBERNETES_BACKUP_AWS_IDENTITY_READY}"
+            # Source builds run on the in-cluster rootless BuildKit
+            # (infra/kubernetes/buildkit) over mutual TLS. The client
+            # certificate is issued by cert-manager into the Secret mounted
+            # below and re-read for every build.
+            - name: RUDDER_BUILDKIT_ADDR
+              value: tcp://buildkitd.rudder-build.svc.cluster.local:1234
+            - name: RUDDER_BUILDKIT_TLS_SERVER_NAME
+              value: buildkitd.rudder-build.svc.cluster.local
+            - name: RUDDER_BUILDKIT_TLS_CA_FILE
+              value: /var/run/rudder/buildkit-tls/ca.crt
+            - name: RUDDER_BUILDKIT_TLS_CERT_FILE
+              value: /var/run/rudder/buildkit-tls/tls.crt
+            - name: RUDDER_BUILDKIT_TLS_KEY_FILE
+              value: /var/run/rudder/buildkit-tls/tls.key
+          volumeMounts:
+            - name: buildkit-tls
+              mountPath: /var/run/rudder/buildkit-tls
+              readOnly: true
+          ports:
+            - containerPort: 8000
+              name: http
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 20
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+      volumes:
+        - name: buildkit-tls
+          secret:
+            secretName: rudder-buildkit-client-tls
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rudder-control-plane
+  namespace: rudder-system
+spec:
+  selector:
+    app.kubernetes.io/name: rudder-control-plane
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
