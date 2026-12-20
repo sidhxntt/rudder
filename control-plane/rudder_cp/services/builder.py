@@ -249,7 +249,7 @@ async def _resolve_branch_head(
     if code != 0 or not output.strip():
         raise BuildFailed(
             f"Could not resolve branch '{request.source_branch}' on {request.source_repo}. "
-            "Check the repository name, the branch, and GITHUB_TOKEN access."
+            "Check the repository name, the branch, and RUDDER_GITHUB_TOKEN access."
         )
     sha = output.split()[0]
     await _log(store, request, f"resolved {request.source_branch} -> {sha}")
@@ -288,7 +288,7 @@ async def _clone_at_sha(
         if code != 0:
             raise BuildFailed(
                 f"Failed to fetch {request.source_repo} at {sha[:8]}. "
-                "Check that the commit exists and GITHUB_TOKEN can read the repo."
+                "Check that the commit exists and RUDDER_GITHUB_TOKEN can read the repo."
             )
     await _log(store, request, f"checked out {sha}")
 

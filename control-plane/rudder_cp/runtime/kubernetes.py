@@ -1645,10 +1645,10 @@ class AsyncKubernetesApi:
         store is configured. Credentials are referenced, never inlined.
 
         Every provider's backups land under the same ``rudder/`` prefix of its
-        bucket or container, so object lifecycle rules can match it. On GKE
-        the rendered path is f"gs://{bucket}/rudder/{namespace}/{cluster}",
-        which ``infra/gcp/terraform/storage.tf`` must keep matching (pinned by
-        ``tests/test_gke_backup_lifecycle_contract.py``).
+        bucket or container, so object lifecycle rules can match it. The
+        Terraform lifecycle rules of each cloud root must keep matching it
+        (pinned by ``tests/test_gke_backup_lifecycle_contract.py`` and the AWS
+        and Azure infrastructure tests).
         """
         store = self.settings.effective_backup_store
         if store is None:
