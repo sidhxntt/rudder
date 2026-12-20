@@ -214,6 +214,12 @@ ingestion. Rudder does not implement tenant billing or measured shared-cost
 allocation. The shared-pool controlled-beta compromise is a documented
 capacity decision, not evidence of hardened multi-tenancy.
 
+The backups bucket keeps object versions. Its lifecycle rule deletes
+noncurrent (archived) versions under the `rudder/` prefix, where CloudNativePG
+writes backups and WAL, once they are older than `backup_retention_days`
+(default 35, minimum 7). Each PostgreSQL cluster's own `retentionPolicy`
+prunes the current backups.
+
 ## Pausing and resuming GKE
 
 Evidence labels for this section:
