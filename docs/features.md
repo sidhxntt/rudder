@@ -87,7 +87,9 @@ and data volumes are not. That choice makes “clone production to staging” a
 safe configuration operation rather than an accidental data copy.
 
 PR environments are ephemeral branches of this design. They are limited by
-configuration and automatically cleaned up by relevant GitHub events.
+configuration and automatically cleaned up by relevant GitHub events. Only
+pull requests from branches of the connected repository get one; fork PRs are
+acknowledged and ignored, so outside code never runs with production variables.
 
 ## Operations and observability — implemented
 

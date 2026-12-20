@@ -239,12 +239,16 @@ failure. Volume declarations are copied, never production contents or node
 affinity. The PR number is the idempotency key for open, reopen, synchronize,
 and close. Deletion waits with a monotonic timeout and leaves retriable catalog
 state if runtime cleanup is incomplete. A configured per-project PR limit caps
-capacity. Ready/queued GitHub comments use a durable retrying outbox.
+capacity. Ready/queued GitHub comments use a durable retrying outbox. A PR
+from a fork (or a deleted fork) never gets an environment, because the clone
+would run outside code with production variables; the delivery is acknowledged
+and ignored.
 
 ### How it was verified
 
 Tests cover atomic copy and rollback, graph cycles and reference rewrites,
-Compose mappings, repeated PR events, cleanup, and namespace deletion errors.
+Compose mappings, repeated PR events, fork-PR refusal, cleanup, and namespace
+deletion errors.
 
 ### Remaining boundary
 

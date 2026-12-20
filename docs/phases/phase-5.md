@@ -28,6 +28,8 @@ Destroy is ordered: remove runtime containers when relevant; wait for Kubernetes
 
 Signed `pull_request` webhooks use the PR number as an idempotency key. Open/reopen/synchronize clones the production graph with the PR branch and queues release-owner deployment; duplicate deliveries do not create duplicates. Closed PRs remove the matching environment. PR environments are capped by configuration because each one can consume real CPU, memory, storage and load-balancer/DNS capacity.
 
+Only same-repository PRs get an environment. A PR whose `head.repo` is missing (a deleted fork) or differs from the base repository by `full_name` or repository `id` is acknowledged with `202` and `"ignored: pull request from a fork"`: nothing is cloned, no production variable is copied, and no deployment is queued. On `opened`/`reopened` Rudder tries to comment that previews are disabled for fork PRs. `closed` for a fork PR is a no-op unless an environment for that PR already exists, in which case it is still torn down. There is no opt-in for forks. This rule is implemented and unit tested; it has not yet been verified against a real fork PR. See [Pull requests from forks](../configuration.md#pull-requests-from-forks).
+
 The user receives a queued URL comment and, after health-gated live state, a ready comment. Ready notification delivery is persisted in an outbox and retried with backoff; GitHub outages cannot alter health or routing.
 
 ## Challenges and resolutions
@@ -40,6 +42,7 @@ The user receives a queued URL comment and, after health-gated live state, a rea
 | Compose child IDs still point at source | recreate mappings and rewrite `managed_by_service_id` |
 | Namespace appears deleted while stuck terminating | wait with a monotonic timeout; leave catalog state retriable |
 | PRs exhaust cluster capacity | enforce a configured per-project PR limit |
+| Fork PR builds outside code with production variables | refuse fork PRs (head repository must be the base repository); acknowledge and comment instead |
 
 ## Cloud, cost, and operations
 
@@ -47,6 +50,6 @@ On GKE, each clone adds namespace-scoped objects, possible PVCs after deployment
 
 ## Evidence and remaining limits
 
-Implemented coverage includes atomic copy/rollback, reference rewiring and cycles, Compose mapping cloning, PR idempotency/cleanup, and namespace teardown error handling. The phase specification and governing transaction decision are consolidated in this retrospective.
+Implemented coverage includes atomic copy/rollback, reference rewiring and cycles, Compose mapping cloning, PR idempotency/cleanup, fork-PR refusal, and namespace teardown error handling. The phase specification and governing transaction decision are consolidated in this retrospective.
 
 Live proof should still exercise a real PR lifecycle: open, verify separate namespace/PVC/domain and branch deployment, close, then verify all resources are actually gone. That is stronger evidence than unit tests and is particularly important after cluster/version changes.
