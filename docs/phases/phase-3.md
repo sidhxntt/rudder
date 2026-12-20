@@ -1,9 +1,10 @@
 # Phase 3 — Kubernetes runtime contract, Kind acceptance, and isolation
 
-> **Evidence status:** implemented and tested locally. Kind is an acceptance
-> environment, not production. Some live Kind behavioural re-verification is
-> constrained by the existing local cluster capacity; this document does not
-> convert unit tests into a production claim.
+> **Evidence status:** implemented, unit-tested, and re-verified live on a
+> fresh Kind cluster on 2026-12-20
+> ([evidence](../evidence/kind-local-2026-12-20.md)). Kind is an acceptance
+> environment, not production; this document does not convert local results
+> into a production claim.
 
 ## Goal and plan
 
@@ -96,7 +97,28 @@ cover manifest translation, readiness, candidate cleanup, namespace teardown,
 and observation. The project also added a public namespace-removal wrapper,
 namespace derivation helper, and defensive verifier handling after audit.
 
-The remaining boundary is honest: local static/automated checks are not the
-same as a fresh live Kind proof of cross-namespace denial and quota exhaustion.
-That live proof needs a healthy disposable Kind cluster; GKE production evidence
-is documented in Phase 4.
+### Live Kind loop (2026-12-20 refresh)
+
+`make kind-up`, `make kind-control-plane`, and `make verify-kind` were re-run
+on a fresh Kind v1.37 cluster (arm64). Six drifts were found and fixed. Each
+was confirmed from cluster logs or events before it was changed:
+
+| Drift | Root cause | Fix |
+| --- | --- | --- |
+| Verifier refused the cluster immediately | It looked for `calico-node` in `calico-system` (operator layout); `bootstrap.sh` applies `calico.yaml`, which runs it in `kube-system` | Verifier accepts either namespace; a cleanup 404 no longer masks the real error |
+| CNPG `initdb` timed out dialing `10.96.0.1:443` | `verify-kind` ran on the host without `RUDDER_KUBERNETES_API_SERVER_ENDPOINT_CIDR`, so the environment NetworkPolicy had no API-server egress | `make verify-kind` discovers the endpoint like `kind-control-plane` and passes the local MinIO backup target |
+| WAL archiving hung, so no backup completed and Pod shutdown stalled | The adapter rendered a CNPG backup-egress policy only for GCS; with Calico enforcing, the S3/MinIO target was denied | `apply_cloudnative_postgres` now renders `<cluster>-backup-egress` for S3 targets too: CNPG Pods only, TCP to the endpoint's port only |
+| First managed-PostgreSQL release timed out on a fresh cluster | CNPG 1.26.3's default operand image `ghcr.io/cloudnative-pg/postgresql:18.1-system-trixie` (~274MB) took over four minutes to pull on a cold node, longer than the readiness window | `bootstrap.sh` pre-pulls that image into the Kind node once, pinned with the operator |
+| Replica never created after a storage increase | Kind's `standard` (local-path) StorageClass lacks `allowVolumeExpansion`; the API rejected CNPG's PVC resize and reconciliation stopped | `bootstrap.sh` enables expansion on that local class (local-path volumes are not size-enforced) |
+| Verifier probes and teardown were stale | Ingress check predated permanent `d-<release>` deployment hosts; isolation probe selected `rudder.workload=web` and targeted a non-existent `web` Service (a DNS failure would have read as a denial); namespace deletion idled behind controller backoff | Check routes by backend; probe the live Service ClusterIP with a same-namespace positive control; drain workloads before deleting the namespace |
+
+The refreshed run proves: web, worker, CNPG PostgreSQL, and Redis ready; the
+public ingress returns 200; only web is routed; quota admission rejects an
+over-limit Pod; cross-namespace traffic is denied while same-namespace traffic
+succeeds; a CNPG physical backup completes into MinIO `rudder-backups`; an
+immutable rollback re-points the Ingress without a rebuild; and a broken
+candidate fails while the live URL keeps serving.
+
+Still not proven locally: point-in-time recovery or a full restore *from* the
+MinIO backup (the "restore" check is an immutable release rollback), and
+anything cloud-specific. GKE production evidence is documented in Phase 4.

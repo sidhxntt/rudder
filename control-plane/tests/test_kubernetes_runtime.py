@@ -980,6 +980,78 @@ async def test_cnpg_gke_backup_uses_workload_identity_without_a_credential_secre
 
 
 @pytest.mark.asyncio
+async def test_cnpg_s3_backup_permits_only_object_store_port_egress() -> None:
+    """An enforcing CNI must not leave Kind MinIO WAL archiving unreachable."""
+
+    class Core:
+        async def read_namespaced_secret(self, **_kwargs):
+            raise ApiException(status=404)
+
+        async def create_namespaced_secret(self, **_kwargs) -> None:
+            return None
+
+        async def replace_namespaced_secret(self, **_kwargs) -> None:
+            raise AssertionError("no existing Secret is expected")
+
+    class Custom:
+        async def get_namespaced_custom_object(self, **_kwargs):
+            raise ApiException(status=404)
+
+        async def create_namespaced_custom_object(self, **_kwargs) -> None:
+            return None
+
+        async def replace_namespaced_custom_object(self, **_kwargs) -> None:
+            raise AssertionError("no existing CNPG cluster is expected")
+
+    api = object.__new__(AsyncKubernetesApi)
+    api.settings = RuntimeSettings(
+        backup_s3_endpoint="http://minio:9000",
+        backup_s3_bucket="rudder-backups",
+        backup_s3_access_key="minio",
+        backup_s3_secret_key="not-in-logs",
+    )
+    api.networking = SimpleNamespace(
+        read_namespaced_network_policy=object(),
+        create_namespaced_network_policy=object(),
+        replace_namespaced_network_policy=object(),
+    )
+    rendered_network_policies: dict[str, object] = {}
+    original_create_or_replace = api._create_or_replace
+
+    async def create_or_replace(read, create, replace, name, body, *, namespace) -> None:
+        if name == "postgres-backup-egress":
+            rendered_network_policies[name] = body
+            return
+        await original_create_or_replace(read, create, replace, name, body, namespace=namespace)
+
+    api._create_or_replace = create_or_replace
+    api.core = Core()
+    api.custom = Custom()
+    spec = CloudNativePostgresSpec(
+        name="postgres",
+        service_name="postgres",
+        app_database="app",
+        app_user="rudder",
+        app_password="not-in-logs",
+        storage_size_mb=1024,
+        instances=1,
+        labels={"rudder.service": "postgres"},
+        backup_retention_days=7,
+    )
+
+    await api.apply_cloudnative_postgres("rudder-shop-production", spec)
+
+    backup_egress = rendered_network_policies["postgres-backup-egress"]
+    assert backup_egress.spec.pod_selector.match_labels == {"cnpg.io/cluster": "postgres"}
+    assert backup_egress.spec.policy_types == ["Egress"]
+    assert len(backup_egress.spec.egress) == 1
+    assert backup_egress.spec.egress[0].to is None
+    assert [(port.protocol, port.port) for port in backup_egress.spec.egress[0].ports] == [
+        ("TCP", 9000)
+    ]
+
+
+@pytest.mark.asyncio
 async def test_cnpg_scheduled_backup_uses_the_operator_cron_contract() -> None:
     class Custom:
         def __init__(self) -> None:

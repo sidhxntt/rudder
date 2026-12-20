@@ -78,6 +78,7 @@ async def _verify_imported_release(temp_dir: Path, suffix: str) -> None:
     )
     try:
         await _assert_network_policy_enforcer(api)
+        _step("Calico calico-node is ready (NetworkPolicy is enforced)")
         store = BuildLogStore(settings.build_log_dir)
         with Session(engine) as session:
             outcome = await run_deployment(
@@ -104,17 +105,39 @@ async def _verify_imported_release(temp_dir: Path, suffix: str) -> None:
                 "redis",
             }:
                 raise RuntimeError("imported Kubernetes release did not record every workload")
+        _step(f"release LIVE in {namespace}: web, worker, postgres, redis ready")
         await _wait_for_ingress(host)
+        _step(f"public ingress http://{host} returned 200 via 127.0.0.1:80")
         await _assert_private_services_have_no_ingress(api, namespace)
-        await _assert_namespace_guardrails(api, namespace)
+        _step("only the web workload has Ingress routes")
+        await _assert_namespace_guardrails(
+            api,
+            namespace,
+            api_server_cidr=settings.kubernetes_api_server_endpoint_cidr,
+            api_server_port=settings.kubernetes_api_server_endpoint_port,
+        )
+        _step("ResourceQuota, LimitRange, default-deny NetworkPolicy, workload SA present")
         await _assert_workload_identity_has_no_rbac_grants(api, namespace)
+        _step("workload ServiceAccount has no RBAC grants")
         await _assert_quota_rejects_excess_workload(api, namespace, suffix)
+        _step("ResourceQuota rejected an over-limit Pod")
         await _assert_cross_namespace_traffic_is_denied(api, namespace, suffix)
+        _step("cross-namespace request to the web Service was denied")
         app_controls_deployment_id = await _assert_app_workload_controls(
             engine, settings, store, api, release
         )
+        _step("app replica/resource/placement/observability controls applied")
         await _assert_autoscaling_and_jobs(engine, settings, store, api, release)
+        _step("HPA, CronJob and one-off Job controls applied")
         await _assert_managed_postgres_controls(engine, settings, store, api, release)
+        _step(
+            "CNPG read replica and storage expansion applied"
+            + (
+                "; physical backup completed"
+                if settings.kubernetes_backup_configured
+                else "; backup SKIPPED (no backup target configured)"
+            )
+        )
         await _assert_immutable_kubernetes_restore(
             engine,
             settings,
@@ -122,17 +145,27 @@ async def _verify_imported_release(temp_dir: Path, suffix: str) -> None:
             release,
             target_deployment_id=app_controls_deployment_id,
         )
+        _step("immutable rollback re-pointed the stable Ingress without a rebuild")
         await _assert_failed_candidate_preserves_live_route(
             engine, settings, store, api, namespace, host, release.service_id
         )
+        _step("broken candidate FAILED, live URL still 200, candidate cleaned up")
         print(f"kind end-to-end verification passed: http://{host}")
     finally:
-        await api.core.delete_namespace(
-            namespace,
-            body=client.V1DeleteOptions(propagation_policy="Background"),
-        )
-        await _wait_for_namespace_deletion(api, namespace)
-        await api.close()
+        try:
+            await _drain_namespace_workloads(api, namespace)
+            await api.core.delete_namespace(
+                namespace,
+                body=client.V1DeleteOptions(propagation_policy="Background"),
+            )
+            await _wait_for_namespace_deletion(api, namespace)
+        except ApiException as exc:
+            # A failure before the first apply leaves no namespace; do not
+            # replace the real verification error with a cleanup 404.
+            if exc.status != 404:
+                raise
+        finally:
+            await api.close()
         SQLModel.metadata.drop_all(engine)
         engine.dispose()
 
@@ -291,6 +324,10 @@ def _create_imported_release(engine, suffix: str) -> ImportedRelease:
         )
 
 
+def _step(message: str) -> None:
+    print(f"[verify-kind] ok: {message}", flush=True)
+
+
 async def _builder_must_not_run(*_args, **_kwargs):
     raise AssertionError("the recorded immutable image must bypass the builder")
 
@@ -304,27 +341,56 @@ async def _wait_for_ingress(host: str) -> None:
         except (URLError, TimeoutError):
             pass
         await asyncio.sleep(2)
-    raise RuntimeError(f"public ingress did not route {host} through localhost:8081")
+    raise RuntimeError(f"public ingress did not route {host} through 127.0.0.1:80")
 
 
 async def _assert_private_services_have_no_ingress(api: AsyncKubernetesApi, namespace: str) -> None:
+    """Only the public web workload may be routed.
+
+    Besides the stable environment host, each web release also receives a
+    release-qualified permanent deployment host (``d-<release>.<domain>``).
+    Both must target a ``web`` backend; no private service may be exposed.
+    """
     ingresses = await api.networking.list_namespaced_ingress(namespace)
-    hosts = {
-        rule.host
-        for ingress in ingresses.items
-        for rule in (ingress.spec.rules or [])
-        if rule.host
-    }
-    if hosts != {"web.production.localhost"}:
+    hosts: set[str] = set()
+    private_routes: list[str] = []
+    for ingress in ingresses.items or []:
+        for rule in ingress.spec.rules or []:
+            if rule.host:
+                hosts.add(rule.host)
+            for path in getattr(rule.http, "paths", None) or []:
+                backend = getattr(path.backend.service, "name", "") or ""
+                if backend != "web" and not backend.startswith("web-"):
+                    private_routes.append(f"{rule.host} -> {backend}")
+    if private_routes:
         raise RuntimeError(
-            f"private services unexpectedly received ingress routes: {sorted(hosts)}"
+            f"private services unexpectedly received ingress routes: {sorted(private_routes)}"
         )
+    if "web.production.localhost" not in hosts:
+        raise RuntimeError(f"public web route is missing; observed hosts: {sorted(hosts)}")
 
 
 async def _assert_network_policy_enforcer(api: AsyncKubernetesApi) -> None:
-    """Refuse a Kind cluster that can only store, not enforce, policies."""
+    """Refuse a Kind cluster that can only store, not enforce, policies.
 
-    daemonset = await api.apps.read_namespaced_daemon_set("calico-node", "calico-system")
+    ``infra/kind/bootstrap.sh`` applies the upstream ``calico.yaml`` manifest,
+    which runs ``calico-node`` in ``kube-system``. A Tigera-operator install
+    uses ``calico-system`` instead; accept either layout.
+    """
+
+    daemonset = None
+    for calico_namespace in ("kube-system", "calico-system"):
+        try:
+            daemonset = await api.apps.read_namespaced_daemon_set("calico-node", calico_namespace)
+        except ApiException as exc:
+            if exc.status != 404:
+                raise
+            continue
+        break
+    if daemonset is None:
+        raise RuntimeError(
+            "Kind NetworkPolicy enforcement is unavailable: Calico calico-node is not installed"
+        )
     status = daemonset.status
     desired = status.desired_number_scheduled or 0
     ready = status.number_ready or 0
@@ -334,7 +400,13 @@ async def _assert_network_policy_enforcer(api: AsyncKubernetesApi) -> None:
         )
 
 
-async def _assert_namespace_guardrails(api: AsyncKubernetesApi, namespace: str) -> None:
+async def _assert_namespace_guardrails(
+    api: AsyncKubernetesApi,
+    namespace: str,
+    *,
+    api_server_cidr: str = "",
+    api_server_port: int = 443,
+) -> None:
     """Prove the deployed environment has the intended resource and network boundary."""
     namespace_object = await api.core.read_namespace(namespace)
     labels = namespace_object.metadata.labels or {}
@@ -377,7 +449,24 @@ async def _assert_namespace_guardrails(api: AsyncKubernetesApi, namespace: str) 
         return observed
 
     ingress_peers = [peer for rule in spec.ingress or [] for peer in rule._from or []]
-    egress_peers = [peer for rule in spec.egress or [] for peer in rule.to or []]
+    egress_peers: list[object] = []
+    for rule in spec.egress or []:
+        peers = rule.to or []
+        # The only permitted IP peer is the single private API-server endpoint
+        # CloudNativePG needs (RUDDER_KUBERNETES_API_SERVER_ENDPOINT_CIDR): one
+        # host, no exceptions, on exactly one TCP port.
+        if (
+            api_server_cidr
+            and api_server_cidr.endswith("/32")
+            and len(peers) == 1
+            and getattr(peers[0], "ip_block", None) is not None
+            and peers[0].ip_block.cidr == api_server_cidr
+            and not peers[0].ip_block._except
+            and [(port.protocol, port.port) for port in rule.ports or []]
+            == [("TCP", api_server_port)]
+        ):
+            continue
+        egress_peers.extend(peers)
     own_namespace = (("rudder.environment", environment_label),)
     ingress_controller = (("kubernetes.io/metadata.name", "ingress-nginx"),)
     kube_system = (("kubernetes.io/metadata.name", "kube-system"),)
@@ -480,13 +569,16 @@ async def _assert_cross_namespace_traffic_is_denied(
 ) -> None:
     """Prove a foreign namespace cannot reach the private web Service.
 
-    The source namespace and Pod are verifier-owned and always removed. The
-    command returns success only when ``wget`` fails, which makes a policy
-    regression immediately visible without changing the release namespace.
+    The target is the live web release's Service ClusterIP, not a DNS name, so
+    a resolution failure cannot masquerade as a policy denial. A positive
+    control from inside the environment must reach the same URL first; only
+    then does a failed request from a foreign namespace prove the policy.
+    The source namespace and probe Pods are verifier-owned and always removed.
     """
 
     probe_namespace = dns_label(f"rudder-isolation-probe-{suffix}")
     probe_name = "cross-namespace-probe"
+    control_name = dns_label(f"rudder-network-control-{suffix}")
     try:
         await api.core.create_namespace(
             client.V1Namespace(
@@ -496,64 +588,62 @@ async def _assert_cross_namespace_traffic_is_denied(
                 )
             )
         )
+        # Workload names (and their Services) are release-qualified, e.g.
+        # ``web-1a2b3c4d``; ``rudder.service`` is the stable member label.
         web_pods = await api.core.list_namespaced_pod(
-            namespace, label_selector="rudder.workload=web"
+            namespace, label_selector="rudder.service=web"
         )
         web_pod = next(
             (
                 pod
                 for pod in web_pods.items or []
-                if (pod.status.phase or "") == "Running" and (pod.spec.containers or [])
+                if (pod.status.phase or "") == "Running"
+                and (pod.spec.containers or [])
+                and (pod.metadata.labels or {}).get("rudder.workload")
             ),
             None,
         )
         if web_pod is None:
             raise RuntimeError("could not find a Running web Pod for network isolation probe")
         image = web_pod.spec.containers[0].image
-        target = f"http://web.{namespace}.svc.cluster.local"
-        probe = client.V1Pod(
-            metadata=client.V1ObjectMeta(name=probe_name, labels={"rudder.verifier": "network"}),
-            spec=client.V1PodSpec(
-                restart_policy="Never",
-                active_deadline_seconds=20,
-                containers=[
-                    client.V1Container(
-                        name="probe",
-                        image=image,
-                        image_pull_policy="IfNotPresent",
-                        command=[
-                            "sh",
-                            "-ceu",
-                            # Exit zero only for a blocked/unreachable request.
-                            f"wget -q -T 5 -O /dev/null {target} && exit 42 || exit 0",
-                        ],
-                        resources=client.V1ResourceRequirements(
-                            requests={"cpu": "10m", "memory": "16Mi"},
-                            limits={"cpu": "50m", "memory": "64Mi"},
-                        ),
-                    )
-                ],
-            ),
+        service = await api.core.read_namespaced_service(
+            web_pod.metadata.labels["rudder.workload"], namespace
         )
-        await api.core.create_namespaced_pod(probe_namespace, probe)
-        deadline = time.monotonic() + 45
-        while time.monotonic() < deadline:
-            pod = await api.core.read_namespaced_pod_status(probe_name, probe_namespace)
-            phase = pod.status.phase or ""
-            if phase in {"Succeeded", "Failed"}:
-                statuses = pod.status.container_statuses or []
-                status = statuses[0] if statuses else None
-                termination = getattr(getattr(status, "state", None), "terminated", None)
-                exit_code = termination.exit_code if termination is not None else None
-                if phase == "Succeeded" and exit_code == 0:
-                    return
-                raise RuntimeError(
-                    "cross-namespace NetworkPolicy probe did not prove denial "
-                    f"(phase={phase}, exit_code={exit_code})"
-                )
-            await asyncio.sleep(1)
-        raise RuntimeError("cross-namespace NetworkPolicy probe did not finish")
+        cluster_ip = service.spec.cluster_ip
+        port = (service.spec.ports or [None])[0]
+        if not cluster_ip or cluster_ip == "None" or port is None:
+            raise RuntimeError("web Service has no ClusterIP for network isolation probe")
+        target = f"http://{cluster_ip}:{port.port}/"
+
+        # Exit codes: 0 = request succeeded, 1 = request failed.
+        command = f"wget -q -T 5 -O /dev/null {target} && exit 0 || exit 1"
+        control = await _run_probe_pod(api, namespace, control_name, image, command)
+        if control != ("Succeeded", 0):
+            raise RuntimeError(
+                "same-namespace control probe could not reach the web Service "
+                f"{target} (phase={control[0]}, exit_code={control[1]})"
+            )
+        denied = await _run_probe_pod(api, probe_namespace, probe_name, image, command)
+        if denied != ("Failed", 1):
+            raise RuntimeError(
+                "cross-namespace NetworkPolicy probe did not prove denial of "
+                f"{target} (phase={denied[0]}, exit_code={denied[1]})"
+            )
+        print(
+            f"[verify-kind] isolation: {namespace} -> {target} exit=0 (allowed); "
+            f"{probe_namespace} -> {target} exit=1 (denied)",
+            flush=True,
+        )
     finally:
+        try:
+            await api.core.delete_namespaced_pod(
+                control_name,
+                namespace,
+                body=client.V1DeleteOptions(propagation_policy="Background"),
+            )
+        except ApiException as exc:
+            if exc.status != 404:
+                raise
         try:
             await api.core.delete_namespace(
                 probe_namespace,
@@ -563,6 +653,44 @@ async def _assert_cross_namespace_traffic_is_denied(
         except ApiException as exc:
             if exc.status != 404:
                 raise
+
+
+async def _run_probe_pod(
+    api: AsyncKubernetesApi, namespace: str, name: str, image: str, command: str
+) -> tuple[str, int | None]:
+    """Run one bounded, token-less probe Pod and return (phase, exit code)."""
+    probe = client.V1Pod(
+        metadata=client.V1ObjectMeta(name=name, labels={"rudder.verifier": "network"}),
+        spec=client.V1PodSpec(
+            restart_policy="Never",
+            active_deadline_seconds=20,
+            automount_service_account_token=False,
+            containers=[
+                client.V1Container(
+                    name="probe",
+                    image=image,
+                    image_pull_policy="IfNotPresent",
+                    command=["sh", "-c", command],
+                    resources=client.V1ResourceRequirements(
+                        requests={"cpu": "10m", "memory": "16Mi"},
+                        limits={"cpu": "50m", "memory": "64Mi"},
+                    ),
+                )
+            ],
+        ),
+    )
+    await api.core.create_namespaced_pod(namespace, probe)
+    deadline = time.monotonic() + 45
+    while time.monotonic() < deadline:
+        pod = await api.core.read_namespaced_pod_status(name, namespace)
+        phase = pod.status.phase or ""
+        if phase in {"Succeeded", "Failed"}:
+            statuses = pod.status.container_statuses or []
+            status = statuses[0] if statuses else None
+            termination = getattr(getattr(status, "state", None), "terminated", None)
+            return phase, termination.exit_code if termination is not None else None
+        await asyncio.sleep(1)
+    raise RuntimeError(f"network probe {namespace}/{name} did not finish")
 
 
 async def _assert_app_workload_controls(
@@ -1000,8 +1128,52 @@ async def _assert_failed_candidate_preserves_live_route(
     raise RuntimeError("failed candidate workload was not cleaned up")
 
 
+async def _drain_namespace_workloads(api: AsyncKubernetesApi, namespace: str) -> None:
+    """Remove workload controllers and wait for their Pods before namespace deletion.
+
+    Kubernetes (v1.34+) deletes a namespace's Pods before its other content
+    and retries with exponential backoff while Pods terminate. With a full
+    release (CNPG smart shutdown plus many app Pods) a fresh Kind v1.37 run
+    left the namespace idle for ~3.5 minutes after its last Pod had gone.
+    Draining first keeps teardown deterministic.
+    """
+    background = client.V1DeleteOptions(propagation_policy="Background")
+    deletions = (
+        lambda: api.custom.delete_collection_namespaced_custom_object(
+            group="postgresql.cnpg.io",
+            version="v1",
+            namespace=namespace,
+            plural="clusters",
+        ),
+        lambda: api.batch.delete_collection_namespaced_cron_job(namespace, body=background),
+        lambda: api.batch.delete_collection_namespaced_job(namespace, body=background),
+        lambda: api.apps.delete_collection_namespaced_deployment(namespace, body=background),
+        lambda: api.apps.delete_collection_namespaced_stateful_set(namespace, body=background),
+    )
+    for delete in deletions:
+        try:
+            await delete()
+        except ApiException as exc:
+            if exc.status != 404:
+                raise
+    deadline = time.monotonic() + 180
+    while time.monotonic() < deadline:
+        try:
+            pods = await api.core.list_namespaced_pod(namespace)
+        except ApiException as exc:
+            if exc.status == 404:
+                return
+            raise
+        if not pods.items:
+            return
+        await asyncio.sleep(2)
+    # Fall through: namespace deletion still removes any straggler.
+
+
 async def _wait_for_namespace_deletion(api: AsyncKubernetesApi, namespace: str) -> None:
-    deadline = time.monotonic() + 60
+    # Pods are drained first (see _drain_namespace_workloads); this bound only
+    # covers the namespace controller's remaining content and finalizers.
+    deadline = time.monotonic() + 180
     while time.monotonic() < deadline:
         try:
             await api.core.read_namespace(namespace)

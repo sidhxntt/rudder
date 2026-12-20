@@ -60,6 +60,7 @@ render and push updates without maintaining a second hand-edited copy.
 | [Configuration](configuration.md) | Local, GitHub, Advisor/OpenAI, Kind, GKE, backup, and CLI settings. |
 | [GKE operations](gke-operations.md) | GCP landing-zone preflight, Terraform boundary, bootstrap, verification, capacity, and recovery. |
 | [Phase 4 evidence](evidence/phase-4-controlled-beta.md) | Dated controlled-beta acceptance evidence and remaining gates. |
+| [Kind local evidence (2026-12-20)](evidence/kind-local-2026-12-20.md) | Dated end-to-end `make verify-kind` run on a fresh arm64 Kind cluster, and what it did not prove. |
 | [Multi-cloud mapping](multi-cloud.md) | GCP-as-reference mapping to AWS/Azure; explicitly planned, not provisioned adapters. |
 | Architecture decisions | Why key alternatives such as WireGuard and direct cluster ownership were rejected; see the Phase 2–4 narratives. |
 | Operational handoff | GKE operational context is consolidated in the Phase 4 and multi-cloud narratives. |
@@ -97,6 +98,7 @@ point-in-time evidence rather than a blanket production guarantee.
 - [Phase 4 GKE landing zone](phases/phase-4.md)
 - [GKE operations](gke-operations.md)
 - [Phase 4 controlled-beta evidence](evidence/phase-4-controlled-beta.md)
+- [Kind local evidence, 2026-12-20](evidence/kind-local-2026-12-20.md)
 - [Phase 6 operations](phases/phase-6.md)
 
 ## Finding a specific capability

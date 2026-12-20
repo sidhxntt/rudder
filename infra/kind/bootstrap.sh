@@ -178,6 +178,15 @@ kubectl wait --namespace kube-system \
   --for=condition=Available deployment/metrics-server --timeout=180s
 kubectl wait --for=condition=Available apiservice/v1beta1.metrics.k8s.io --timeout=180s
 
+# Rudder's managed-PostgreSQL storage control only ever grows a PVC, and CNPG
+# stops reconciling (no replica is created) if the API rejects that resize.
+# Kind's default `standard` class (rancher.io/local-path) omits
+# allowVolumeExpansion. Its hostPath volumes have no enforced size, so
+# allowing expansion is harmless locally: the request is recorded and
+# reconciliation continues. This is local-only; GKE classes expand natively.
+kubectl patch storageclass standard --type=merge \
+  -p '{"allowVolumeExpansion": true}' >/dev/null
+
 # Rudder uses CloudNativePG only for catalog-managed PostgreSQL.  Installing
 # it here keeps `make kind-up` self-contained: enabling the dashboard's
 # read-replica/storage controls cannot race an absent operator.
@@ -187,5 +196,17 @@ if ! kubectl get deployment -n cnpg-system cnpg-controller-manager >/dev/null 2>
 fi
 kubectl wait --namespace cnpg-system \
   --for=condition=Available deployment/cnpg-controller-manager --timeout=180s
+
+# CNPG 1.26.3 runs this operand image by default (Rudder sets no imageName).
+# It is ~274MB; on a cold node the first pull took over four minutes, longer
+# than Rudder's readiness window, so the first managed-PostgreSQL release
+# failed. Warm the node cache once. Update this pin with the operator pin.
+cnpg_postgres_image="ghcr.io/cloudnative-pg/postgresql:18.1-system-trixie"
+if ! docker exec "$cluster_name-control-plane" crictl inspecti "$cnpg_postgres_image" \
+  >/dev/null 2>&1; then
+  echo "pre-pulling $cnpg_postgres_image into the Kind node (one-time)"
+  docker exec "$cluster_name-control-plane" crictl pull "$cnpg_postgres_image" >/dev/null \
+    || echo "warning: could not pre-pull $cnpg_postgres_image; first PostgreSQL release may time out" >&2
+fi
 
 echo "Kind runtime ready: cluster=$cluster_name ingress=http://127.0.0.1:80"
