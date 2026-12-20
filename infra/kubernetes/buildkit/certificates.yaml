@@ -1,0 +1,134 @@
+# mTLS material for the in-cluster BuildKit listener, issued by cert-manager.
+# No key or certificate is ever committed: cert-manager generates every
+# private key inside the cluster and stores it in the Secrets named below.
+#
+# Chain:
+#   Issuer rudder-buildkit-selfsigned (namespace cert-manager, self-signed)
+#     -> Certificate rudder-buildkit-ca (isCA, Secret cert-manager/rudder-buildkit-ca)
+#       -> ClusterIssuer rudder-buildkit-ca
+#         -> Certificate buildkitd-server   (Secret rudder-build/buildkitd-tls)
+#         -> Certificate rudder-buildkit-client (Secret rudder-system/rudder-buildkit-client-tls)
+#
+# The CA Secret must live in cert-manager's cluster resource namespace, which
+# is the namespace cert-manager is installed into (`cert-manager` in the
+# platform bootstrap). The self-signing Issuer is namespaced, so only objects in
+# that namespace can mint a new root.
+#
+# buildkitd verifies every client against ca.crt (it sets
+# RequireAndVerifyClientCert when --tlscacert is given). The control plane
+# mounts Secret rudder-buildkit-client-tls and points
+# RUDDER_BUILDKIT_TLS_CA_FILE, RUDDER_BUILDKIT_TLS_CERT_FILE and
+# RUDDER_BUILDKIT_TLS_KEY_FILE at its ca.crt, tls.crt and tls.key, with
+# RUDDER_BUILDKIT_ADDR=tcp://buildkitd.rudder-build.svc.cluster.local:1234 and
+# RUDDER_BUILDKIT_TLS_SERVER_NAME=buildkitd.rudder-build.svc.cluster.local.
+#
+# Rotation: buildkitd reads its key pair and CA once at start-up and does not
+# reload them. cert-manager renews the server certificate 90 days before it
+# expires; restart buildkitd within that window
+# (`kubectl -n rudder-build rollout restart deployment/buildkitd`). The
+# control plane re-reads its client files for every buildctl run, so client
+# renewals need no restart. The CA keeps its key across renewals
+# (rotationPolicy: Never), so renewing the CA does not invalidate leaf
+# certificates.
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: rudder-buildkit-selfsigned
+  namespace: cert-manager
+  labels:
+    app.kubernetes.io/part-of: rudder
+    app.kubernetes.io/managed-by: rudder
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: rudder-buildkit-ca
+  namespace: cert-manager
+  labels:
+    app.kubernetes.io/part-of: rudder
+    app.kubernetes.io/managed-by: rudder
+spec:
+  isCA: true
+  commonName: rudder-buildkit-ca
+  secretName: rudder-buildkit-ca
+  duration: 87600h # 10 years
+  renewBefore: 8760h # 1 year
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Never
+  issuerRef:
+    group: cert-manager.io
+    kind: Issuer
+    name: rudder-buildkit-selfsigned
+---
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: rudder-buildkit-ca
+  labels:
+    app.kubernetes.io/part-of: rudder
+    app.kubernetes.io/managed-by: rudder
+spec:
+  ca:
+    secretName: rudder-buildkit-ca
+---
+# Server certificate. The DNS name is the Service in service.yaml and the host
+# of the default RUDDER_BUILDKIT_ADDR used by the cloud overlays.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: buildkitd-server
+  namespace: rudder-build
+  labels:
+    app.kubernetes.io/name: buildkitd
+    app.kubernetes.io/part-of: rudder
+    app.kubernetes.io/managed-by: rudder
+spec:
+  secretName: buildkitd-tls
+  commonName: buildkitd.rudder-build.svc.cluster.local
+  dnsNames:
+    - buildkitd.rudder-build.svc.cluster.local
+  usages:
+    - digital signature
+    - server auth
+  duration: 8760h # 1 year
+  renewBefore: 2160h # 90 days: the window to restart buildkitd
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  issuerRef:
+    group: cert-manager.io
+    kind: ClusterIssuer
+    name: rudder-buildkit-ca
+---
+# Client certificate for the control plane. It can authenticate to buildkitd
+# but cannot serve TLS.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: rudder-buildkit-client
+  namespace: rudder-system
+  labels:
+    app.kubernetes.io/name: rudder-control-plane
+    app.kubernetes.io/part-of: rudder
+    app.kubernetes.io/managed-by: rudder
+spec:
+  secretName: rudder-buildkit-client-tls
+  commonName: rudder-control-plane
+  usages:
+    - digital signature
+    - client auth
+  duration: 8760h # 1 year
+  renewBefore: 2160h # 90 days
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  issuerRef:
+    group: cert-manager.io
+    kind: ClusterIssuer
+    name: rudder-buildkit-ca

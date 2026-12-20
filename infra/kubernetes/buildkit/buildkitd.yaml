@@ -1,0 +1,149 @@
+# Rootless BuildKit daemon for in-cluster image builds (EKS and AKS).
+#
+# Render before applying. The only placeholder is ${RUDDER_BUILDKIT_POOL},
+# the node pool label value, which defaults to `workloads`:
+#
+#   export RUDDER_BUILDKIT_POOL="${RUDDER_BUILDKIT_POOL:-workloads}"
+#   envsubst '${RUDDER_BUILDKIT_POOL}' < buildkitd.yaml | kubectl apply -f -
+#
+# Applying the file unrendered fails validation, because `$` is not allowed in
+# a nodeSelector value.
+#
+# Untrusted Dockerfile RUN steps execute in this Pod, so it runs on the
+# workloads pool beside customer workloads, never on the tainted platform pool
+# that runs the control plane. It deliberately carries no toleration, no
+# ServiceAccount token and no cloud workload identity: it cannot call the
+# Kubernetes API or any cloud API as anything. Registry push credentials arrive
+# per build from the buildctl client session, not from this Pod.
+#
+# Image: moby/buildkit v0.35.2, rootless variant, pinned by the digest of its
+# multi-arch index (linux/amd64 and linux/arm64 among others), so the same
+# reference runs on cloud nodes and on Kind on Apple Silicon.
+# Source: https://github.com/moby/buildkit/releases/tag/v0.35.2
+#         https://hub.docker.com/r/moby/buildkit/tags?name=v0.35.2-rootless
+# The Pod layout follows the upstream example at that tag:
+# https://github.com/moby/buildkit/blob/v0.35.2/examples/kubernetes/deployment%2Bservice.rootless.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: buildkitd
+  namespace: rudder-build
+  labels:
+    app.kubernetes.io/name: buildkitd
+    app.kubernetes.io/part-of: rudder
+    app.kubernetes.io/managed-by: rudder
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: buildkitd
+  namespace: rudder-build
+  labels:
+    app.kubernetes.io/name: buildkitd
+    app.kubernetes.io/component: image-builder
+    app.kubernetes.io/part-of: rudder
+    app.kubernetes.io/managed-by: rudder
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: buildkitd
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: buildkitd
+        app.kubernetes.io/component: image-builder
+        app.kubernetes.io/part-of: rudder
+    spec:
+      serviceAccountName: buildkitd
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector:
+        rudder.pool: ${RUDDER_BUILDKIT_POOL}
+      containers:
+        - name: buildkitd
+          image: docker.io/moby/buildkit:v0.35.2-rootless@sha256:0d706fe3ed5604c894881c3c2b15a15f786f90520c3e40d3954b93c03db52585
+          imagePullPolicy: IfNotPresent
+          args:
+            # The Unix socket is local to the Pod and serves only the probes.
+            - --addr
+            - unix:///run/user/1000/buildkit/buildkitd.sock
+            - --addr
+            - tcp://0.0.0.0:1234
+            - --tlscacert
+            - /certs/ca.crt
+            - --tlscert
+            - /certs/tls.crt
+            - --tlskey
+            - /certs/tls.key
+            - --oci-worker-no-process-sandbox
+            # Keep the cache below the emptyDir size limit so the kubelet does
+            # not evict the Pod. Format: reserved,min-free,max-used in MB.
+            - --oci-worker-gc
+            - --oci-worker-gc-keepstorage=2000,4000,12000
+          ports:
+            - name: buildkit
+              containerPort: 1234
+              protocol: TCP
+          readinessProbe:
+            exec:
+              command:
+                - buildctl
+                - --addr
+                - unix:///run/user/1000/buildkit/buildkitd.sock
+                - debug
+                - workers
+            initialDelaySeconds: 5
+            periodSeconds: 30
+            timeoutSeconds: 10
+          livenessProbe:
+            exec:
+              command:
+                - buildctl
+                - --addr
+                - unix:///run/user/1000/buildkit/buildkitd.sock
+                - debug
+                - workers
+            initialDelaySeconds: 15
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 4
+          securityContext:
+            # The rootless image is built for UID and GID 1000.
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            seccompProfile:
+              type: Unconfined
+            appArmorProfile:
+              type: Unconfined
+          resources:
+            requests:
+              cpu: 500m
+              memory: 1Gi
+              ephemeral-storage: 4Gi
+            limits:
+              cpu: "2"
+              memory: 4Gi
+              # Covers the cache emptyDir (20Gi) plus the writable layer. The
+              # kubelet compares the Pod's total local storage, emptyDir
+              # included, with the sum of its container limits.
+              ephemeral-storage: 24Gi
+          volumeMounts:
+            - name: certs
+              mountPath: /certs
+              readOnly: true
+            # The image declares this path as a VOLUME. An emptyDir works on
+            # nodes that mount the container root nosuid or nodev.
+            - name: cache
+              mountPath: /home/user/.local/share/buildkit
+      volumes:
+        # ca.crt, tls.crt and tls.key, issued by certificates.yaml.
+        - name: certs
+          secret:
+            secretName: buildkitd-tls
+        - name: cache
+          emptyDir:
+            sizeLimit: 20Gi
