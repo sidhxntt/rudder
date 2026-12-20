@@ -3,8 +3,9 @@
 #
 # No annotation: the broker's AWS access comes from the Pod Identity
 # association rudder-system/rudder-backup-identity-broker -> the broker role,
-# which may create and read Pod Identity associations on this cluster and pass
-# only the backup role to pods.eks.amazonaws.com.
+# which may create, read and delete Pod Identity associations on this cluster
+# and pass only the backup role to pods.eks.amazonaws.com. Neither binding nor
+# unbinding reads the Kubernetes API, so the broker has no RBAC.
 apiVersion: v1
 kind: ServiceAccount
 metadata:

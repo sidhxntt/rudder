@@ -180,6 +180,29 @@ def test_backup_broker_network_policy_has_no_gke_metadata_proxy() -> None:
     assert {"protocol": "TCP", "port": 443} in ports
 
 
+def test_backup_broker_may_only_get_namespaces() -> None:
+    """The cap reclaim tells a deleted environment from a live one by reading
+    its namespace; that is the broker's entire Kubernetes API access."""
+
+    role = _one("backup-identity-broker.yaml", "ClusterRole", "rudder-backup-identity-broker")
+    assert role["rules"] == [{"apiGroups": [""], "resources": ["namespaces"], "verbs": ["get"]}]
+    binding = _one(
+        "backup-identity-broker.yaml", "ClusterRoleBinding", "rudder-backup-identity-broker"
+    )
+    assert binding["subjects"] == [
+        {
+            "kind": "ServiceAccount",
+            "name": "rudder-backup-identity-broker",
+            "namespace": "rudder-system",
+        }
+    ]
+    assert binding["roleRef"] == {
+        "apiGroup": "rbac.authorization.k8s.io",
+        "kind": "ClusterRole",
+        "name": "rudder-backup-identity-broker",
+    }
+
+
 def test_external_dns_uses_azure_workload_identity_scoped_like_gcp() -> None:
     values = yaml.safe_load(_text("external-dns-values.yaml"))
     assert values["provider"]["name"] == "azure"
