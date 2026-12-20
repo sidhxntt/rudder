@@ -83,7 +83,54 @@ def test_bootstrap_waits_for_database_secret_migration_and_secret_sync() -> None
     assert "control-plane-migration.yaml" in bootstrap
     assert "job/rudder-control-plane-migrate" in bootstrap
     assert "secret/rudder-control-plane-runtime" in bootstrap
-    assert bootstrap.index("control-plane-migration.yaml") < bootstrap.index("control-plane.yaml")
+    # The full control-plane rollout (Deployment, Service) follows the
+    # migration. Compare the apply lines: the ServiceAccount-only apply of the
+    # same manifest deliberately comes earlier.
+    assert bootstrap.index(MIGRATION_APPLY) < bootstrap.index(CONTROL_PLANE_FULL_APPLY)
+
+
+MIGRATION_APPLY = 'envsubst < "$platform_dir/control-plane-migration.yaml" | kubectl apply -f -'
+CONTROL_PLANE_FULL_APPLY = 'envsubst < "$platform_dir/control-plane.yaml" | kubectl apply -f -'
+SERVICE_ACCOUNT_APPLY = (
+    "envsubst < \"$platform_dir/control-plane.yaml\" | awk '/^---$/ { exit } { print }' "
+    "| kubectl apply -f -"
+)
+
+
+def test_bootstrap_creates_the_control_plane_service_account_before_migration() -> None:
+    """The migration Job runs as rudder-control-plane, which only
+    control-plane.yaml defines. On a fresh cluster the ServiceAccount must
+    exist before the Job, or its Pods are rejected and the wait times out."""
+
+    bootstrap = (REPOSITORY_ROOT / "infra/gcp/scripts/bootstrap-platform.sh").read_text(
+        encoding="utf-8"
+    )
+    migration = (
+        REPOSITORY_ROOT / "infra/kubernetes/platform/control-plane-migration.yaml"
+    ).read_text(encoding="utf-8")
+    control_plane = (REPOSITORY_ROOT / "infra/kubernetes/platform/control-plane.yaml").read_text(
+        encoding="utf-8"
+    )
+
+    assert "serviceAccountName: rudder-control-plane" in migration
+    # The early apply takes the first document only, so it must be exactly the
+    # ServiceAccount, Workload Identity annotation included.
+    first_document = control_plane.split("\n---\n", 1)[0]
+    assert "kind: ServiceAccount" in first_document
+    assert "name: rudder-control-plane" in first_document
+    assert "iam.gke.io/gcp-service-account: ${RUDDER_RUNTIME_GSA}" in first_document
+    assert "kind: Deployment" not in first_document
+
+    service_account = bootstrap.index(SERVICE_ACCOUNT_APPLY)
+    assert service_account < bootstrap.index(
+        "kubectl -n rudder-system wait --for=create serviceaccount/rudder-control-plane"
+    )
+    assert service_account < bootstrap.index(MIGRATION_APPLY)
+    assert bootstrap.index(MIGRATION_APPLY) < bootstrap.index(CONTROL_PLANE_FULL_APPLY)
+    # envsubst must see the runtime GSA when the ServiceAccount is rendered.
+    assert bootstrap.index(
+        "export RUDDER_GCP_PROJECT RUDDER_GCP_REGION RUDDER_GKE_CLUSTER RUDDER_RUNTIME_GSA"
+    ) < (service_account)
 
 
 def test_bootstrap_fails_closed_for_non_immutable_or_out_of_zone_inputs() -> None:
