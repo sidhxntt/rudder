@@ -206,6 +206,48 @@ enabling it through reviewed Terraform:
 - Destructive cluster or node-pool changes remain explicit Terraform/operator
   work outside the Rudder API.
 
+## Local GCS backup drill (no GKE, no cost)
+
+`make verify-kind-gcs` runs the GKE backup path's storage half on Kind,
+against [fake-gcs-server](https://github.com/fsouza/fake-gcs-server)
+(`fsouza/fake-gcs-server:1.52.2`, profile `gcs-emulator` in
+`docker-compose.kind.yml`). It needs `make kind-up` first and never touches
+GCP. Status: **Verified on Kind** on 2026-12-21
+([evidence](evidence/kind-local-2026-12-21.md#gcs-emulator-drill)).
+
+How it works:
+
+- `scripts/verify_kind_gcs.py` builds the control plane's own Kind
+  `RuntimeSettings` with only the GCS target switched on, then calls the real
+  adapter: namespace guardrails, `ensure_cnpg_backup_service_account`, and
+  `apply_cloudnative_postgres`. The cluster gets the unchanged GKE rendering:
+  `gs://` destination, `googleCredentials.gkeEnvironment: true`, the
+  `iam.gke.io/gcp-service-account` annotation, `GOOGLE_CLOUD_PROJECT`, and the
+  GCS backup-egress policy (DNS, metadata proxy 987/988, TCP 443).
+- The only local seam lives in the script, not product code: it adds
+  `STORAGE_EMULATOR_HOST=http://fake-gcs:443` to the CNPG Cluster `env`.
+  barman-cloud 3.17.0 in the CNPG operand creates `storage.Client()` with no
+  arguments, and google-cloud-storage 3.9.0 then uses the emulator endpoint
+  with `AnonymousCredentials`. CNPG passes `spec.env` to instance and recovery
+  Job Pods.
+- The emulator serves plain HTTP on port 443, so the product's TCP 443 egress
+  rule is what admits it under the default-deny policy.
+- It then runs the same backup, WAL-archive, and point-in-time recovery drill
+  as `make verify-kind`, and lists the base and WAL objects in the emulator
+  bucket.
+
+What it cannot prove, and what covers it instead:
+
+| Not emulated | Why | Covered by |
+| --- | --- | --- |
+| Workload Identity token exchange and GCS IAM | The emulator accepts anonymous requests; the GKE metadata server cannot run on Kind | `tests/test_gke_backup_broker.py` (broker binds only the environment's `postgres` KSA, idempotent, private endpoint), `tests/test_gke_backup_identity_contract.py` (Terraform/RBAC scope), and the recorded GKE drills in the Phase 4 evidence |
+| `kubernetes_target == "gke"` gating and the identity broker call | `runtime_settings_from` enables GCS only for GKE with a verified identity; the drill builds settings directly and skips the broker | `tests/test_gke_backup_settings.py` (GKE rejects static S3 keys and requires identity readiness and the private broker) |
+| TLS to `storage.googleapis.com` and real GCS semantics | The emulator is HTTP and only approximates the JSON API | Phase 4 GKE evidence; repeat a real restore drill after resuming GKE |
+
+Stop the emulator with
+`docker compose -f docker-compose.dev.yml -f docker-compose.kind.yml --profile gcs-emulator rm -sf fake-gcs`.
+It keeps objects in memory only.
+
 ## Cost controls
 
 Track node-pool minimums, load balancer/public IP, NAT and egress, Artifact

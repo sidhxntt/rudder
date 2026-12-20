@@ -1,0 +1,43 @@
+# AKS overlay of infra/kubernetes/platform/external-dns-values.yaml. Expanded
+# by bootstrap-platform.sh immediately before Helm applies ExternalDNS. The
+# controller is constrained to the delegated Rudder zone and to routes Rudder
+# owns; TXT ownership makes `policy: sync` safe next to other records.
+#
+# Authentication is Entra Workload ID: the ServiceAccount's client-id names
+# the rudder-external-dns identity (DNS Zone Contributor on the zone only),
+# and azure.json (external-dns-azure-config.yaml) turns on
+# useWorkloadIdentityExtension. It holds no secret.
+provider:
+  name: azure
+
+sources:
+  - ingress
+
+policy: sync
+registry: txt
+txtOwnerId: rudder-${RUDDER_AKS_CLUSTER}
+domainFilters:
+  - ${RUDDER_DNS_NAME}
+labelFilter: app.kubernetes.io/managed-by=rudder
+
+serviceAccount:
+  create: true
+  name: external-dns
+  annotations:
+    azure.workload.identity/client-id: ${RUDDER_EXTERNAL_DNS_CLIENT_ID}
+
+podLabels:
+  azure.workload.identity/use: "true"
+
+extraVolumes:
+  - name: azure-config-file
+    secret:
+      secretName: external-dns-azure
+
+extraVolumeMounts:
+  - name: azure-config-file
+    mountPath: /etc/kubernetes
+    readOnly: true
+
+extraArgs:
+  ingress-class: nginx

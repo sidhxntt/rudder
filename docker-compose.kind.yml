@@ -24,6 +24,28 @@ services:
         mc mb --ignore-existing local/rudder-backups
     networks: [rudder]
 
+  # Local-only GCS emulator for `make verify-kind-gcs`. Behind a profile so
+  # `make kind-up` / `kind-control-plane` never start it. It serves plain HTTP
+  # on 443 so the runtime's real GCS backup-egress rule (TCP 443) admits it;
+  # the host port is loopback-only. No identity is checked by the emulator.
+  fake-gcs:
+    profiles: [gcs-emulator]
+    image: fsouza/fake-gcs-server:1.52.2
+    command:
+      - -scheme
+      - http
+      - -port
+      - "443"
+      - -backend
+      - memory
+      - -public-host
+      - fake-gcs:443
+      - -external-url
+      - http://fake-gcs:443
+    ports:
+      - "127.0.0.1:4443:443"
+    networks: [rudder]
+
   control-plane:
     environment:
       RUDDER_RUNTIME: kubernetes

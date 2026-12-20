@@ -324,5 +324,81 @@ async def test_kind_verifier_allows_only_the_configured_api_server_endpoint() ->
         )
 
 
+def test_recovery_cluster_bootstraps_from_the_source_object_store_only() -> None:
+    verifier = _verifier_module()
+    object_store = {
+        "destinationPath": "s3://rudder-backups/rudder/rudder-env/postgres",
+        "endpointURL": "http://minio:9000",
+        "s3Credentials": {"accessKeyId": {"name": "postgres-backup-s3", "key": "ACCESS_KEY_ID"}},
+        "wal": {"compression": "gzip"},
+    }
+
+    manifest = verifier._recovery_cluster_manifest(
+        name="postgres-restore-abc",
+        source_cluster="postgres",
+        object_store=object_store,
+        storage_size="2048Mi",
+        target_time="2026-12-21T10:00:02Z",
+        labels={"rudder.verifier": "restore"},
+    )
+
+    spec = manifest["spec"]
+    assert manifest["metadata"]["name"] == "postgres-restore-abc"
+    assert spec["instances"] == 1
+    assert spec["storage"] == {"size": "2048Mi"}
+    assert spec["bootstrap"] == {
+        "recovery": {
+            "source": "postgres",
+            "recoveryTarget": {"targetTime": "2026-12-21T10:00:02Z"},
+        }
+    }
+    # barman-cloud keys objects by serverName; it must be the source cluster.
+    assert spec["externalClusters"] == [
+        {"name": "postgres", "barmanObjectStore": {**object_store, "serverName": "postgres"}}
+    ]
+    # A scratch cluster must never archive into the source's backup path.
+    assert "backup" not in spec
+    assert "serverName" not in object_store
+
+
+def test_wal_segment_archive_check_orders_segments_within_a_timeline() -> None:
+    verifier = _verifier_module()
+    target = "000000010000000000000005"
+
+    assert verifier._wal_segment_archived("000000010000000000000005", target)
+    assert verifier._wal_segment_archived("000000010000000000000006\n", target)
+    assert verifier._wal_segment_archived("000000010000000000000005.00000028.backup", target)
+    assert not verifier._wal_segment_archived("000000010000000000000004", target)
+    assert not verifier._wal_segment_archived("", target)
+    # A different timeline is not comparable segment-by-segment.
+    assert not verifier._wal_segment_archived("000000020000000000000009", target)
+
+
+def test_restore_psql_uses_local_socket_and_optional_kubeconfig() -> None:
+    verifier = _verifier_module()
+
+    command = verifier._psql_exec_command(
+        kubeconfig="",
+        namespace="rudder-env",
+        pod="postgres-1",
+        database="app",
+        sql="SELECT 1",
+    )
+    assert command[:7] == ["kubectl", "-n", "rudder-env", "exec", "postgres-1", "-c", "postgres"]
+    assert command[-2:] == ["-c", "SELECT 1"]
+    assert "ON_ERROR_STOP=1" in command
+    # No host, user, or password: peer auth over the instance's local socket.
+    assert not {"-h", "-U", "-W", "--password"} & set(command)
+
+    with_config = verifier._psql_exec_command(
+        kubeconfig="/tmp/kubeconfig",
+        namespace="rudder-env",
+        pod="postgres-1",
+        database="app",
+        sql="SELECT 1",
+    )
+    assert with_config[:3] == ["kubectl", "--kubeconfig", "/tmp/kubeconfig"]
+
+
 async def _async(value):
     return value
