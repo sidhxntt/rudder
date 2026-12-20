@@ -15,6 +15,7 @@ from rudder_cp.models import (
     PullRequestNotification,
     Service,
 )
+from rudder_cp.services import domains
 from rudder_cp.services.github_app import GitHubAppClient, GitHubAppError
 
 log = logging.getLogger(__name__)
@@ -52,13 +53,12 @@ def enqueue_ready_notification(
     ).first()
     if existing is not None:
         return existing
-    scheme = "https" if settings.tls_mode == "acme" else "http"
     notification = PullRequestNotification(
         deployment_id=deployment.id,
         installation_id=imported.installation_id,
         repository=imported.repository,
         pull_request_number=environment.github_pr_number,
-        body=f"Rudder PR environment ready: {scheme}://{domain.hostname}",
+        body=f"Rudder PR environment ready: {domains.public_url(domain.hostname, settings)}",
     )
     session.add(notification)
     try:

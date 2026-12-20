@@ -540,6 +540,54 @@ def test_a_signed_fork_pull_request_is_acknowledged_and_builds_nothing(
         assert len(session.exec(select(Environment)).all()) == 1
 
 
+def test_a_pull_request_over_the_environment_limit_is_acknowledged(
+    client: TestClient, engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A full project is not a failed delivery: GitHub would retry it forever."""
+    from rudder_cp.routers import webhooks
+
+    monkeypatch.setattr(
+        webhooks,
+        "get_settings",
+        lambda: Settings(
+            secret_keys="", github_webhook_secret=SECRET, github_pr_environment_limit=0
+        ),
+    )
+    with Session(engine) as session:
+        production = session.exec(select(Environment)).one()
+        production.is_production = True
+        session.add(production)
+        session.commit()
+    client.app.state.agent = object()  # type: ignore[attr-defined]
+    client.app.state.github = AsyncMock()  # type: ignore[attr-defined]
+    base = {"id": 1, "full_name": "me/shop-api"}
+    body = json.dumps(
+        {
+            "action": "opened",
+            "number": 8,
+            "repository": base,
+            "pull_request": {
+                "head": {"ref": "feature/x", "sha": "d" * 40, "repo": base},
+                "base": {"ref": "main", "repo": base},
+            },
+        }
+    ).encode()
+    response = client.post(
+        "/webhooks/github",
+        content=body,
+        headers={"X-Hub-Signature-256": _sign(body), "X-GitHub-Event": "pull_request"},
+    )
+    assert response.status_code == 202
+    assert response.json() == {
+        "environments": [],
+        "detail": "ignored: PR environment limit reached",
+        "limit": 0,
+    }
+    with Session(engine) as session:
+        assert session.exec(select(Deployment)).all() == []
+        assert len(session.exec(select(Environment)).all()) == 1
+
+
 def test_an_unconfigured_secret_refuses_rather_than_trusting_the_caller(
     engine: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
