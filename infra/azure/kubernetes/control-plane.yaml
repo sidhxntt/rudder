@@ -1,0 +1,149 @@
+# AKS overlay of infra/kubernetes/platform/control-plane.yaml. Expanded by
+# infra/azure/scripts/bootstrap-platform.sh with envsubst. The ServiceAccount
+# lives in control-plane-serviceaccount.yaml so the migration Job can use it
+# before this Deployment exists.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rudder-control-plane
+  namespace: rudder-system
+  labels:
+    app.kubernetes.io/name: rudder-control-plane
+    app.kubernetes.io/part-of: rudder
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: rudder-control-plane
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: rudder-control-plane
+        app.kubernetes.io/part-of: rudder
+        # Only labelled Pods are mutated by the Workload ID webhook, which
+        # injects AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_FEDERATED_TOKEN_FILE
+        # and the projected token. Without the label the Pod has no identity.
+        azure.workload.identity/use: "true"
+    spec:
+      serviceAccountName: rudder-control-plane
+      # The control plane runs on the tainted platform pool. Customer
+      # releases go to the workloads pool (RUDDER_KUBERNETES_WORKLOAD_POOL).
+      nodeSelector:
+        rudder.pool: platform
+      tolerations:
+        - key: rudder.pool
+          operator: Equal
+          value: platform
+          effect: NoSchedule
+      volumes:
+        # Client certificate for the in-cluster BuildKit mTLS listener,
+        # issued by cert-manager from infra/kubernetes/buildkit/certificates.yaml.
+        - name: buildkit-client-tls
+          secret:
+            secretName: rudder-buildkit-client-tls
+            defaultMode: 0400
+      containers:
+        - name: control-plane
+          image: ${RUDDER_CONTROL_PLANE_IMAGE}
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - secretRef:
+                name: rudder-control-plane-runtime
+          env:
+            # CNPG owns this generated credential Secret. Its standard URI is
+            # normalised to SQLAlchemy's psycopg driver by Settings.
+            - name: RUDDER_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: rudder-control-plane-db-app
+                  key: uri
+            - name: RUDDER_RUNTIME
+              value: kubernetes
+            - name: RUDDER_KUBERNETES_TARGET
+              value: aks
+            # AKS has a dedicated, untainted workloads pool from the start
+            # (enable_workloads_pool defaults to true in infra/azure/terraform).
+            - name: RUDDER_KUBERNETES_WORKLOAD_POOL
+              value: workloads
+            # CNPG reaches the API server through the kubernetes Service. The
+            # bootstrap derives this /32 from the in-cluster endpoint.
+            - name: RUDDER_KUBERNETES_API_SERVER_ENDPOINT_CIDR
+              value: ${RUDDER_KUBERNETES_API_SERVER_ENDPOINT_CIDR}
+            - name: RUDDER_BASE_DOMAIN
+              value: ${RUDDER_KUBERNETES_PUBLIC_DOMAIN}
+            - name: RUDDER_KUBERNETES_PUBLIC_DOMAIN
+              value: ${RUDDER_KUBERNETES_PUBLIC_DOMAIN}
+            - name: RUDDER_KUBERNETES_CERTIFICATE_ISSUER
+              value: ${RUDDER_KUBERNETES_CERTIFICATE_ISSUER}
+            - name: RUDDER_KUBERNETES_POSTGRES_OPERATOR
+              value: cloudnativepg
+            # The private ClusterIP broker adds per-environment federated
+            # credentials to the backup identity. The control plane itself
+            # cannot change any Azure identity.
+            - name: RUDDER_KUBERNETES_BACKUP_IDENTITY_BROKER_URL
+              value: http://rudder-backup-identity-broker.rudder-system.svc.cluster.local
+            # CNPG backups to Azure Blob through Entra Workload ID
+            # (azureCredentials.inheritFromAzureAD). No storage key exists.
+            - name: RUDDER_KUBERNETES_BACKUP_AZURE_STORAGE_ACCOUNT
+              value: ${RUDDER_BACKUP_STORAGE_ACCOUNT}
+            - name: RUDDER_KUBERNETES_BACKUP_AZURE_CONTAINER
+              value: ${RUDDER_BACKUP_CONTAINER}
+            - name: RUDDER_KUBERNETES_BACKUP_AZURE_CLIENT_ID
+              value: ${RUDDER_BACKUP_CLIENT_ID}
+            # Stays "false" until a paid session proves a base backup, WAL
+            # archiving and a restore on AKS (docs/aks-operations.md).
+            - name: RUDDER_KUBERNETES_BACKUP_AZURE_IDENTITY_READY
+              value: "${RUDDER_AZURE_BACKUP_IDENTITY_READY}"
+            - name: RUDDER_REGISTRY
+              value: ${RUDDER_REGISTRY}
+            # Source builds go to the in-cluster rootless BuildKit on the
+            # workloads pool over mTLS (infra/kubernetes/buildkit).
+            - name: RUDDER_BUILDKIT_ADDR
+              value: tcp://buildkitd.rudder-build.svc.cluster.local:1234
+            - name: RUDDER_BUILDKIT_TLS_SERVER_NAME
+              value: buildkitd.rudder-build.svc.cluster.local
+            - name: RUDDER_BUILDKIT_TLS_CA_FILE
+              value: /etc/rudder/buildkit-tls/ca.crt
+            - name: RUDDER_BUILDKIT_TLS_CERT_FILE
+              value: /etc/rudder/buildkit-tls/tls.crt
+            - name: RUDDER_BUILDKIT_TLS_KEY_FILE
+              value: /etc/rudder/buildkit-tls/tls.key
+          volumeMounts:
+            - name: buildkit-client-tls
+              mountPath: /etc/rudder/buildkit-tls
+              readOnly: true
+          ports:
+            - containerPort: 8000
+              name: http
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 20
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rudder-control-plane
+  namespace: rudder-system
+spec:
+  selector:
+    app.kubernetes.io/name: rudder-control-plane
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
