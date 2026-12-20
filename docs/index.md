@@ -20,6 +20,8 @@ operating as a live environment. The [Phase 4 controlled-beta evidence](evidence
 remains valid but historical, dated through 2026-08-15. **Kind** is the active
 development target. To tear down or resume GKE, follow
 [GKE operations: Pausing and resuming GKE](gke-operations.md#pausing-and-resuming-gke).
+To bring GKE back for one paid re-verification and pause it again, use the
+[Resume checklist (one paid session)](gke-operations.md#resume-checklist-one-paid-session).
 
 ## GitHub Wiki publication
 
@@ -119,6 +121,7 @@ point-in-time evidence rather than a blanket production guarantee.
 | Why a public install refuses to start with default secrets | [Configuration](configuration.md#unsafe-default-secrets-on-public-deployments) and [Phase 4](phases/phase-4.md) |
 | GKE preflight, bootstrap, verification, capacity, and recovery | [GKE operations](gke-operations.md) and [Phase 4 evidence](evidence/phase-4-controlled-beta.md) |
 | Pausing GKE for cost and confirming nothing still bills | [Pausing and resuming GKE](gke-operations.md#pausing-and-resuming-gke) and `scripts/gcp-leftovers.sh` |
+| Resuming GKE for one paid session, re-verifying it, and pausing it again | [Resume checklist (one paid session)](gke-operations.md#resume-checklist-one-paid-session) |
 | What transfers to AWS or Azure | [Multi-cloud mapping](multi-cloud.md) |
 
 ## Documentation maintenance rule
