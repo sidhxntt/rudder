@@ -9,7 +9,9 @@ from __future__ import annotations
 
 from rudder_cp.config import Settings
 from rudder_cp.runtime.kubernetes import AsyncKubernetesApi, RuntimeSettings
+from rudder_cp.runtime.providers.aks import AksProvider
 from rudder_cp.runtime.providers.base import BackupIdentityBinder, CloudProvider
+from rudder_cp.runtime.providers.eks import EksProvider
 from rudder_cp.runtime.providers.gke import GkeProvider
 from rudder_cp.runtime.providers.kind import KindProvider
 
@@ -30,6 +32,12 @@ def cloud_provider(settings: Settings) -> CloudProvider:
             return KindProvider(settings)
         case "gke":
             return GkeProvider(settings)
+        case "eks":
+            return EksProvider(settings)
+        case "aks":
+            return AksProvider(settings)
+    # Settings validation makes this unreachable; a hand-built settings
+    # object must still never fall back to some other target.
     raise ValueError(f"Unsupported RUDDER_KUBERNETES_TARGET={settings.kubernetes_target}.")
 
 

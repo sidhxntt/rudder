@@ -31,6 +31,13 @@ def is_unsafe_secret_value(name: str, value: str) -> bool:
     return value.strip() in UNSAFE_SECRET_VALUES[name]
 
 
+# One control plane drives exactly one Kubernetes target. ``kind`` is local;
+# every other target is a managed cloud cluster and therefore public. The
+# behaviour of each target lives in ``rudder_cp.runtime.providers``.
+KubernetesTarget = Literal["kind", "gke", "eks", "aks"]
+MANAGED_KUBERNETES_TARGETS: frozenset[str] = frozenset({"gke", "eks", "aks"})
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="RUDDER_",
@@ -119,6 +126,13 @@ class Settings(BaseSettings):
 
     registry: str = "localhost:5000"
     buildkit_addr: str = "tcp://registry:1234"
+    # Client certificate for an in-cluster BuildKit that requires mTLS (the
+    # portable EKS/AKS builder). All three files must be set to enable TLS;
+    # the server name is optional and overrides the address host for SNI.
+    buildkit_tls_ca_file: str = ""
+    buildkit_tls_cert_file: str = ""
+    buildkit_tls_key_file: str = ""
+    buildkit_tls_server_name: str = ""
     docker_network: str = "rudder"
     # Phase 2: fast enough to meet the 60-second replacement target while
     # leaving time for heartbeat confirmation and idempotent cleanup.
@@ -143,13 +157,23 @@ class Settings(BaseSettings):
             and self.gcp_build_service_account
         )
 
+    @property
+    def buildkit_tls_configured(self) -> bool:
+        return bool(
+            self.buildkit_tls_ca_file and self.buildkit_tls_cert_file and self.buildkit_tls_key_file
+        )
+
+    # EKS (scaffolding; implemented by the EKS provider, not verified on AWS).
+    # The region selects the ECR endpoint and is passed to CNPG as AWS_REGION.
+    aws_region: str = ""
     # Phase 3 — the control plane keeps its deployment model while swapping
     # the execution backend from a Docker agent to Kubernetes.
     runtime: Literal["docker", "kubernetes"] = "docker"
-    # ``kind`` is an explicitly local developer target. ``gke`` means the
-    # control plane is running inside the production cluster and must use its
-    # mounted ServiceAccount token rather than an operator's kubeconfig.
-    kubernetes_target: Literal["kind", "gke"] = "kind"
+    # ``kind`` is an explicitly local developer target. ``gke``, ``eks`` and
+    # ``aks`` mean the control plane is running inside a managed cluster and
+    # must use its mounted ServiceAccount token rather than an operator's
+    # kubeconfig. ``eks`` and ``aks`` are scaffolding: this build refuses them.
+    kubernetes_target: KubernetesTarget = "kind"
     kubernetes_kubeconfig: str = ""
     kubernetes_namespace_prefix: str = "rudder"
     kubernetes_ingress_class: str = "nginx"
@@ -207,10 +231,44 @@ class Settings(BaseSettings):
     # verifies the exact per-environment CNPG binding during reconciliation.
     # Merely knowing a bucket and GSA must never expose a non-functional UI.
     kubernetes_backup_gcs_identity_ready: bool = False
+    # EKS backups: S3 through EKS Pod Identity, never a static key. The
+    # identity-ready flag has the same opt-in meaning as the GCS one above.
+    kubernetes_backup_aws_s3_bucket: str = ""
+    kubernetes_backup_aws_identity_ready: bool = False
+    # AKS backups: Azure Blob through Microsoft Entra Workload ID. The client
+    # ID is the backup user-assigned managed identity's, used as the CNPG
+    # ServiceAccount annotation.
+    kubernetes_backup_azure_storage_account: str = ""
+    kubernetes_backup_azure_container: str = ""
+    kubernetes_backup_azure_client_id: str = ""
+    kubernetes_backup_azure_identity_ready: bool = False
 
     @property
     def kubernetes_backup_configured(self) -> bool:
-        return self.kubernetes_s3_backup_configured or self.kubernetes_gcs_backup_ready
+        return (
+            self.kubernetes_s3_backup_configured
+            or self.kubernetes_gcs_backup_ready
+            or self.kubernetes_aws_backup_ready
+            or self.kubernetes_azure_backup_ready
+        )
+
+    @property
+    def kubernetes_aws_backup_ready(self) -> bool:
+        return bool(
+            self.kubernetes_backup_aws_s3_bucket
+            and self.kubernetes_backup_aws_identity_ready
+            and self.kubernetes_backup_identity_broker_url
+        )
+
+    @property
+    def kubernetes_azure_backup_ready(self) -> bool:
+        return bool(
+            self.kubernetes_backup_azure_storage_account
+            and self.kubernetes_backup_azure_container
+            and self.kubernetes_backup_azure_client_id
+            and self.kubernetes_backup_azure_identity_ready
+            and self.kubernetes_backup_identity_broker_url
+        )
 
     @property
     def kubernetes_s3_backup_configured(self) -> bool:
@@ -237,76 +295,40 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_kubernetes_target(self) -> Settings:
-        if self.kubernetes_target != "gke":
-            if (
-                self.kubernetes_backup_gcs_bucket
-                or self.kubernetes_backup_gcp_service_account
-                or self.kubernetes_backup_identity_broker_url
-                or self.kubernetes_backup_gcs_identity_ready
-            ):
-                raise ValueError(
-                    "Native GCS Workload Identity backups require RUDDER_KUBERNETES_TARGET=gke."
-                )
-            return self
-        if self.runtime != "kubernetes":
-            raise ValueError("RUDDER_KUBERNETES_TARGET=gke requires RUDDER_RUNTIME=kubernetes.")
-        if self.kubernetes_workload_pool != "platform":
-            raise ValueError(
-                "The current 12-vCPU GKE topology requires "
-                "RUDDER_KUBERNETES_WORKLOAD_POOL=platform."
-            )
-        if (
-            not self.kubernetes_public_domain
-            or self.kubernetes_public_domain.endswith(".localhost")
-            or self.kubernetes_public_domain == "localhost"
+        """Reject settings that belong to another target, then apply the
+        selected provider's own rules (``rudder_cp.runtime.providers``)."""
+
+        target = self.kubernetes_target
+        if target != "gke" and (
+            self.kubernetes_backup_gcs_bucket
+            or self.kubernetes_backup_gcp_service_account
+            or self.kubernetes_backup_gcs_identity_ready
         ):
             raise ValueError(
-                "RUDDER_KUBERNETES_TARGET=gke requires a non-localhost "
-                "RUDDER_KUBERNETES_PUBLIC_DOMAIN."
+                "Native GCS Workload Identity backups require RUDDER_KUBERNETES_TARGET=gke."
             )
-        if self.base_domain != self.kubernetes_public_domain:
+        if target == "kind" and self.kubernetes_backup_identity_broker_url:
+            # The broker binds a cloud identity; Kind has none to bind.
             raise ValueError(
-                "RUDDER_KUBERNETES_TARGET=gke requires RUDDER_BASE_DOMAIN to match "
-                "RUDDER_KUBERNETES_PUBLIC_DOMAIN."
+                "Native GCS Workload Identity backups require RUDDER_KUBERNETES_TARGET=gke."
             )
-        if not self.kubernetes_certificate_issuer:
-            raise ValueError(
-                "RUDDER_KUBERNETES_TARGET=gke requires RUDDER_KUBERNETES_CERTIFICATE_ISSUER."
-            )
-        if self.registry.startswith("localhost:") or self.registry.startswith("kind-registry:"):
-            raise ValueError(
-                "RUDDER_KUBERNETES_TARGET=gke requires an Artifact Registry hostname, "
-                "not a local registry."
-            )
-        if any(
-            (
-                self.kubernetes_backup_s3_endpoint,
-                self.kubernetes_backup_s3_bucket,
-                self.kubernetes_backup_s3_access_key,
-                self.kubernetes_backup_s3_secret_key,
-            )
+        if target != "eks" and (
+            self.aws_region
+            or self.kubernetes_backup_aws_s3_bucket
+            or self.kubernetes_backup_aws_identity_ready
         ):
-            raise ValueError(
-                "RUDDER_KUBERNETES_TARGET=gke forbids static S3 backup credentials. "
-                "Use the GCS Workload Identity backup integration instead."
-            )
-        if bool(self.kubernetes_backup_gcs_bucket) != bool(
-            self.kubernetes_backup_gcp_service_account
+            raise ValueError("AWS settings require RUDDER_KUBERNETES_TARGET=eks.")
+        if target != "aks" and (
+            self.kubernetes_backup_azure_storage_account
+            or self.kubernetes_backup_azure_container
+            or self.kubernetes_backup_azure_client_id
+            or self.kubernetes_backup_azure_identity_ready
         ):
-            raise ValueError("GKE GCS backups require both a GCS bucket and service account.")
-        if self.kubernetes_backup_gcs_identity_ready and not self.kubernetes_gcs_backup_configured:
-            raise ValueError(
-                "GKE GCS backups require a bucket and service account before the "
-                "identity-ready flag can be enabled."
-            )
-        if (
-            self.kubernetes_backup_gcs_identity_ready
-            and not self.kubernetes_backup_identity_broker_url
-        ):
-            raise ValueError(
-                "GKE GCS backups require RUDDER_KUBERNETES_BACKUP_IDENTITY_BROKER_URL "
-                "before the identity-ready flag can be enabled."
-            )
+            raise ValueError("Azure settings require RUDDER_KUBERNETES_TARGET=aks.")
+        # Imported lazily: the providers import this module.
+        from rudder_cp.runtime.providers import validate_target_settings
+
+        validate_target_settings(self)
         return self
 
     # D3(b) — the control plane never touches Docker directly, it calls the agent.
@@ -350,18 +372,18 @@ class Settings(BaseSettings):
           generated route is then a real DNS name. This alone covers both public
           paths: ACME cannot issue for localhost (D8), and the GKE validator
           above forces ``base_domain`` to equal a non-localhost public domain.
-        * ``RUDDER_TLS_MODE=acme`` and ``RUDDER_KUBERNETES_TARGET=gke`` are the
-          explicit public opt-ins. They are listed too so the guard does not
-          silently depend on the domain rule or the GKE validator staying as
-          they are today.
+        * ``RUDDER_TLS_MODE=acme`` and a managed ``RUDDER_KUBERNETES_TARGET``
+          (``gke``, ``eks`` or ``aks``) are the explicit public opt-ins. They
+          are listed too so the guard does not silently depend on the domain
+          rule or the provider validators staying as they are today.
         """
         reasons: list[str] = []
         if not _is_local_domain(self.base_domain):
             reasons.append("RUDDER_BASE_DOMAIN is not a localhost name")
         if self.tls_mode == "acme":
             reasons.append("RUDDER_TLS_MODE=acme")
-        if self.kubernetes_target == "gke":
-            reasons.append("RUDDER_KUBERNETES_TARGET=gke")
+        if self.kubernetes_target in MANAGED_KUBERNETES_TARGETS:
+            reasons.append(f"RUDDER_KUBERNETES_TARGET={self.kubernetes_target}")
         return reasons
 
     @property

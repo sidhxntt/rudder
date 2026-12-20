@@ -10,7 +10,9 @@ resolves identically for the push here and the pull on the node later.
 """
 
 import asyncio
+import base64
 import json
+import os
 import re
 import shutil
 import tarfile
@@ -24,6 +26,7 @@ import httpx
 
 from rudder_cp.config import Settings
 from rudder_cp.logs.store import BuildLogStore
+from rudder_cp.runtime.providers.base import RegistryCredentials
 from rudder_cp.runtime.providers.gke import _SHA256_DIGEST, validate_gke_image
 from rudder_cp.runtime.targets import cloud_provider
 from rudder_cp.services.detect import detect, render_dockerfile
@@ -155,7 +158,11 @@ async def build_image(
             image_reference = provider.validate_image_reference(f"{repository}@{digest}")
             await _log(store, request, f"pushed immutable image {image_reference}")
         else:
-            await _buildctl(
+            # ECR needs the per-service repository before the first push;
+            # every other registry creates it implicitly (a no-op here).
+            await provider.ensure_image_repository(repository)
+            credentials = await provider.registry_credentials()
+            digest = await _buildctl(
                 request,
                 context=repo_dir,
                 dockerfile_dir=dockerfile_dir,
@@ -163,7 +170,16 @@ async def build_image(
                 image_tag=image_tag,
                 store=store,
                 settings=settings,
+                metadata_file=(
+                    workdir / "buildkit-metadata.json"
+                    if provider.requires_immutable_digest
+                    else None
+                ),
+                credentials=credentials,
             )
+            if provider.requires_immutable_digest:
+                image_reference = provider.validate_image_reference(f"{repository}@{digest}")
+                await _log(store, request, f"pushed immutable image {image_reference}")
         return BuildResult(image_tag=image_reference, commit_sha=sha)
     except BuildFailed as exc:
         await _log(store, request, f"BUILD FAILED: {exc}")
@@ -201,8 +217,19 @@ def _authed_remote(source_repo: str, settings: Settings, git_token: str | None =
     return f"https://github.com/{repo}.git"
 
 
-def _scrub(text: str, settings: Settings, git_token: str | None = None) -> str:
-    for token in (settings.github_token, git_token):
+def _scrub(
+    text: str,
+    settings: Settings,
+    git_token: str | None = None,
+    *,
+    secrets: tuple[str, ...] = (),
+) -> str:
+    """Replace every known credential with ``***``.
+
+    ``secrets`` carries per-build credentials, such as a registry push token,
+    that exist only for one subprocess.
+    """
+    for token in (settings.github_token, git_token, *secrets):
         if token:
             text = text.replace(token, "***")
     return text
@@ -540,7 +567,7 @@ def _required_text(payload: dict[str, object], key: str, error: str) -> str:
     return value
 
 
-# ------------------------------------------------------------------ buildkit (local only)
+# ------------------------------------------------------------------ buildkit
 
 
 async def _buildctl(
@@ -553,6 +580,7 @@ async def _buildctl(
     store: BuildLogStore,
     settings: Settings,
     metadata_file: Path | None = None,
+    credentials: RegistryCredentials | None = None,
 ) -> str | None:
     output_spec = ",".join(
         [
@@ -569,6 +597,7 @@ async def _buildctl(
         "buildctl",
         "--addr",
         settings.buildkit_addr,
+        *_buildkit_tls_flags(settings),
         "build",
         "--frontend",
         "dockerfile.v0",
@@ -592,7 +621,29 @@ async def _buildctl(
     if metadata_file is not None:
         command.extend(["--metadata-file", str(metadata_file)])
     await _log(store, request, f"building {image_tag}")
-    code = await _stream(command, request, store, settings, timeout=_BUILD_TIMEOUT_SECONDS)
+    docker_config = (
+        await asyncio.to_thread(_write_docker_config, credentials)
+        if credentials is not None
+        else None
+    )
+    try:
+        code = await _stream(
+            command,
+            request,
+            store,
+            settings,
+            timeout=_BUILD_TIMEOUT_SECONDS,
+            env=(
+                {**os.environ, "DOCKER_CONFIG": str(docker_config)}
+                if docker_config is not None
+                else None
+            ),
+            secrets=_credential_secrets(credentials),
+        )
+    finally:
+        # The push token must not outlive this one subprocess.
+        if docker_config is not None:
+            shutil.rmtree(docker_config, ignore_errors=True)
     if code != 0:
         raise BuildFailed(
             "Image build failed. The build log above has the reason. "
@@ -603,6 +654,54 @@ async def _buildctl(
     if metadata_file is None:
         return None
     return _read_image_digest(metadata_file)
+
+
+def _buildkit_tls_flags(settings: Settings) -> list[str]:
+    """Client mTLS for an in-cluster BuildKit; empty for the Compose builder."""
+    if not settings.buildkit_tls_configured:
+        return []
+    flags = [
+        "--tlscacert",
+        settings.buildkit_tls_ca_file,
+        "--tlscert",
+        settings.buildkit_tls_cert_file,
+        "--tlskey",
+        settings.buildkit_tls_key_file,
+    ]
+    if settings.buildkit_tls_server_name:
+        flags.extend(["--tlsservername", settings.buildkit_tls_server_name])
+    return flags
+
+
+def _registry_auth(credentials: RegistryCredentials) -> str:
+    return base64.b64encode(
+        f"{credentials.username}:{credentials.password}".encode()
+    ).decode("ascii")
+
+
+def _credential_secrets(credentials: RegistryCredentials | None) -> tuple[str, ...]:
+    if credentials is None:
+        return ()
+    return (credentials.password, _registry_auth(credentials))
+
+
+def _write_docker_config(credentials: RegistryCredentials) -> Path:
+    """A private DOCKER_CONFIG holding one registry push credential.
+
+    ``mkdtemp`` creates the directory readable by this user only (0700); the
+    file is 0600. buildctl reads it for the push, and the caller deletes the
+    directory as soon as the subprocess exits.
+    """
+    directory = Path(tempfile.mkdtemp(prefix="rudder-docker-config-"))
+    directory.chmod(0o700)
+    config_file = directory / "config.json"
+    descriptor = os.open(config_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        json.dump(
+            {"auths": {credentials.registry_host: {"auth": _registry_auth(credentials)}}},
+            handle,
+        )
+    return directory
 
 
 def _read_image_digest(metadata_file: Path) -> str:
@@ -628,12 +727,17 @@ async def _run(
     timeout: int,  # noqa: ASYNC109
     settings: Settings,
     git_token: str | None = None,
+    env: dict[str, str] | None = None,
 ) -> tuple[int, str]:
-    """Run to completion, capturing merged output. For short commands only."""
+    """Run to completion, capturing merged output. For short commands only.
+
+    ``env`` replaces the inherited environment; ``None`` inherits it.
+    """
     process = await asyncio.create_subprocess_exec(
         *command,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
+        env=env,
     )
     try:
         stdout, _ = await asyncio.wait_for(process.communicate(), timeout=timeout)
@@ -653,16 +757,21 @@ async def _stream(
     settings: Settings,
     *,
     timeout: int,  # noqa: ASYNC109 — see _run
+    env: dict[str, str] | None = None,
+    secrets: tuple[str, ...] = (),
 ) -> int:
     """Run, streaming output into the build log line by line as it arrives.
 
     The log is a file and the SSE endpoint tails that file, so a client that
     disconnects here changes nothing — this loop never looks at a connection.
+    ``env`` replaces the inherited environment for this subprocess only;
+    ``None`` inherits it. ``secrets`` are scrubbed from every logged line.
     """
     process = await asyncio.create_subprocess_exec(
         *command,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
+        env=env,
     )
     assert process.stdout is not None
 
@@ -671,7 +780,12 @@ async def _stream(
             await _log(
                 store,
                 request,
-                _scrub(raw.decode(errors="replace").rstrip("\n"), settings, request.git_token),
+                _scrub(
+                    raw.decode(errors="replace").rstrip("\n"),
+                    settings,
+                    request.git_token,
+                    secrets=secrets,
+                ),
             )
 
     try:

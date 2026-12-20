@@ -55,12 +55,16 @@ def create_backup_identity_broker_app(
 
     @app.post("/internal/backup-identities/cloudnativepg", tags=["internal"])
     async def bind_cloudnativepg(request: CloudNativePgBindingRequest) -> dict[str, str]:
-        broker = broker_for_target(
-            target,
-            project_id=configured_project_id,
-            backup_service_account=configured_backup_gsa,
-            iam_factory=iam_factory,
-        )
+        try:
+            broker = broker_for_target(
+                target,
+                project_id=configured_project_id,
+                backup_service_account=configured_backup_gsa,
+                iam_factory=iam_factory,
+            )
+        except ValueError as exc:
+            # A target whose broker cannot run here fails closed.
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
         if broker is None:
             raise HTTPException(status_code=503, detail="backup identity broker is not configured")
         try:
