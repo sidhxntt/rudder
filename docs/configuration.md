@@ -288,8 +288,18 @@ This is what the code does for each step. You can use either relay.
    `pr-<number>-<first 8 hex characters of the project id>`. The clone uses the
    PR head branch and copies the production variables. It then queues
    deployments for the head SHA. Each project is capped at
-   `RUDDER_GITHUB_PR_ENVIRONMENT_LIMIT` PR environments (default `10`); above
-   the cap the delivery fails with `pr_environment_limit_reached`.
+   `RUDDER_GITHUB_PR_ENVIRONMENT_LIMIT` PR environments (default `10`). A PR
+   that would go over the cap gets no environment, but the delivery still
+   succeeds: it returns `202` with
+   `"detail": "ignored: PR environment limit reached"` and the `limit`, so
+   GitHub does not retry it. On `opened` and `reopened`, Rudder tries to
+   comment on the PR naming the limit and `RUDDER_GITHUB_PR_ENVIRONMENT_LIMIT`.
+   It uses the same App installation as the queued comment. `synchronize` does
+   not repeat that comment. A failed comment is logged and does not fail the
+   delivery. Once another PR closes (or the limit is raised), push a commit or
+   reopen the PR to get an environment. Existing PR environments keep updating
+   while the cap is reached. **Implemented** and unit tested; not yet Verified
+   against GitHub.
 3. **Find the URL.** System hostnames are
    `{service}.{environment}.{RUDDER_BASE_DOMAIN}`, so with the local default
    `RUDDER_BASE_DOMAIN=localhost` the address is
@@ -299,9 +309,15 @@ This is what the code does for each step. You can use either relay.
    - **Kind runtime:** the ingress is on host port 80, so the commented URL
      works as written.
    - **Docker runtime:** Traefik is published on
-     `${RUDDER_TRAEFIK_HTTP_PORT:-8082}`. Add that port to the URL
-     (`http://<service>.pr-<number>-<prefix>.localhost:8082`); the PR comment
-     does not include it.
+     `${RUDDER_TRAEFIK_HTTP_PORT:-8082}`. `docker-compose.dev.yml` passes the
+     same `RUDDER_TRAEFIK_HTTP_PORT` to the control plane (default `8082`), and
+     the queued and ready comments include it
+     (`http://<service>.pr-<number>-<prefix>.localhost:8082`). With port `80`,
+     or with `RUDDER_TLS_MODE=acme` (HTTPS on 443), no port is added. If you
+     run the control plane outside that Compose file, set
+     `RUDDER_TRAEFIK_HTTP_PORT` to the port Traefik is published on.
+     **Implemented** and unit tested. The web UI's service links do not add
+     this port yet.
 4. **Push to the PR branch.** GitHub sends `pull_request` `synchronize` and a
    `push`. Both queue a deployment for the new SHA. The second delivery is
    recognized as a duplicate for that service and commit and skipped.

@@ -22,9 +22,11 @@ from rudder_cp.models import (
     Variable,
 )
 from rudder_cp.services import pr_notifications
+from rudder_cp.services.domains import public_url
 from rudder_cp.services.environments import (
     FORK_IGNORED_DETAIL,
     FORK_PR_COMMENT,
+    LIMIT_IGNORED_DETAIL,
     handle_pull_request,
 )
 from rudder_cp.services.github_app import GitHubAppError
@@ -113,7 +115,7 @@ def session() -> Session:
 
 @pytest.mark.asyncio
 async def test_pr_open_replay_and_close_are_idempotent(session: Session, tmp_path) -> None:
-    settings = Settings(traefik_dynamic_dir=str(tmp_path))
+    settings = Settings(traefik_dynamic_dir=str(tmp_path), runtime="docker", traefik_http_port=8082)
     github = FakeGitHub()
     created = await handle_pull_request(
         session,
@@ -136,7 +138,7 @@ async def test_pr_open_replay_and_close_are_idempotent(session: Session, tmp_pat
     )
     assert github.comments[0][3] == (
         "Rudder PR environment deployment queued: "
-        f"http://api.pr-42-{preview.project_id.hex[:8]}.localhost"
+        f"http://api.pr-42-{preview.project_id.hex[:8]}.localhost:8082"
     )
 
     replayed = await handle_pull_request(
@@ -230,9 +232,12 @@ async def test_ready_notification_is_persisted_and_retried(
         session,
         deployment=deployment,
         service=service,
-        settings=Settings(traefik_dynamic_dir=str(tmp_path)),
+        settings=Settings(
+            traefik_dynamic_dir=str(tmp_path), runtime="docker", traefik_http_port=8082
+        ),
     )
     assert queued is not None
+    assert queued.body == "Rudder PR environment ready: http://api.pr-77.localhost:8082"
 
     class FailingGitHub:
         async def comment_on_pull_request(self, *_args: object) -> None:
@@ -420,4 +425,119 @@ async def test_closed_fork_pr_still_tears_down_a_pre_existing_environment(
         github=FakeGitHub(),  # type: ignore[arg-type]
     )
     assert result["detail"] == "destroyed"
+    assert session.exec(select(Environment).where(Environment.github_pr_number == 42)).all() == []
+
+
+@pytest.mark.parametrize(
+    ("overrides", "expected"),
+    [
+        pytest.param(
+            {"runtime": "docker", "traefik_http_port": 8082},
+            "http://api.pr-1-abcd1234.localhost:8082",
+            id="docker-default-port",
+        ),
+        pytest.param(
+            {"runtime": "docker", "traefik_http_port": 9090},
+            "http://api.pr-1-abcd1234.localhost:9090",
+            id="docker-custom-port",
+        ),
+        pytest.param(
+            {"runtime": "docker", "traefik_http_port": 80},
+            "http://api.pr-1-abcd1234.localhost",
+            id="docker-port-80",
+        ),
+        pytest.param(
+            {"runtime": "kubernetes", "traefik_http_port": 8082},
+            "http://api.pr-1-abcd1234.localhost",
+            id="kind-ingress-port-80",
+        ),
+        pytest.param(
+            {"runtime": "docker", "tls_mode": "acme", "traefik_http_port": 8082},
+            "https://api.pr-1-abcd1234.localhost",
+            id="acme-https",
+        ),
+    ],
+)
+def test_public_url_matches_the_runtime_entrypoint(
+    overrides: dict[str, object], expected: str
+) -> None:
+    settings = Settings(**overrides)  # type: ignore[arg-type]
+    assert public_url("api.pr-1-abcd1234.localhost", settings) == expected
+
+
+@pytest.mark.asyncio
+async def test_pr_environment_limit_comments_and_acknowledges(
+    session: Session, tmp_path
+) -> None:
+    """The cap still holds, but GitHub sees success and the author sees why."""
+    settings = Settings(traefik_dynamic_dir=str(tmp_path), github_pr_environment_limit=1)
+    github = FakeGitHub()
+    first = await handle_pull_request(
+        session,
+        payload=_payload("opened", number=42),
+        agent=object(),
+        settings=settings,
+        github=github,  # type: ignore[arg-type]
+    )
+    assert first["detail"] == "created"
+    before = _counts(session)
+    github.comments.clear()
+
+    limited = await handle_pull_request(
+        session,
+        payload=_payload("opened", number=43),
+        agent=object(),
+        settings=settings,
+        github=github,  # type: ignore[arg-type]
+    )
+    assert limited == {"environments": [], "detail": LIMIT_IGNORED_DETAIL, "limit": 1}
+    assert _counts(session) == before
+    assert session.exec(select(Environment).where(Environment.github_pr_number == 43)).all() == []
+    assert len(github.comments) == 1
+    installation_id, repo, number, body = github.comments[0]
+    assert (installation_id, repo, number) == (1, "acme/shop", 43)
+    assert "RUDDER_GITHUB_PR_ENVIRONMENT_LIMIT" in str(body)
+    assert "1 PR environments" in str(body)
+
+    # Redelivery and later pushes stay acknowledged; pushes do not re-comment.
+    for action in ("opened", "synchronize"):
+        again = await handle_pull_request(
+            session,
+            payload=_payload(action, number=43),
+            agent=object(),
+            settings=settings,
+            github=github,  # type: ignore[arg-type]
+        )
+        assert again["detail"] == LIMIT_IGNORED_DETAIL
+    assert _counts(session) == before
+    assert len(github.comments) == 2  # the redelivered opened only
+
+    # The existing PR is unaffected by the cap and still updates.
+    updated = await handle_pull_request(
+        session,
+        payload=_payload("synchronize", number=42),
+        agent=object(),
+        settings=settings,
+        github=github,  # type: ignore[arg-type]
+    )
+    assert updated["detail"] == "updated"
+
+
+@pytest.mark.asyncio
+async def test_pr_environment_limit_comment_failure_does_not_fail_delivery(
+    session: Session, tmp_path
+) -> None:
+    class FailingGitHub:
+        async def comment_on_pull_request(self, *_args: object) -> None:
+            raise GitHubAppError("temporary outage")
+
+    settings = Settings(traefik_dynamic_dir=str(tmp_path), github_pr_environment_limit=0)
+    result = await handle_pull_request(
+        session,
+        payload=_payload("opened"),
+        agent=object(),
+        settings=settings,
+        github=FailingGitHub(),  # type: ignore[arg-type]
+    )
+    assert result["detail"] == LIMIT_IGNORED_DETAIL
     assert session.exec(select(Environment).where(Environment.github_pr_number == 42)).all() == []

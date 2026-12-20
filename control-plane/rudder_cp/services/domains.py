@@ -19,7 +19,7 @@ import uuid
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
-from rudder_cp.config import get_settings
+from rudder_cp.config import Settings, get_settings
 from rudder_cp.models import Deployment, Domain, DomainTargetType, Environment, Service
 from rudder_cp.schemas.common import (
     ConflictError,
@@ -43,6 +43,21 @@ def resolve_tls_enabled(explicit: bool | None) -> bool:
     if explicit is not None:
         return explicit
     return get_settings().tls_mode == "acme"
+
+
+def public_url(hostname: str, settings: Settings) -> str:
+    """The browser URL for a routed hostname on the configured runtime.
+
+    With ``RUDDER_TLS_MODE=acme`` routes are HTTPS on 443. Otherwise they are
+    plain HTTP: the Kubernetes ingress (Kind or GKE) listens on port 80, while
+    the Docker runtime's Traefik is published on ``RUDDER_TRAEFIK_HTTP_PORT``
+    (8082 by default in ``docker-compose.dev.yml``), which must be in the URL.
+    """
+    if settings.tls_mode == "acme":
+        return f"https://{hostname}"
+    if settings.runtime == "docker" and settings.traefik_http_port != 80:
+        return f"http://{hostname}:{settings.traefik_http_port}"
+    return f"http://{hostname}"
 
 
 # --------------------------------------------------------------------------

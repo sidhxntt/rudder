@@ -298,6 +298,12 @@ class Settings(BaseSettings):
     agent_shared_secret: str = _DEFAULT_AGENT_SHARED_SECRET
 
     traefik_dynamic_dir: str = "/traefik/dynamic"
+    # Host port Traefik's plain-HTTP entrypoint is published on for the Docker
+    # runtime. docker-compose.dev.yml publishes Traefik with this same variable
+    # (`${RUDDER_TRAEFIK_HTTP_PORT:-8082}:80`) and passes it to the control
+    # plane, so the default mirrors the Compose default. Public URLs that Rudder
+    # writes (PR comments) append it unless it is 80.
+    traefik_http_port: int = Field(default=8082, ge=1, le=65535)
     build_log_dir: str = "/var/log/rudder/builds"
     runtime_log_dir: str = "/var/log/rudder/runtime"
 
