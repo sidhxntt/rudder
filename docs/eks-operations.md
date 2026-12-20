@@ -60,7 +60,10 @@ the owner only.** Claude and CI never run them. Agents only run
 
 `make eks-preflight`, `make eks-bootstrap`, and `make eks-verify` run
 `preflight-eks.sh`, `bootstrap-platform.sh`, and `verify-eks.sh` with the same
-inputs; they are owner-run too. The scripts work without them.
+inputs (each target's comment in the `Makefile` lists them). They are
+owner-run too: `make eks-bootstrap` bills, and `make eks-verify` needs
+`configure-kubectl.sh` to have run first, because it refuses any other kube
+context. The scripts work without them.
 
 ## Safety boundary
 

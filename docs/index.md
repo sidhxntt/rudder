@@ -48,8 +48,8 @@ These are recorded, not decided:
 - What to do with the uncommitted local deletion of `PRODUCT.md`.
 - Which Helm chart versions to pin for the next GKE resume; they are not
   recorded in the repository.
-- Whether to make the gitleaks check a required status check in branch
-  protection.
+- Whether to make the gitleaks secret scan a required status check in branch
+  protection; today it is not required.
 - Running `scripts/gcp-leftovers.sh`, `scripts/aws-leftovers.sh`, and
   `scripts/azure-leftovers.sh` (read-only, owner credentials) to confirm that
   no cloud resource still bills.

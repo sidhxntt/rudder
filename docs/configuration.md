@@ -426,7 +426,9 @@ targets used to carry on and set `RUDDER_KUBERNETES_API_SERVER_ENDPOINT_CIDR=/32
 and CloudNativePG Pods then could not reach the API. They now stop with
 `Kind API-server endpoint lookup failed` instead. Refresh the context with
 `kind export kubeconfig --name rudder-kind`, or run `make kind-up` again, which
-also regenerates `infra/kind/kubeconfig`.
+also regenerates `infra/kind/kubeconfig` (the copy the control-plane container
+uses); then rerun `make kind-control-plane`. To read the endpoint through a
+different context, pass `KIND_CONTEXT=<context>` to `make`.
 
 On the Docker runtime, `RUDDER_TRAEFIK_HTTP_PORT` (default `8082`) is the host
 port Traefik's plain-HTTP entrypoint is published on. `docker-compose.dev.yml`
@@ -503,7 +505,7 @@ inputs.
 
 | Setting | Rule |
 |---|---|
-| `RUDDER_REGISTRY` | An Azure Container Registry repository, `<name>.azurecr.io/<path>`. |
+| `RUDDER_REGISTRY` | `<name>.azurecr.io/rudder`, the Terraform output `registry`. Validation accepts any `<name>.azurecr.io/<path>`, but the runbook and overlays use the `/rudder` prefix. |
 | `RUDDER_BUILDKIT_ADDR` and `RUDDER_BUILDKIT_TLS_*` | Required: see [BuildKit mTLS](#buildkit-mtls-eks-and-aks). |
 
 The control plane authenticates to ACR with its Entra Workload ID token; the
@@ -571,15 +573,15 @@ directly ([Phase 3](phases/phase-3.md#database-restore-drill-2026-12-21)).
 ### Backup identity broker
 
 The broker is a separate Pod with its own cloud permission. It does not read
-the control-plane settings; it reads only these environment variables, set by
-each cloud's `backup-identity-broker.yaml` overlay:
+the control-plane settings or `.env`; it reads only these environment
+variables, which belong on the broker Deployment (each cloud's
+`backup-identity-broker.yaml` sets them):
 
 | Broker target | Variables |
 |---|---|
-| all | `RUDDER_KUBERNETES_TARGET` (`gke` when unset, as in the shared GKE manifest) |
-| `gke` | `RUDDER_GCP_PROJECT_ID`, `RUDDER_KUBERNETES_BACKUP_GCP_SERVICE_ACCOUNT` |
-| `eks` | `RUDDER_AWS_REGION`, `RUDDER_AWS_EKS_CLUSTER_NAME`, `RUDDER_KUBERNETES_BACKUP_AWS_ROLE_ARN` |
-| `aks` | `RUDDER_AZURE_SUBSCRIPTION_ID`, `RUDDER_AZURE_RESOURCE_GROUP`, `RUDDER_AZURE_BACKUP_IDENTITY_NAME`, `RUDDER_AZURE_AKS_OIDC_ISSUER_URL` (must be `https://`) |
+| `gke` | `RUDDER_GCP_PROJECT_ID`, `RUDDER_KUBERNETES_BACKUP_GCP_SERVICE_ACCOUNT`. `RUDDER_KUBERNETES_TARGET` may stay unset: the broker defaults to `gke`, as in the shared GKE manifest. |
+| `eks` | `RUDDER_KUBERNETES_TARGET=eks`, `RUDDER_AWS_REGION`, `RUDDER_AWS_EKS_CLUSTER_NAME`, `RUDDER_KUBERNETES_BACKUP_AWS_ROLE_ARN` |
+| `aks` | `RUDDER_KUBERNETES_TARGET=aks`, `RUDDER_AZURE_SUBSCRIPTION_ID`, `RUDDER_AZURE_RESOURCE_GROUP`, `RUDDER_AZURE_BACKUP_IDENTITY_NAME`, `RUDDER_AZURE_AKS_OIDC_ISSUER_URL` (must be `https://`) |
 
 A missing or malformed variable makes the broker answer `503` with the reason.
 It serves `POST /internal/backup-identities/cloudnativepg` to bind a

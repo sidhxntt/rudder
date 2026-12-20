@@ -339,7 +339,7 @@ Azure subscription.** The owner-run procedure is in
 | Network and policy | VPC-native ranges, Cloud NAT, Calico | VNet, Azure CNI Overlay powered by Cilium; egress through the Standard Load Balancer by default, NAT gateway optional |
 | Build | Cloud Build | The same in-cluster rootless BuildKit component as EKS |
 | Registry and push | Artifact Registry | ACR Basic, admin user disabled. The control plane exchanges its Entra token for an ACR refresh token; repositories are created on push |
-| Image rule | Artifact Registry digest | ACR digest under `RUDDER_REGISTRY` (`<name>.azurecr.io/<path>`) |
+| Image rule | Artifact Registry digest | ACR digest under `RUDDER_REGISTRY` (`<name>.azurecr.io/rudder`) |
 | Backup store | GCS | Azure Blob, `azureCredentials.inheritFromAzureAD`; versions under `backups/rudder/` expire after `backup_retention_days` |
 | Backup identity | Workload Identity member on one backup service account | Entra Workload ID: one federated identity credential (FIC) per environment on one user-assigned backup identity, with the ServiceAccount annotation `azure.workload.identity/client-id` and the Pod label `azure.workload.identity/use: "true"` |
 | Broker permission | `iam.serviceAccounts.get/setIamPolicy` | Custom role with FIC read, write, and delete on the backup identity, plus a ClusterRole that can only `get` namespaces |

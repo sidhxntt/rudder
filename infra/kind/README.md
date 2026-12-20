@@ -42,7 +42,9 @@ leaves CloudNativePG unable to reach the API server. `make kind-control-plane`,
 `make verify-kind`, and `make verify-kind-gcs` now stop with
 `Kind API-server endpoint lookup failed` instead. Refresh the context with
 `kind export kubeconfig --name rudder-kind`, or rerun `make kind-up`, which
-also regenerates `infra/kind/kubeconfig`.
+also regenerates `infra/kind/kubeconfig`; then rerun `make kind-control-plane`
+so the container picks up the new endpoint. `KIND_CONTEXT=<context>` overrides
+the context name.
 
 If macOS AirPlay Receiver (ControlCenter) holds host port 5000, `make kind-up`
 publishes the local registry on host port 5001 instead; Kind and BuildKit

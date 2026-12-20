@@ -95,8 +95,10 @@ sets, so ExternalDNS and cert-manager could no longer delete their records.
 
 `make aks-preflight`, `make aks-bootstrap`, and `make aks-verify` run
 `infra/azure/scripts/preflight-aks.sh`, `bootstrap-platform.sh`, and
-`verify-aks.sh` (steps 2, 6, and 7) with the same inputs; they are owner-run
-too. The scripts work without them.
+`verify-aks.sh` (steps 2, 6, and 7) with the same inputs (each target's
+comment in the `Makefile` lists them). They are owner-run too:
+`make aks-bootstrap` bills, and `make aks-verify` rewrites your local
+kubeconfig through `configure-kubectl.sh`. The scripts work without them.
 
 ### Inputs
 

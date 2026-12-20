@@ -285,7 +285,9 @@ components stay at the edge: load balancing, the registry, object storage, DNS,
 and workload identity. Each cloud has a read-only leftovers check
 (`scripts/gcp-leftovers.sh`, `scripts/aws-leftovers.sh`,
 `scripts/azure-leftovers.sh`) to confirm that nothing still bills after
-teardown. The exact budget/capacity caveats belong in the Phase 4 and
+teardown. CI runs `terraform fmt`, `init -backend=false`, and `validate` on
+all three roots with Terraform 1.9.8; that proves syntax and provider schema,
+not a working cloud. The exact budget/capacity caveats belong in the Phase 4 and
 [multi-cloud guide](multi-cloud.md) documents.
 
 ## Deliberate boundaries
