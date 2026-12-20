@@ -1,0 +1,33 @@
+# Copy to production.tfvars locally. Do not commit credentials, Terraform
+# backend values, or any secret material. Nothing in this root takes a secret.
+subscription_id     = "00000000-0000-0000-0000-000000000000"
+location            = "centralindia"
+resource_group_name = "rudder-aks-rg"
+cluster_name        = "rudder-aks"
+
+# Required, no default. The delegated Rudder subdomain, with a trailing dot.
+dns_name = "rudder.example.com."
+
+# Required, no default. The operator's public egress address(es); the AKS API
+# server answers no one else. 0.0.0.0/0 is refused.
+api_authorized_cidrs = ["203.0.113.10/32"]
+
+# Microsoft Entra object IDs of operators (users or groups). Local accounts are
+# disabled, so these are the only principals that can use kubectl, and they
+# can also set the runtime secret in Key Vault.
+operator_principal_ids = ["00000000-0000-0000-0000-000000000000"]
+
+# Free has no control-plane charge. Nodes always bill.
+sku_tier = "Free"
+
+# loadBalancer adds no egress resource; userAssignedNATGateway adds a NAT
+# gateway and a public IP, both billed per hour.
+outbound_type = "loadBalancer"
+
+# Customer releases and BuildKit run on this pool. preflight-aks.sh checks the
+# regional vCPU quota first.
+enable_workloads_pool = true
+
+# Budgets alert at 50, 90 and 100 % of actual spend; they never cap spending.
+monthly_budget_amount     = 50
+alert_notification_emails = ["ops@example.com"]
