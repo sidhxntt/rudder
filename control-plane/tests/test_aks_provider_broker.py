@@ -49,6 +49,7 @@ class FakeArm:
         self.page_size = page_size
         self.requests: list[httpx.Request] = []
         self.put_failures: list[int] = []
+        self.delete_failures: list[int] = []
         self.delete_status: int | None = None
 
     def handle(self, request: httpx.Request) -> httpx.Response:
@@ -80,6 +81,9 @@ class FakeArm:
             self.items[name] = {"name": name, **json.loads(request.content)}
             return httpx.Response(201 if created else 200, json=self.items[name])
         if request.method == "DELETE":
+            if self.delete_failures:
+                status = self.delete_failures.pop(0)
+                return httpx.Response(status, json={"error": {"code": "Conflict", "message": "x"}})
             if self.delete_status is not None:
                 return httpx.Response(
                     self.delete_status, json={"error": {"code": "AuthorizationFailed"}}
@@ -352,6 +356,141 @@ async def test_a_credential_already_deleted_by_the_other_replica_counts_as_delet
         )
 
 
+# ---- unbinding on environment deletion ---------------------------------------
+
+
+def _broker(http: httpx.AsyncClient, *, sleeps: list[float] | None = None):
+    async def sleep(seconds: float) -> None:
+        if sleeps is not None:
+            sleeps.append(seconds)
+
+    return aks.AksBackupIdentityBroker(
+        identity=IDENTITY,
+        oidc_issuer_url=ISSUER,
+        http=http,
+        namespaces=FakeNamespaces(set()),
+        token_provider=_token,
+        sleep=sleep,
+    )
+
+
+async def _unbind(
+    arm: FakeArm,
+    *,
+    namespace: str = "rudder-shop-production",
+    account: str | None = None,
+    sleeps: list[float] | None = None,
+) -> int:
+    async with httpx.AsyncClient(transport=httpx.MockTransport(arm.handle)) as http:
+        return await _broker(http, sleeps=sleeps).remove_cnpg_bindings(
+            namespace=namespace, service_account_name=account
+        )
+
+
+def _deleted(arm: FakeArm) -> list[str]:
+    return [
+        request.url.path.removeprefix(BASE_PATH + "/")
+        for request in arm.requests
+        if request.method == "DELETE"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_unbind_deletes_only_rudders_credentials_for_the_namespace() -> None:
+    arm = FakeArm(
+        [
+            _fic("rudder-shop-production"),
+            _fic("rudder-shop-production", account="orders-db"),
+            _fic("rudder-shop-production-2"),  # another environment, same prefix
+            _fic("rudder-shop-production", account="app", name="hand-made"),  # not Rudder's
+            _fic("rudder-shop-production", account="old", issuer=OLD_ISSUER),  # other cluster
+        ]
+    )
+
+    removed = await _unbind(arm)
+
+    assert removed == 2
+    assert sorted(_deleted(arm)) == sorted(
+        [_name("rudder-shop-production"), _name("rudder-shop-production", "orders-db")]
+    )
+    assert sorted(arm.items) == sorted(
+        [
+            _name("rudder-shop-production-2"),
+            "hand-made",
+            _name("rudder-shop-production", "old"),
+        ]
+    )
+
+
+@pytest.mark.asyncio
+async def test_unbind_of_one_service_account_deletes_only_its_credential() -> None:
+    arm = FakeArm(
+        [_fic("rudder-shop-production"), _fic("rudder-shop-production", account="orders-db")]
+    )
+    removed = await _unbind(arm, account="orders-db")
+    assert removed == 1
+    assert _deleted(arm) == [_name("rudder-shop-production", "orders-db")]
+
+
+@pytest.mark.asyncio
+async def test_unbind_is_idempotent() -> None:
+    arm = FakeArm([_fic("rudder-shop-production")])
+    assert await _unbind(arm) == 1
+    assert await _unbind(arm) == 0
+    assert arm.methods() == ["GET", "DELETE", "GET"]
+
+
+@pytest.mark.asyncio
+async def test_unbind_counts_a_credential_already_gone_as_deleted() -> None:
+    arm = FakeArm([_fic("rudder-shop-production")])
+    arm.delete_status = 404
+    assert await _unbind(arm) == 1
+    assert arm.methods() == ["GET", "DELETE"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [409, 429])
+async def test_unbind_retries_conflicts_and_throttling(status: int) -> None:
+    arm = FakeArm([_fic("rudder-shop-production")])
+    arm.delete_failures = [status, status]
+    sleeps: list[float] = []
+    assert await _unbind(arm, sleeps=sleeps) == 1
+    assert sleeps == [1.0, 2.0]
+    assert arm.items == {}
+
+
+@pytest.mark.asyncio
+async def test_unbind_without_the_delete_permission_names_the_fix() -> None:
+    arm = FakeArm([_fic("rudder-shop-production")])
+    arm.delete_status = 403
+    with pytest.raises(RuntimeError, match="federatedIdentityCredentials/delete"):
+        await _unbind(arm, sleeps=[])
+    assert arm.methods() == ["GET", "DELETE"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("namespace", "account"),
+    [
+        ("kube-system", None),
+        ("default", None),
+        ("rudder-Shop", None),
+        ("rudder-shop", "postgres:evil"),
+    ],
+)
+async def test_unbind_guards_run_before_any_azure_call(
+    namespace: str, account: str | None
+) -> None:
+    broker = aks.AksBackupIdentityBroker(
+        identity=IDENTITY,
+        oidc_issuer_url=ISSUER,
+        namespaces=FakeNamespaces(set()),
+        token_provider=lambda _http: pytest.fail("no Azure call for a rejected request"),
+    )
+    with pytest.raises(ValueError, match="backup identity requires"):
+        await broker.remove_cnpg_bindings(namespace=namespace, service_account_name=account)
+
+
 # ---- guards and wiring -------------------------------------------------------
 
 
@@ -450,3 +589,36 @@ def test_broker_app_binds_through_the_aks_broker(monkeypatch: pytest.MonkeyPatch
     assert response.status_code == 200
     assert response.json() == {"status": "bound"}
     assert calls == [("rudder-shop-production", "postgres")]
+
+
+def test_broker_app_unbinds_through_the_aks_broker(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RUDDER_KUBERNETES_TARGET", "aks")
+    for name, value in BROKER_ENV.items():
+        monkeypatch.setenv(name, value)
+    calls: list[tuple[str, str | None]] = []
+
+    async def remove(self, *, namespace: str, service_account_name: str | None = None) -> int:
+        assert self.identity == IDENTITY
+        calls.append((namespace, service_account_name))
+        return 1
+
+    monkeypatch.setattr(aks.AksBackupIdentityBroker, "remove_cnpg_bindings", remove)
+    app = create_backup_identity_broker_app(
+        iam_factory=lambda: pytest.fail("no GKE IAM client on AKS")
+    )
+    with TestClient(app) as client:
+        everything = client.delete(
+            "/internal/backup-identities/cloudnativepg/rudder-shop-production"
+        )
+        one = client.delete(
+            "/internal/backup-identities/cloudnativepg/rudder-shop-production",
+            params={"service_account_name": "postgres"},
+        )
+        bad_account = client.delete(
+            "/internal/backup-identities/cloudnativepg/rudder-shop-production",
+            params={"service_account_name": "postgres:evil"},
+        )
+    assert everything.json() == {"status": "unbound", "removed": 1}
+    assert one.status_code == 200
+    assert bad_account.status_code == 422
+    assert calls == [("rudder-shop-production", None), ("rudder-shop-production", "postgres")]

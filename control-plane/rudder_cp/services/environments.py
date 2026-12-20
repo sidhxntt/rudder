@@ -27,7 +27,7 @@ from rudder_cp.models import (
     Variable,
     Volume,
 )
-from rudder_cp.runtime.targets import load_kubernetes_client
+from rudder_cp.runtime.targets import backup_identity_broker_from, load_kubernetes_client
 from rudder_cp.schemas.common import (
     ConflictError,
     NotFoundError,
@@ -53,6 +53,10 @@ FORK_PR_COMMENT = (
 )
 
 log = logging.getLogger(__name__)
+
+# The broker client's own HTTP timeout is 10 s, and the AKS broker retries a
+# throttled or conflicting FIC write for up to ~7 s; this caps the whole call.
+BACKUP_IDENTITY_UNBIND_TIMEOUT_SECONDS = 15.0
 
 
 class KubernetesNamespaceTeardownError(RudderError):
@@ -323,6 +327,42 @@ async def remove_environment_namespace(environment: Environment, settings: Setti
         raise KubernetesNamespaceTeardownError(
             namespace=namespace, reason=str(failure)
         ) from failure
+    await unbind_backup_identity(namespace, settings)
+
+
+async def unbind_backup_identity(namespace: str, settings: Settings) -> None:
+    """Ask the backup identity broker to forget a deleted namespace.
+
+    Runs only after the namespace is confirmed gone. A teardown that fails or
+    times out leaves the environment in place for a retry, and its database
+    must keep archiving WAL meanwhile, so its binding has to survive; that
+    is also the moment the AKS broker's reclaim considers a FIC stale.
+
+    Best effort, and never blocks deletion: a failure is logged and the
+    caller goes on to purge the catalog rows. The backstops are the AKS
+    broker's reclaim of stale FICs at the 20-per-identity cap and the EKS
+    broker's duplicate checks. GKE has no reclaim: a leftover member grants
+    nothing to a live workload, because the namespace name embeds the
+    environment ID and is never reused, but it stays in the backup service
+    account's IAM policy until removed by hand. Kind, and any target whose
+    backups are not identity-ready, has no broker: nothing is called.
+    """
+
+    try:
+        binder = backup_identity_broker_from(settings)
+        if binder is None:
+            return
+        async with asyncio.timeout(BACKUP_IDENTITY_UNBIND_TIMEOUT_SECONDS):
+            removed = await binder.remove_cnpg_bindings(namespace=namespace)
+    except Exception:
+        log.warning(
+            "could not unbind the backup identity of deleted namespace %s; "
+            "continuing environment deletion",
+            namespace,
+            exc_info=True,
+        )
+        return
+    log.info("unbound %d backup identity binding(s) of namespace %s", removed, namespace)
 
 
 async def purge_environment(session: Session, environment: Environment) -> None:

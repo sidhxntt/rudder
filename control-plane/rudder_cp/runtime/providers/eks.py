@@ -26,8 +26,7 @@ from typing import Any, ClassVar
 import httpx
 
 from rudder_cp.config import KubernetesTarget, Settings
-from rudder_cp.runtime.backup_identity import HttpBackupIdentityBroker
-from rudder_cp.runtime.models import dns_label
+from rudder_cp.runtime.backup_identity import HttpBackupIdentityBroker, check_binding_request
 from rudder_cp.runtime.providers import aws_api
 from rudder_cp.runtime.providers.base import (
     BackupIdentityBinder,
@@ -250,15 +249,6 @@ class EksProvider(CloudProvider):
 # ------------------------------------------------------------ the broker
 
 
-def _check_binding_request(namespace: str, service_account_name: str | None) -> None:
-    if not namespace.startswith("rudder-") or dns_label(namespace) != namespace:
-        raise ValueError("backup identity requires a Rudder environment namespace")
-    if service_account_name is not None and dns_label(service_account_name) != (
-        service_account_name
-    ):
-        raise ValueError("backup identity requires a generated PostgreSQL ServiceAccount")
-
-
 class EksBackupIdentityBroker:
     """Broker-side writer of per-environment EKS Pod Identity associations.
 
@@ -312,16 +302,22 @@ class EksBackupIdentityBroker:
             association_id = summary.get("associationId")
             if not isinstance(association_id, str) or not association_id:
                 raise RuntimeError("EKS listed a Pod Identity association without an ID.")
-            described.append(
-                await aws_api.eks_describe_pod_identity_association(
-                    self.region,
-                    self.cluster_name,
-                    association_id,
-                    http=client,
-                    credentials=credentials,
-                    clock=self.clock,
+            try:
+                described.append(
+                    await aws_api.eks_describe_pod_identity_association(
+                        self.region,
+                        self.cluster_name,
+                        association_id,
+                        http=client,
+                        credentials=credentials,
+                        clock=self.clock,
+                    )
                 )
-            )
+            except aws_api.AwsApiError as exc:
+                # Deleted between the list and the describe (the other
+                # replica unbinding): it no longer exists, so skip it.
+                if exc.code != "ResourceNotFoundException":
+                    raise
         return described
 
     def _is_ours(self, association: Mapping[str, Any]) -> bool:
@@ -349,7 +345,7 @@ class EksBackupIdentityBroker:
         broker replica (``ResourceInUseException``) is re-checked, not trusted.
         """
 
-        _check_binding_request(namespace, service_account_name)
+        check_binding_request(namespace, service_account_name)
         async with aws_api.client_scope(self.http) as client:
             credentials = await aws_api.pod_identity_credentials(client)
             existing = await self._associations(
@@ -384,18 +380,15 @@ class EksBackupIdentityBroker:
     ) -> int:
         """Delete this broker's backup-role associations in one environment.
 
-        Meant for environment deletion, so associations do not pile up toward
-        the per-cluster quota. Only associations with the backup role are
-        deleted; anything else in the namespace is left alone. Returns the
-        number deleted.
-
-        Not wired yet: the broker app has no delete route and environment
-        deletion does not call the broker. Both live outside this module
-        (``backup_broker.py``, ``HttpBackupIdentityBroker`` and the runtime's
-        namespace deletion) and are a follow-up.
+        Called through the broker's DELETE route when the control plane has
+        deleted an environment's namespace, so associations do not pile up
+        toward the per-cluster quota. Only associations with the backup role
+        are deleted; anything else in the namespace is left alone. Idempotent:
+        an association that is already gone (404) counts as success. Returns
+        the number deleted.
         """
 
-        _check_binding_request(namespace, service_account_name)
+        check_binding_request(namespace, service_account_name)
         deleted = 0
         async with aws_api.client_scope(self.http) as client:
             credentials = await aws_api.pod_identity_credentials(client)

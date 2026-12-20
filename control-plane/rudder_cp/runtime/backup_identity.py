@@ -7,13 +7,36 @@ permissions needed to change a Google service-account policy.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
 from typing import Protocol
 from urllib.parse import quote
 
 import httpx
 
 from rudder_cp.runtime.models import dns_label
+
+WORKLOAD_IDENTITY_USER_ROLE = "roles/iam.workloadIdentityUser"
+# Google answers 409 when the policy etag changed under a read-modify-write
+# (the other broker replica wrote in between); re-read and try again.
+_POLICY_WRITE_ATTEMPTS = 3
+
+
+def check_binding_request(namespace: str, service_account_name: str | None) -> None:
+    """The broker contract every route and every provider enforces.
+
+    Only a generated Rudder environment namespace and, when given, a generated
+    PostgreSQL ServiceAccount name (a DNS label) are acceptable. ``None`` as
+    the ServiceAccount means "every Rudder binding in the namespace" and is
+    only meaningful for removal.
+    """
+
+    if not namespace.startswith("rudder-") or dns_label(namespace) != namespace:
+        raise ValueError("backup identity requires a Rudder environment namespace")
+    if service_account_name is not None and dns_label(service_account_name) != (
+        service_account_name
+    ):
+        raise ValueError("backup identity requires a generated PostgreSQL ServiceAccount")
 
 
 class GoogleIamPolicyApi(Protocol):
@@ -104,15 +127,9 @@ class GkeBackupIdentityBroker:
         or malformed KSA before making a cloud IAM call.
         """
 
-        if not namespace.startswith("rudder-"):
-            raise ValueError("backup identity requires a Rudder environment namespace")
-        if dns_label(service_account_name) != service_account_name:
-            raise ValueError("backup identity requires a generated PostgreSQL ServiceAccount")
+        check_binding_request(namespace, service_account_name)
 
-        member = (
-            f"serviceAccount:{self.project_id}.svc.id.goog["
-            f"{namespace}/{service_account_name}]"
-        )
+        member = self._member(namespace, service_account_name)
         policy = await self.iam.get_policy(self.backup_service_account)
         bindings_raw = policy.get("bindings", [])
         bindings = [
@@ -124,7 +141,7 @@ class GkeBackupIdentityBroker:
             if isinstance(binding, Mapping)
         ]
         for binding in bindings:
-            if binding.get("role") != "roles/iam.workloadIdentityUser":
+            if binding.get("role") != WORKLOAD_IDENTITY_USER_ROLE:
                 continue
             members = binding["members"]
             assert isinstance(members, list)
@@ -138,37 +155,138 @@ class GkeBackupIdentityBroker:
 
         bindings.append(
             {
-                "role": "roles/iam.workloadIdentityUser",
+                "role": WORKLOAD_IDENTITY_USER_ROLE,
                 "members": [member],
             }
         )
         await self.iam.set_policy(self.backup_service_account, {**policy, "bindings": bindings})
 
+    def _member(self, namespace: str, service_account_name: str) -> str:
+        return f"serviceAccount:{self.project_id}.svc.id.goog[{namespace}/{service_account_name}]"
+
+    async def remove_cnpg_bindings(
+        self, *, namespace: str, service_account_name: str | None = None
+    ) -> int:
+        """Remove the Workload Identity members of one deleted environment.
+
+        Every ``ensure_cnpg_binding`` adds one member to the backup GSA's
+        ``roles/iam.workloadIdentityUser`` binding, so without removal the
+        policy grows with every environment ever created (toward Google's
+        per-policy principal limit) and keeps granting the GSA to namespaces
+        that no longer exist. Only members of this project's workload pool in
+        exactly this namespace (and ServiceAccount, when given) are removed;
+        every other member and binding is left untouched. Idempotent: when no
+        member matches, nothing is written. Returns the number removed.
+        """
+
+        check_binding_request(namespace, service_account_name)
+        if service_account_name is not None:
+            exact = self._member(namespace, service_account_name)
+
+            def matches(member: object) -> bool:
+                return member == exact
+        else:
+            # The closing "/" keeps rudder-a from matching rudder-ab.
+            prefix = f"serviceAccount:{self.project_id}.svc.id.goog[{namespace}/"
+
+            def matches(member: object) -> bool:
+                return isinstance(member, str) and member.startswith(prefix)
+
+        for attempt in range(_POLICY_WRITE_ATTEMPTS):
+            policy = await self.iam.get_policy(self.backup_service_account)
+            removed = 0
+            bindings: list[dict[str, object]] = []
+            for binding in policy.get("bindings", []):
+                if not isinstance(binding, Mapping):
+                    continue
+                members = list(binding.get("members", []))
+                if binding.get("role") == WORKLOAD_IDENTITY_USER_ROLE:
+                    kept = [member for member in members if not matches(member)]
+                    removed += len(members) - len(kept)
+                    if not kept:
+                        # Google rejects a binding without members.
+                        continue
+                    members = kept
+                bindings.append({**dict(binding), "members": members})
+            if not removed:
+                return 0
+            try:
+                await self.iam.set_policy(
+                    self.backup_service_account, {**policy, "bindings": bindings}
+                )
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code == 409 and attempt + 1 < _POLICY_WRITE_ATTEMPTS:
+                    continue
+                raise
+            return removed
+        raise AssertionError("unreachable")  # pragma: no cover
+
 
 class HttpBackupIdentityBroker:
     """Control-plane client for the private backup identity broker service."""
 
+    _PATH = "/internal/backup-identities/cloudnativepg"
+
     def __init__(self, *, base_url: str, http: httpx.AsyncClient | None = None) -> None:
         self.base_url = base_url.rstrip("/")
-        self.http = http or httpx.AsyncClient(timeout=10.0)
+        self.http = http
+
+    @asynccontextmanager
+    async def _client(self) -> AsyncIterator[httpx.AsyncClient]:
+        if self.http is not None:
+            yield self.http
+            return
+        # One short-lived client per call: the control plane builds this
+        # object per deploy or deletion and never closes it.
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            yield client
 
     async def ensure_cnpg_binding(
         self, *, namespace: str, service_account_name: str
     ) -> None:
-        if not namespace.startswith("rudder-"):
-            raise ValueError("backup identity requires a Rudder environment namespace")
-        if dns_label(service_account_name) != service_account_name:
-            raise ValueError("backup identity requires a generated PostgreSQL ServiceAccount")
+        check_binding_request(namespace, service_account_name)
         try:
-            response = await self.http.post(
-                f"{self.base_url}/internal/backup-identities/cloudnativepg",
-                json={
-                    "namespace": namespace,
-                    "service_account_name": service_account_name,
-                },
-            )
-            response.raise_for_status()
+            async with self._client() as http:
+                response = await http.post(
+                    f"{self.base_url}{self._PATH}",
+                    json={
+                        "namespace": namespace,
+                        "service_account_name": service_account_name,
+                    },
+                )
+                response.raise_for_status()
         except httpx.HTTPError as exc:
             raise RuntimeError(
                 "backup identity broker could not bind the CNPG service account"
             ) from exc
+
+    async def remove_cnpg_bindings(
+        self, *, namespace: str, service_account_name: str | None = None
+    ) -> int:
+        """Ask the broker to remove a deleted environment's backup identity.
+
+        ``service_account_name=None`` removes every Rudder binding in the
+        namespace. Idempotent on the broker side; returns the number removed.
+        """
+
+        check_binding_request(namespace, service_account_name)
+        params = (
+            {"service_account_name": service_account_name}
+            if service_account_name is not None
+            else None
+        )
+        try:
+            async with self._client() as http:
+                response = await http.delete(
+                    f"{self.base_url}{self._PATH}/{quote(namespace, safe='')}",
+                    params=params,
+                )
+                response.raise_for_status()
+                payload = response.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            raise RuntimeError(
+                "backup identity broker could not unbind the environment's CNPG "
+                "service accounts"
+            ) from exc
+        removed = payload.get("removed") if isinstance(payload, Mapping) else None
+        return removed if isinstance(removed, int) else 0
