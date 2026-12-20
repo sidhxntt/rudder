@@ -1051,6 +1051,89 @@ async def test_cnpg_s3_backup_permits_only_object_store_port_egress() -> None:
     ]
 
 
+def test_cnpg_object_store_is_shared_by_backup_and_recovery() -> None:
+    """The recovery source must be byte-for-byte the store the cluster writes."""
+
+    api = object.__new__(AsyncKubernetesApi)
+    api.settings = RuntimeSettings()
+    assert api.cloudnative_postgres_object_store("rudder-env", "postgres") is None
+    assert api.cloudnative_postgres_backup_egress_rules() is None
+
+    api.settings = RuntimeSettings(
+        backup_s3_endpoint="http://minio:9000",
+        backup_s3_bucket="rudder-backups",
+        backup_s3_access_key="minio",
+        backup_s3_secret_key="not-in-logs",
+    )
+    store = api.cloudnative_postgres_object_store("rudder-env", "postgres")
+    assert store == {
+        "destinationPath": "s3://rudder-backups/rudder/rudder-env/postgres",
+        "endpointURL": "http://minio:9000",
+        "s3Credentials": {
+            "accessKeyId": {"name": "postgres-backup-s3", "key": "ACCESS_KEY_ID"},
+            "secretAccessKey": {"name": "postgres-backup-s3", "key": "ACCESS_SECRET_KEY"},
+            "region": {"name": "postgres-backup-s3", "key": "REGION"},
+        },
+        "wal": {"compression": "gzip"},
+    }
+    assert "not-in-logs" not in repr(store)
+
+    api.settings = RuntimeSettings(
+        backup_gcs_bucket="rudder-backups",
+        backup_gcp_service_account="rudder-backup@example.iam.gserviceaccount.com",
+    )
+    assert api.cloudnative_postgres_object_store("rudder-env", "postgres") == {
+        "destinationPath": "gs://rudder-backups/rudder/rudder-env/postgres",
+        "googleCredentials": {"gkeEnvironment": True},
+        "wal": {"compression": "gzip"},
+    }
+
+
+@pytest.mark.asyncio
+async def test_cnpg_backup_egress_can_target_a_recovery_cluster() -> None:
+    """A scratch recovery cluster gets the same egress, selected by its own name."""
+
+    rendered: dict[str, object] = {}
+
+    async def create_or_replace(read, create, replace, name, body, *, namespace) -> None:
+        assert namespace == "rudder-env"
+        rendered[name] = body
+
+    api = object.__new__(AsyncKubernetesApi)
+    api.settings = RuntimeSettings()
+    api.networking = SimpleNamespace(
+        read_namespaced_network_policy=object(),
+        create_namespaced_network_policy=object(),
+        replace_namespaced_network_policy=object(),
+    )
+    api._create_or_replace = create_or_replace
+
+    await api.apply_cloudnative_postgres_backup_egress(
+        "rudder-env", "postgres-restore-abc", {"rudder.verifier": "restore"}
+    )
+    assert rendered == {}  # no object store configured: no new capability
+
+    api.settings = RuntimeSettings(
+        backup_s3_endpoint="http://minio:9000",
+        backup_s3_bucket="rudder-backups",
+        backup_s3_access_key="minio",
+        backup_s3_secret_key="not-in-logs",
+    )
+    await api.apply_cloudnative_postgres_backup_egress(
+        "rudder-env", "postgres-restore-abc", {"rudder.verifier": "restore"}
+    )
+    policy = rendered["postgres-restore-abc-backup-egress"]
+    assert policy.metadata.labels == {
+        "app.kubernetes.io/managed-by": "rudder",
+        "rudder.verifier": "restore",
+    }
+    assert policy.spec.pod_selector.match_labels == {"cnpg.io/cluster": "postgres-restore-abc"}
+    assert policy.spec.policy_types == ["Egress"]
+    assert [(port.protocol, port.port) for port in policy.spec.egress[0].ports] == [
+        ("TCP", 9000)
+    ]
+
+
 @pytest.mark.asyncio
 async def test_cnpg_scheduled_backup_uses_the_operator_cron_contract() -> None:
     class Custom:

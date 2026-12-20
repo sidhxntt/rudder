@@ -1528,14 +1528,14 @@ class AsyncKubernetesApi:
             namespace=namespace,
         )
 
-    async def apply_cloudnative_postgres(
-        self, namespace: str, spec: CloudNativePostgresSpec
-    ) -> None:
-        """Create/update one CNPG primary cluster with private standby pods.
+    def cloudnative_postgres_backup_egress_rules(
+        self,
+    ) -> list[client.V1NetworkPolicyEgressRule] | None:
+        """Egress a CNPG Pod needs to reach the configured object store.
 
-        CNPG owns the database Pods, storage lifecycle, failover and its
-        ``-rw``/``-ro`` services. Rudder only supplies the small declarative
-        cluster contract; no database credential is ever placed in a log.
+        The same rules serve WAL archiving and base backups of a live cluster
+        and the recovery Job of a cluster bootstrapped from that store. ``None``
+        means no object store is configured.
         """
         backup_egress_rules: list[client.V1NetworkPolicyEgressRule] | None = None
         if self.settings.s3_backup_configured:
@@ -1587,32 +1587,92 @@ class AsyncKubernetesApi:
                     ports=[client.V1NetworkPolicyPort(protocol="TCP", port=443)]
                 ),
             ]
-        if backup_egress_rules is not None:
-            # CNPG owns the instance Pod template and does not propagate Rudder
-            # workload labels to it. Select the stable CNPG-generated cluster
-            # label so this capability applies to the database Pods themselves.
-            backup_egress = client.V1NetworkPolicy(
-                metadata=client.V1ObjectMeta(
-                    name=dns_label(f"{spec.name}-backup-egress"),
-                    labels={"app.kubernetes.io/managed-by": "rudder", **dict(spec.labels)},
+        return backup_egress_rules
+
+    async def apply_cloudnative_postgres_backup_egress(
+        self, namespace: str, cluster_name: str, labels: Mapping[str, str]
+    ) -> None:
+        """Let one CNPG cluster's Pods reach the object store, and nothing else.
+
+        Used for every Rudder-managed cluster, and by the Kind verifier for a
+        scratch cluster bootstrapped from a backup: its recovery Job carries
+        the same ``cnpg.io/cluster`` label and is otherwise default-denied.
+        """
+        backup_egress_rules = self.cloudnative_postgres_backup_egress_rules()
+        if backup_egress_rules is None:
+            return
+        # CNPG owns the instance Pod template and does not propagate Rudder
+        # workload labels to it. Select the stable CNPG-generated cluster
+        # label so this capability applies to the database Pods themselves.
+        backup_egress_name = dns_label(f"{cluster_name}-backup-egress")
+        backup_egress = client.V1NetworkPolicy(
+            metadata=client.V1ObjectMeta(
+                name=backup_egress_name,
+                labels={"app.kubernetes.io/managed-by": "rudder", **dict(labels)},
+            ),
+            spec=client.V1NetworkPolicySpec(
+                pod_selector=client.V1LabelSelector(
+                    match_labels={"cnpg.io/cluster": cluster_name}
                 ),
-                spec=client.V1NetworkPolicySpec(
-                    pod_selector=client.V1LabelSelector(
-                        match_labels={"cnpg.io/cluster": spec.name}
-                    ),
-                    policy_types=["Egress"],
-                    egress=backup_egress_rules,
+                policy_types=["Egress"],
+                egress=backup_egress_rules,
+            ),
+        )
+        await self._create_or_replace(
+            self.networking.read_namespaced_network_policy,
+            self.networking.create_namespaced_network_policy,
+            self.networking.replace_namespaced_network_policy,
+            backup_egress_name,
+            backup_egress,
+            namespace=namespace,
+        )
+
+    def cloudnative_postgres_object_store(
+        self, namespace: str, cluster_name: str
+    ) -> dict[str, object] | None:
+        """The ``barmanObjectStore`` block for one cluster's backups.
+
+        The live cluster writes to it; a recovery bootstrap reads the same
+        block from an ``externalClusters`` entry. ``None`` means no object
+        store is configured. Credentials are referenced, never inlined.
+        """
+        if self.settings.s3_backup_configured:
+            backup_secret_name = dns_label(f"{cluster_name}-backup-s3")
+            return {
+                "destinationPath": (
+                    f"s3://{self.settings.backup_s3_bucket}/rudder/{namespace}/{cluster_name}"
                 ),
-            )
-            backup_egress_name = dns_label(f"{spec.name}-backup-egress")
-            await self._create_or_replace(
-                self.networking.read_namespaced_network_policy,
-                self.networking.create_namespaced_network_policy,
-                self.networking.replace_namespaced_network_policy,
-                backup_egress_name,
-                backup_egress,
-                namespace=namespace,
-            )
+                "endpointURL": self.settings.backup_s3_endpoint,
+                "s3Credentials": {
+                    "accessKeyId": {"name": backup_secret_name, "key": "ACCESS_KEY_ID"},
+                    "secretAccessKey": {
+                        "name": backup_secret_name,
+                        "key": "ACCESS_SECRET_KEY",
+                    },
+                    "region": {"name": backup_secret_name, "key": "REGION"},
+                },
+                "wal": {"compression": "gzip"},
+            }
+        if self.settings.gcs_backup_configured:
+            return {
+                "destinationPath": (
+                    f"gs://{self.settings.backup_gcs_bucket}/rudder/{namespace}/{cluster_name}"
+                ),
+                "googleCredentials": {"gkeEnvironment": True},
+                "wal": {"compression": "gzip"},
+            }
+        return None
+
+    async def apply_cloudnative_postgres(
+        self, namespace: str, spec: CloudNativePostgresSpec
+    ) -> None:
+        """Create/update one CNPG primary cluster with private standby pods.
+
+        CNPG owns the database Pods, storage lifecycle, failover and its
+        ``-rw``/``-ro`` services. Rudder only supplies the small declarative
+        cluster contract; no database credential is ever placed in a log.
+        """
+        await self.apply_cloudnative_postgres_backup_egress(namespace, spec.name, spec.labels)
         secret_name = dns_label(f"{spec.name}-app-user")
         secret = client.V1Secret(
             metadata=client.V1ObjectMeta(name=secret_name, labels=dict(spec.labels)),
@@ -1698,34 +1758,18 @@ class AsyncKubernetesApi:
             assert isinstance(cluster_backup, dict)
             cluster_backup["backup"] = {
                 "retentionPolicy": f"{spec.backup_retention_days or 7}d",
-                "barmanObjectStore": {
-                    "destinationPath": (
-                        f"s3://{self.settings.backup_s3_bucket}/rudder/{namespace}/{spec.name}"
-                    ),
-                    "endpointURL": self.settings.backup_s3_endpoint,
-                    "s3Credentials": {
-                        "accessKeyId": {"name": backup_secret_name, "key": "ACCESS_KEY_ID"},
-                        "secretAccessKey": {
-                            "name": backup_secret_name,
-                            "key": "ACCESS_SECRET_KEY",
-                        },
-                        "region": {"name": backup_secret_name, "key": "REGION"},
-                    },
-                    "wal": {"compression": "gzip"},
-                },
+                "barmanObjectStore": self.cloudnative_postgres_object_store(
+                    namespace, spec.name
+                ),
             }
         elif self.settings.gcs_backup_configured:
             cluster_backup = body["spec"]
             assert isinstance(cluster_backup, dict)
             cluster_backup["backup"] = {
                 "retentionPolicy": f"{spec.backup_retention_days or 7}d",
-                "barmanObjectStore": {
-                    "destinationPath": (
-                        f"gs://{self.settings.backup_gcs_bucket}/rudder/{namespace}/{spec.name}"
-                    ),
-                    "googleCredentials": {"gkeEnvironment": True},
-                    "wal": {"compression": "gzip"},
-                },
+                "barmanObjectStore": self.cloudnative_postgres_object_store(
+                    namespace, spec.name
+                ),
             }
             cluster_backup["serviceAccountTemplate"] = {
                 "metadata": {
