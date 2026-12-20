@@ -35,7 +35,8 @@ render and push updates without maintaining a second hand-edited copy.
 6. [Configuration](configuration.md) — local, GitHub, runtime, GKE, backup,
    CLI, and optional AI settings.
 7. [GKE operations](gke-operations.md) — preflight, provisioning boundary,
-   bootstrap, verification, capacity, and recovery.
+   bootstrap, verification, capacity, recovery, and pausing/resuming GKE for
+   cost (the controlled beta is paused; Kind is the active target).
 8. [Conclusion](conclusion.md) — the overall narrative, evidence boundary, and
    current product limits.
 9. [Engineering implementation guide](implementation-guide.md) — source-level
@@ -103,6 +104,7 @@ point-in-time evidence rather than a blanket production guarantee.
 | Kubernetes isolation, GKE, Workload Identity, and CloudNativePG | [Phase 3](phases/phase-3.md), [Phase 4](phases/phase-4.md), and [multi-cloud mapping](multi-cloud.md) |
 | Runtime, GitHub, backup, CLI, and AI configuration | [Configuration](configuration.md) |
 | GKE preflight, bootstrap, verification, capacity, and recovery | [GKE operations](gke-operations.md) and [Phase 4 evidence](evidence/phase-4-controlled-beta.md) |
+| Pausing GKE for cost and confirming nothing still bills | [Pausing and resuming GKE](gke-operations.md#pausing-and-resuming-gke) and `scripts/gcp-leftovers.sh` |
 | What transfers to AWS or Azure | [Multi-cloud mapping](multi-cloud.md) |
 
 ## Documentation maintenance rule
