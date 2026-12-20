@@ -47,13 +47,14 @@ from rudder_cp.runtime.models import ComposeService as KubernetesComposeService
 from rudder_cp.runtime.models import KubernetesRelease, dns_label
 from rudder_cp.runtime.targets import (
     backup_identity_broker_from,
+    cloud_provider,
     load_kubernetes_client,
     runtime_settings_from,
 )
 from rudder_cp.schemas.common import RudderError
 from rudder_cp.services import domains, scheduler, traefik, variables
 from rudder_cp.services.agent_client import AgentClient, AgentError
-from rudder_cp.services.builder import BuildFailed, BuildRequest, build_image, validate_gke_image
+from rudder_cp.services.builder import BuildFailed, BuildRequest, build_image
 from rudder_cp.services.github_app import GitHubAppClient, GitHubAppError
 from rudder_cp.services.health import is_still_alive, wait_until_healthy
 from rudder_cp.services.kubernetes_namespace import environment_namespace
@@ -210,11 +211,16 @@ async def _deploy_locked(
 
     deployment.image_tag = getattr(result, "image_tag", None)
     deployment.commit_sha = getattr(result, "commit_sha", deployment.commit_sha)
-    if settings.kubernetes_target == "gke":
+    provider = cloud_provider(settings)
+    if provider.requires_immutable_digest:
         if not isinstance(deployment.image_tag, str):
-            return _fail(session, deployment, "GKE release has no immutable image artifact.")
+            return _fail(
+                session,
+                deployment,
+                f"{provider.display_name} release has no immutable image artifact.",
+            )
         try:
-            validate_gke_image(deployment.image_tag)
+            provider.validate_image_reference(deployment.image_tag)
         except ValueError as exc:
             return _fail(session, deployment, str(exc))
 
@@ -1019,22 +1025,25 @@ async def _deploy_imported_kubernetes(
 
 
 def _kubernetes_accounting_anchor(session: Session, settings: Settings) -> Node | None:
-    """Return the existing host anchor, or GKE's accounting-only projection.
+    """Return the existing host anchor, or a managed cluster's accounting-only
+    projection.
 
     ``Instance.node_id`` remains required while the Docker runtime is
-    supported. GKE places Pods itself, so it must not depend on a legacy
-    Rudder agent row merely to satisfy that historical foreign key.
+    supported. A managed cluster (GKE) places Pods itself, so it must not
+    depend on a legacy Rudder agent row merely to satisfy that historical
+    foreign key.
     """
-    if settings.kubernetes_target != "gke":
+    hostname = cloud_provider(settings).accounting_node_hostname()
+    if hostname is None:
         return session.exec(
             select(Node).where(Node.status == NodeStatus.HEALTHY).order_by(Node.hostname)
         ).first()
 
-    node = session.exec(select(Node).where(Node.hostname == "gke-runtime")).first()
+    node = session.exec(select(Node).where(Node.hostname == hostname)).first()
     if node is not None:
         return node
     node = Node(
-        hostname="gke-runtime",
+        hostname=hostname,
         ip_address="0.0.0.0",
         status=NodeStatus.HEALTHY,
         reported_state={"runtime": "kubernetes", "accounting_only": True},

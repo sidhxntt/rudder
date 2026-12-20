@@ -24,7 +24,13 @@ import httpx
 
 from rudder_cp.config import Settings
 from rudder_cp.logs.store import BuildLogStore
+from rudder_cp.runtime.providers.gke import _SHA256_DIGEST, validate_gke_image
+from rudder_cp.runtime.targets import cloud_provider
 from rudder_cp.services.detect import detect, render_dockerfile
+
+# ``validate_gke_image`` lives with the GKE provider; it is re-exported here
+# because callers and tests import it from this module.
+__all__ = ["BuildFailed", "BuildRequest", "BuildResult", "build_image", "validate_gke_image"]
 
 # git is chatty on stderr for ordinary progress, so both streams are merged into
 # the build log rather than treated as failure signal.
@@ -63,25 +69,7 @@ class BuildResult:
     commit_sha: str
 
 
-_SHA256_DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
 _BUILD_ENV_KEY = re.compile(r"^[A-Z][A-Z0-9_]{0,127}$")
-
-
-def validate_gke_image(image: str) -> str:
-    """Accept only immutable Artifact Registry references for GKE releases."""
-
-    repository, separator, digest = image.partition("@")
-    hostname = repository.split("/", 1)[0]
-    if (
-        not separator
-        or not _SHA256_DIGEST.fullmatch(digest)
-        or not hostname.endswith("-docker.pkg.dev")
-        or repository.count("/") < 2
-    ):
-        raise ValueError(
-            "GKE releases require an Artifact Registry immutable digest reference."
-        )
-    return image
 
 
 def frontend_build_env(detection: object, raw: object) -> dict[str, str]:
@@ -154,7 +142,8 @@ async def build_image(
         repository = f"{settings.registry}/{request.service_id}"
         image_tag = f"{repository}:{sha}"
         image_reference = image_tag
-        if settings.kubernetes_target == "gke":
+        provider = cloud_provider(settings)
+        if provider.image_builder == "cloud-build":
             digest = await _cloud_build(
                 request=request,
                 context=repo_dir,
@@ -163,7 +152,7 @@ async def build_image(
                 store=store,
                 settings=settings,
             )
-            image_reference = validate_gke_image(f"{repository}@{digest}")
+            image_reference = provider.validate_image_reference(f"{repository}@{digest}")
             await _log(store, request, f"pushed immutable image {image_reference}")
         else:
             await _buildctl(
@@ -572,9 +561,9 @@ async def _buildctl(
             "push=true",
         ]
     )
-    if settings.kubernetes_target != "gke":
-        # The local registry runs without TLS (D7). Production Artifact
-        # Registry must use normal TLS and credentials instead.
+    if cloud_provider(settings).registry_insecure:
+        # The local registry runs without TLS (D7). A managed registry must
+        # use normal TLS and credentials instead.
         output_spec = f"{output_spec},registry.insecure=true"
     command = [
         "buildctl",
