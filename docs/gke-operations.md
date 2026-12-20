@@ -271,7 +271,11 @@ Evidence labels for this section:
 
 8. Initialize Terraform, apply option B if you chose it, and clear deletion
    protection with a targeted apply. Review the plan: it should show only an
-   in-place update of `deletion_protection`.
+   in-place update of `deletion_protection`. On a cluster that was imported
+   before the fresh-create fix, the plan may also show
+   `remove_default_node_pool` changing to `true`. That change is harmless: the
+   provider tries to delete `default-pool`, which no longer exists, and treats
+   the not-found answer as already done.
 
    ```bash
    terraform -chdir=infra/gcp/terraform init \
@@ -346,12 +350,59 @@ from a fully destroyed state.
    Do not pass `deletion_protection=false`; let it return to its default of
    `true`.
 3. Plan and apply as in
-   [section 1](#1-provision-or-review-the-foundation). Caveat: the
-   original cluster was created with `gcloud` and then imported, because GKE
-   rejected a combined private-node and endpoint create request in this
-   project (see the comments in `infra/gcp/terraform/cluster.tf`). A fresh
-   `terraform apply` may hit the same rejection and need the same two-step
-   create and import.
+   [section 1](#1-provision-or-review-the-foundation).
+
+   **Fresh create: Implemented, not Verified.** The original cluster was
+   created with `gcloud` and then imported. Afterwards `cluster.tf` was cut
+   down to match the imported object, so it had no `initial_node_count`, no
+   `node_pool`, and no `remove_default_node_pool`. GKE rejects a Standard
+   cluster create request that has zero nodes and no node pool, so a fresh
+   `terraform apply` could not succeed. The cluster now creates a temporary
+   one-node-per-zone default pool on the `rudder-gke-nodes` identity and
+   deletes it before the system and platform pools are created. It also no
+   longer sends the legacy `enable_private_endpoint` field next to
+   `control_plane_endpoints_config`. These changes pass
+   `terraform validate`, but only a paid apply can prove them. Expect the plan
+   to create `google_container_cluster.rudder` and both node pools. It should
+   not replace anything you kept.
+
+   **Fallback if GKE still rejects the create.** Do the same two-step
+   create and import that built the original cluster. The flags below mirror
+   `cluster.tf`; check them against it before you run anything.
+
+   ```bash
+   P="$RUDDER_GCP_PROJECT"; R=asia-south1; C=rudder-gke
+   # a. Create the network, NAT, and node identity first.
+   terraform -chdir=infra/gcp/terraform apply -var-file=envs/production.tfvars \
+     -target=google_compute_subnetwork.gke \
+     -target=google_compute_router_nat.rudder \
+     -target=google_project_iam_member.node_registry_reader
+   # b. Create the base private-node cluster with gcloud.
+   gcloud container clusters create "$C" --project "$P" --region "$R" \
+     --network rudder-gke-vpc --subnetwork "${C}-subnet" \
+     --enable-ip-alias \
+     --cluster-secondary-range-name pods --services-secondary-range-name services \
+     --enable-private-nodes \
+     --release-channel regular \
+     --workload-pool "${P}.svc.id.goog" \
+     --enable-network-policy \
+     --logging SYSTEM,WORKLOAD \
+     --num-nodes 1 --machine-type e2-standard-2 --disk-size 25 \
+     --service-account "rudder-gke-nodes@${P}.iam.gserviceaccount.com" \
+     --scopes cloud-platform
+   # c. Import it, then apply everything else from a reviewed plan.
+   terraform -chdir=infra/gcp/terraform import -var-file=envs/production.tfvars \
+     google_container_cluster.rudder "projects/${P}/locations/${R}/clusters/${C}"
+   terraform -chdir=infra/gcp/terraform plan -var-file=envs/production.tfvars -out=resume.tfplan
+   terraform -chdir=infra/gcp/terraform apply resume.tfplan
+   ```
+
+   The plan after the import should update the cluster in place: it adds the
+   DNS endpoint settings and sets `remove_default_node_pool`, which deletes
+   `default-pool`. It then creates the system and platform pools. It must not
+   replace the cluster: `initial_node_count` and `node_config` are ignored
+   after creation for that reason. The new cluster runs no workloads yet, so
+   the short time with no node pool is harmless.
 4. Delegate DNS again: publish the new `dns_name_servers` Terraform output
    (and the new DNSSEC `DS` record) at the parent DNS provider.
 5. Add a version to the `rudder-control-plane-runtime` secret, then run

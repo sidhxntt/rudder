@@ -8,9 +8,35 @@ resource "google_container_cluster" "rudder" {
   networking_mode     = "VPC_NATIVE"
   deletion_protection = var.deletion_protection
 
-  # The cluster is bootstrapped through gcloud, then imported into this state.
-  # Its temporary default pool is removed only after the system pool exists,
-  # avoiding an empty regional control plane during the handoff.
+  # Fresh-create shape (Implemented, not Verified on a paid apply).
+  #
+  # The original cluster was created with gcloud and imported, and this block
+  # was then trimmed to match the imported object: it had no node_pool, no
+  # initial_node_count, and no remove_default_node_pool. A Standard cluster
+  # create request with zero nodes and no node pool is rejected by GKE, so a
+  # fresh `terraform apply` after a full teardown could not succeed.
+  #
+  # Terraform now creates a one-node-per-zone temporary default pool on the
+  # dedicated node identity, then deletes it as the last step of the cluster
+  # create. The system, platform, and workloads pools below depend on the
+  # cluster, so they are created only after that, which keeps the regional
+  # CPU footprint inside the 12-vCPU CPUS_ALL_REGIONS quota (6 vCPUs for the
+  # temporary pool, then 6 + 6 for system and platform).
+  #
+  # initial_node_count and node_config only describe that temporary pool. Both
+  # are ignored after creation: GKE reports different values once the default
+  # pool is gone, and initial_node_count is ForceNew, so a diff there would
+  # otherwise propose replacing the whole cluster (also after a gcloud
+  # create-and-import fallback).
+  initial_node_count       = 1
+  remove_default_node_pool = true
+
+  node_config {
+    machine_type    = var.node_machine_type
+    service_account = google_service_account.nodes.email
+    oauth_scopes    = ["https://www.googleapis.com/auth/cloud-platform"]
+    disk_size_gb    = 25
+  }
 
   # These are cluster updates rather than prerequisites. Enabling them after
   # the API accepts the base private cluster keeps the bootstrap request
@@ -41,8 +67,13 @@ resource "google_container_cluster" "rudder" {
     # Modern GKE provides an internal control-plane endpoint in the chosen
     # subnet automatically. Do not combine the legacy master CIDR/subnetwork
     # fields with the current endpoint API; that request is rejected by GKE.
-    enable_private_nodes    = true
-    enable_private_endpoint = false
+    #
+    # enable_private_endpoint is deliberately not set. It is the legacy
+    # IP-endpoint switch; leaving it out keeps the create request from mixing
+    # the legacy private-endpoint field with control_plane_endpoints_config
+    # below. It defaults to false, which is what the imported cluster had, so
+    # omitting it does not change an existing state.
+    enable_private_nodes = true
   }
 
   # Operator access uses the GKE DNS endpoint and Google IAM credentials.
@@ -56,11 +87,12 @@ resource "google_container_cluster" "rudder" {
     }
   }
 
-  # Endpoint hardening is applied after cluster creation. Combining the current
-  # control-plane endpoint API with a private-node regional create request is
-  # rejected by the GKE API in this project. The baseline still creates private
-  # nodes; a post-bootstrap update switches operator access to the DNS/IAM
-  # endpoint without weakening workload isolation.
+  # The original bootstrap applied this DNS endpoint block as an update after
+  # a gcloud create, because GKE rejected a private-node create request that
+  # also carried the legacy master CIDR and private-endpoint fields. Those
+  # legacy fields are no longer sent. If a fresh create is still rejected,
+  # follow the gcloud create-and-import fallback in docs/gke-operations.md
+  # ("Pausing and resuming GKE", Resuming step 3).
 
   workload_identity_config {
     workload_pool = "${var.project_id}.svc.id.goog"
@@ -72,6 +104,13 @@ resource "google_container_cluster" "rudder" {
 
   logging_config {
     enable_components = ["SYSTEM_COMPONENTS", "WORKLOADS"]
+  }
+
+  lifecycle {
+    ignore_changes = [
+      initial_node_count,
+      node_config,
+    ]
   }
 
   depends_on = [
