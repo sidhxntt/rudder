@@ -26,9 +26,8 @@ from rudder_cp.models import (
 )
 from rudder_cp.runtime.kubernetes import PublicRouteSpec
 from rudder_cp.runtime.models import dns_label
-from rudder_cp.runtime.targets import load_kubernetes_client
+from rudder_cp.runtime.targets import cloud_provider, load_kubernetes_client
 from rudder_cp.services import traefik
-from rudder_cp.services.builder import validate_gke_image
 from rudder_cp.services.kubernetes_namespace import environment_namespace
 
 
@@ -60,8 +59,9 @@ async def restore_immutable_deployment(
     # dashboard's live pointer. If the API call fails, the caller can record a
     # failed rollback operation without a false "live" deployment row.
     if settings.runtime == "kubernetes":
-        if settings.kubernetes_target == "gke":
-            validate_gke_image(source.image_tag or "")
+        provider = cloud_provider(settings)
+        if provider.requires_immutable_digest:
+            provider.validate_image_reference(source.image_tag or "")
         await _restore_kubernetes_public_route(session, source=source, settings=settings)
     for deployment in current:
         deployment.status = DeploymentStatus.SUPERSEDED

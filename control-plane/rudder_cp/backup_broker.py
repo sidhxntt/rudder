@@ -1,8 +1,12 @@
-"""Private, separately-authorised GKE backup identity broker.
+"""Private, separately-authorised backup identity broker.
 
 This app runs in its own Pod and is the sole Rudder workload permitted to add
-per-environment Workload Identity members to the dedicated backup GSA.  It has
-no public Service or Ingress; a NetworkPolicy admits only the control plane.
+per-environment workload identity bindings for CloudNativePG backups (on GKE:
+Workload Identity members on the dedicated backup GSA).  It has no public
+Service or Ingress; a NetworkPolicy admits only the control plane.
+
+The target comes from ``RUDDER_KUBERNETES_TARGET`` and defaults to ``gke``,
+the only broker the platform manifests deploy today.
 """
 
 from __future__ import annotations
@@ -14,10 +18,10 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
 from rudder_cp.runtime.backup_identity import (
-    GkeBackupIdentityBroker,
     GoogleIamPolicyApi,
     MetadataGoogleIamPolicyApi,
 )
+from rudder_cp.runtime.providers import broker_for_target
 
 
 class CloudNativePgBindingRequest(BaseModel):
@@ -42,6 +46,7 @@ def create_backup_identity_broker_app(
     configured_backup_gsa = backup_service_account or os.environ.get(
         "RUDDER_KUBERNETES_BACKUP_GCP_SERVICE_ACCOUNT", ""
     )
+    target = os.environ.get("RUDDER_KUBERNETES_TARGET", "gke")
     app = FastAPI(title="Rudder backup identity broker", docs_url=None, redoc_url=None)
 
     @app.get("/healthz", tags=["meta"])
@@ -50,13 +55,14 @@ def create_backup_identity_broker_app(
 
     @app.post("/internal/backup-identities/cloudnativepg", tags=["internal"])
     async def bind_cloudnativepg(request: CloudNativePgBindingRequest) -> dict[str, str]:
-        if not configured_project_id or not configured_backup_gsa:
-            raise HTTPException(status_code=503, detail="backup identity broker is not configured")
-        broker = GkeBackupIdentityBroker(
+        broker = broker_for_target(
+            target,
             project_id=configured_project_id,
             backup_service_account=configured_backup_gsa,
-            iam=iam_factory(),
+            iam_factory=iam_factory,
         )
+        if broker is None:
+            raise HTTPException(status_code=503, detail="backup identity broker is not configured")
         try:
             await broker.ensure_cnpg_binding(
                 namespace=request.namespace,

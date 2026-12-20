@@ -9,16 +9,19 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import copy
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
-from typing import Any, Protocol
-from urllib.parse import urlsplit
+from typing import TYPE_CHECKING, Any, Protocol
 
 from kubernetes_asyncio import client, config
 from kubernetes_asyncio.client import ApiException
 
 from rudder_cp.runtime.models import ComposeService, KubernetesRelease, dns_label
+
+if TYPE_CHECKING:
+    from rudder_cp.runtime.providers.base import BackupObjectStore
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,10 +60,18 @@ class RuntimeSettings:
     # private control-plane endpoint rather than general HTTPS egress.
     kubernetes_api_server_endpoint_cidr: str = ""
     kubernetes_api_server_endpoint_port: int = 443
+    # The provider's object-store descriptor. When it is unset, the store is
+    # derived from the deprecated ``backup_s3_*``/``backup_gcs_*`` fields
+    # above, which Kind and GKE still use (see ``effective_backup_store``).
+    backup_store: BackupObjectStore | None = None
 
     @property
     def backup_configured(self) -> bool:
-        return self.s3_backup_configured or self.gcs_backup_configured
+        return (
+            self.backup_store is not None
+            or self.s3_backup_configured
+            or self.gcs_backup_configured
+        )
 
     @property
     def s3_backup_configured(self) -> bool:
@@ -74,6 +85,36 @@ class RuntimeSettings:
     @property
     def gcs_backup_configured(self) -> bool:
         return bool(self.backup_gcs_bucket and self.backup_gcp_service_account)
+
+    @property
+    def effective_backup_store(self) -> BackupObjectStore | None:
+        """The one object store every CNPG backup renderer reads.
+
+        ``backup_store`` wins when a provider set it. Otherwise the legacy
+        fields describe it: the S3-compatible store first, as it always took
+        precedence over GCS, then GCS. ``None`` means no backup target.
+        """
+        if self.backup_store is not None:
+            return self.backup_store
+        if self.s3_backup_configured:
+            from rudder_cp.runtime.providers.kind import s3_compatible_backup_store
+
+            return s3_compatible_backup_store(
+                endpoint=self.backup_s3_endpoint,
+                bucket=self.backup_s3_bucket,
+                access_key=self.backup_s3_access_key,
+                secret_key=self.backup_s3_secret_key,
+                region=self.backup_s3_region,
+            )
+        if self.gcs_backup_configured:
+            from rudder_cp.runtime.providers.gke import gcs_backup_store
+
+            return gcs_backup_store(
+                bucket=self.backup_gcs_bucket,
+                service_account=self.backup_gcp_service_account,
+                project_id=self.backup_gcp_project_id,
+            )
+        return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -459,11 +500,12 @@ class KubernetesRuntime:
                         node_selector=node_selector,
                         tolerations=tolerations,
                     )
-                    if self.settings.gcs_backup_configured:
+                    backup_store = self.settings.effective_backup_store
+                    if backup_store is not None and backup_store.requires_identity_binding:
                         if self.backup_identity_broker is None:
                             raise RuntimeError(
-                                "GCS PostgreSQL backups require the environment backup "
-                                "identity broker."
+                                f"{backup_store.display_name} PostgreSQL backups require the "
+                                "environment backup identity broker."
                             )
                         await progress(
                             f"kubernetes: binding backup identity for {member.name}\n"
@@ -914,10 +956,9 @@ def _int(value: object, default: int) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) else default
 
 
-def _endpoint_port(endpoint: str) -> int:
-    """Return the TCP port of an object-store endpoint URL."""
-    parsed = urlsplit(endpoint)
-    return parsed.port or (80 if parsed.scheme == "http" else 443)
+def _static_backup_secret_name(cluster_name: str) -> str:
+    """The per-cluster Secret holding a static S3-compatible key pair."""
+    return dns_label(f"{cluster_name}-backup-s3")
 
 
 def _environment_text(environment: Mapping[str, str], key: str, default: str) -> str:
@@ -1457,15 +1498,14 @@ class AsyncKubernetesApi:
     ) -> None:
         """Create the stable CNPG ServiceAccount before granting cloud access."""
 
-        if not self.settings.backup_gcp_service_account:
-            raise RuntimeError("CNPG backup ServiceAccount requires a GCP identity.")
+        store = self.settings.effective_backup_store
+        if store is None or not store.requires_identity_binding:
+            raise RuntimeError("CNPG backup ServiceAccount requires a cloud backup identity.")
         body = client.V1ServiceAccount(
             metadata=client.V1ObjectMeta(
                 name=name,
                 labels=dict(labels),
-                annotations={
-                    "iam.gke.io/gcp-service-account": self.settings.backup_gcp_service_account
-                },
+                annotations=dict(store.service_account_annotations) or None,
             )
         )
         await self._create_or_replace(
@@ -1535,59 +1575,27 @@ class AsyncKubernetesApi:
 
         The same rules serve WAL archiving and base backups of a live cluster
         and the recovery Job of a cluster bootstrapped from that store. ``None``
-        means no object store is configured.
+        means no object store is configured (or it needs no egress).
         """
-        backup_egress_rules: list[client.V1NetworkPolicyEgressRule] | None = None
-        if self.settings.s3_backup_configured:
-            # The S3-compatible target (local Kind MinIO) is addressed by host
-            # name, which NetworkPolicy cannot select. Allow only TCP to the
-            # endpoint's port, and only from the CNPG database Pods. Without
-            # this, an enforcing CNI leaves WAL archiving hanging under the
-            # environment default-deny policy and no backup ever completes.
-            # The environment policy already permits DNS resolution.
-            backup_egress_rules = [
-                client.V1NetworkPolicyEgressRule(
-                    ports=[
-                        client.V1NetworkPolicyPort(
-                            protocol="TCP",
-                            port=_endpoint_port(self.settings.backup_s3_endpoint),
-                        )
-                    ]
-                )
-            ]
-        elif self.settings.gcs_backup_configured:
-            backup_egress_rules = [
-                # Calico evaluates service egress after DNS service
-                # translation, so a fixed kube-dns ClusterIP does not
-                # work for a fresh CNPG recovery Pod. Keep this
-                # capability constrained to DNS ports and the CNPG
-                # cluster selector instead.
-                client.V1NetworkPolicyEgressRule(
-                    ports=[
-                        client.V1NetworkPolicyPort(protocol="TCP", port=53),
-                        client.V1NetworkPolicyPort(protocol="UDP", port=53),
-                    ],
+        store = self.settings.effective_backup_store
+        if store is None or not store.egress:
+            return None
+        # The provider owns the destinations (see its ``backup_store``); the
+        # rules apply only to the Pods selected by the caller's policy.
+        return [
+            client.V1NetworkPolicyEgressRule(
+                to=(
+                    [client.V1NetworkPolicyPeer(ip_block=client.V1IPBlock(cidr=rule.cidr))]
+                    if rule.cidr is not None
+                    else None
                 ),
-                # GKE Standard with Calico routes Workload Identity
-                # metadata traffic through this local proxy.
-                client.V1NetworkPolicyEgressRule(
-                    to=[
-                        client.V1NetworkPolicyPeer(
-                            ip_block=client.V1IPBlock(cidr="169.254.169.252/32")
-                        )
-                    ],
-                    ports=[
-                        client.V1NetworkPolicyPort(protocol="TCP", port=987),
-                        client.V1NetworkPolicyPort(protocol="TCP", port=988),
-                    ],
-                ),
-                # Google APIs do not publish stable CIDRs. Keep HTTPS
-                # narrowly scoped to the managed PostgreSQL Pods.
-                client.V1NetworkPolicyEgressRule(
-                    ports=[client.V1NetworkPolicyPort(protocol="TCP", port=443)]
-                ),
-            ]
-        return backup_egress_rules
+                ports=[
+                    client.V1NetworkPolicyPort(protocol=protocol, port=port)
+                    for protocol, port in rule.ports
+                ],
+            )
+            for rule in store.egress
+        ]
 
     async def apply_cloudnative_postgres_backup_egress(
         self, namespace: str, cluster_name: str, labels: Mapping[str, str]
@@ -1635,33 +1643,35 @@ class AsyncKubernetesApi:
         The live cluster writes to it; a recovery bootstrap reads the same
         block from an ``externalClusters`` entry. ``None`` means no object
         store is configured. Credentials are referenced, never inlined.
+
+        Every provider's backups land under the same ``rudder/`` prefix of its
+        bucket or container, so object lifecycle rules can match it. On GKE
+        the rendered path is f"gs://{bucket}/rudder/{namespace}/{cluster}",
+        which ``infra/gcp/terraform/storage.tf`` must keep matching (pinned by
+        ``tests/test_gke_backup_lifecycle_contract.py``).
         """
-        if self.settings.s3_backup_configured:
-            backup_secret_name = dns_label(f"{cluster_name}-backup-s3")
-            return {
-                "destinationPath": (
-                    f"s3://{self.settings.backup_s3_bucket}/rudder/{namespace}/{cluster_name}"
-                ),
-                "endpointURL": self.settings.backup_s3_endpoint,
-                "s3Credentials": {
-                    "accessKeyId": {"name": backup_secret_name, "key": "ACCESS_KEY_ID"},
-                    "secretAccessKey": {
-                        "name": backup_secret_name,
-                        "key": "ACCESS_SECRET_KEY",
-                    },
-                    "region": {"name": backup_secret_name, "key": "REGION"},
+        store = self.settings.effective_backup_store
+        if store is None:
+            return None
+        object_store: dict[str, object] = {
+            "destinationPath": f"{store.destination_root}/rudder/{namespace}/{cluster_name}",
+        }
+        if store.endpoint_url:
+            object_store["endpointURL"] = store.endpoint_url
+        if store.static_credentials is not None:
+            backup_secret_name = _static_backup_secret_name(cluster_name)
+            object_store["s3Credentials"] = {
+                "accessKeyId": {"name": backup_secret_name, "key": "ACCESS_KEY_ID"},
+                "secretAccessKey": {
+                    "name": backup_secret_name,
+                    "key": "ACCESS_SECRET_KEY",
                 },
-                "wal": {"compression": "gzip"},
+                "region": {"name": backup_secret_name, "key": "REGION"},
             }
-        if self.settings.gcs_backup_configured:
-            return {
-                "destinationPath": (
-                    f"gs://{self.settings.backup_gcs_bucket}/rudder/{namespace}/{cluster_name}"
-                ),
-                "googleCredentials": {"gkeEnvironment": True},
-                "wal": {"compression": "gzip"},
-            }
-        return None
+        # Deep-copied: a caller may mutate the rendered body, never the store.
+        object_store.update(copy.deepcopy(dict(store.barman_credentials)))
+        object_store["wal"] = {"compression": "gzip"}
+        return object_store
 
     async def apply_cloudnative_postgres(
         self, namespace: str, spec: CloudNativePostgresSpec
@@ -1706,11 +1716,13 @@ class AsyncKubernetesApi:
                 },
             },
         }
-        if self.settings.gcs_backup_configured and self.settings.backup_gcp_project_id:
+        store = self.settings.effective_backup_store
+        if store is not None and store.cluster_env:
             cluster_spec = body["spec"]
             assert isinstance(cluster_spec, dict)
             cluster_spec["env"] = [
-                {"name": "GOOGLE_CLOUD_PROJECT", "value": self.settings.backup_gcp_project_id}
+                {"name": env_name, "value": env_value}
+                for env_name, env_value in store.cluster_env.items()
             ]
         if spec.node_selector or spec.tolerations:
             cluster_spec = body["spec"]
@@ -1727,8 +1739,9 @@ class AsyncKubernetesApi:
                     else {}
                 ),
             }
-        if self.settings.s3_backup_configured:
-            backup_secret_name = dns_label(f"{spec.name}-backup-s3")
+        if store is not None and store.static_credentials is not None:
+            credentials = store.static_credentials
+            backup_secret_name = _static_backup_secret_name(spec.name)
             backup_secret = client.V1Secret(
                 metadata=client.V1ObjectMeta(
                     name=backup_secret_name, labels=dict(spec.labels)
@@ -1736,13 +1749,13 @@ class AsyncKubernetesApi:
                 type="Opaque",
                 data={
                     "ACCESS_KEY_ID": base64.b64encode(
-                        self.settings.backup_s3_access_key.encode("utf-8")
+                        credentials.access_key.encode("utf-8")
                     ).decode("ascii"),
                     "ACCESS_SECRET_KEY": base64.b64encode(
-                        self.settings.backup_s3_secret_key.encode("utf-8")
+                        credentials.secret_key.encode("utf-8")
                     ).decode("ascii"),
                     "REGION": base64.b64encode(
-                        self.settings.backup_s3_region.encode("utf-8")
+                        credentials.region.encode("utf-8")
                     ).decode("ascii"),
                 },
             )
@@ -1754,6 +1767,7 @@ class AsyncKubernetesApi:
                 backup_secret,
                 namespace=namespace,
             )
+        if store is not None:
             cluster_backup = body["spec"]
             assert isinstance(cluster_backup, dict)
             cluster_backup["backup"] = {
@@ -1762,22 +1776,10 @@ class AsyncKubernetesApi:
                     namespace, spec.name
                 ),
             }
-        elif self.settings.gcs_backup_configured:
-            cluster_backup = body["spec"]
-            assert isinstance(cluster_backup, dict)
-            cluster_backup["backup"] = {
-                "retentionPolicy": f"{spec.backup_retention_days or 7}d",
-                "barmanObjectStore": self.cloudnative_postgres_object_store(
-                    namespace, spec.name
-                ),
-            }
-            cluster_backup["serviceAccountTemplate"] = {
-                "metadata": {
-                    "annotations": {
-                        "iam.gke.io/gcp-service-account": self.settings.backup_gcp_service_account
-                    }
+            if store.service_account_annotations:
+                cluster_backup["serviceAccountTemplate"] = {
+                    "metadata": {"annotations": dict(store.service_account_annotations)}
                 }
-            }
         try:
             existing = await self.custom.get_namespaced_custom_object(
                 group="postgresql.cnpg.io",

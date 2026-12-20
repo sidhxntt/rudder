@@ -32,6 +32,7 @@ from rudder_cp.routers import (
     webhooks,
 )
 from rudder_cp.routers import auth as auth_router
+from rudder_cp.runtime.targets import cloud_provider
 from rudder_cp.schemas.common import install_error_handlers
 from rudder_cp.security import verify_deployment_secrets
 from rudder_cp.services.agent_client import AgentClient
@@ -55,6 +56,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Same principle for credentials: a public install must not come up with
     # the placeholder agent secret, admin password, or an empty JWT key.
     verify_deployment_secrets(settings)
+    # Resolve the cluster target once at boot so an unusable target stops the
+    # process before it serves traffic, and the selection is visible in logs.
+    provider = cloud_provider(settings)
+    log.info("cloud provider selected: provider=%s runtime=%s", provider.name, settings.runtime)
 
     engine = get_engine()
     with Session(engine) as session:
