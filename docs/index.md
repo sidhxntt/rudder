@@ -13,6 +13,14 @@ The documentation is deliberately candid about evidence:
 - **Planned / mapped**: a future design, including AWS/Azure provider mapping;
   it is not an existing deployment.
 
+## Current status
+
+As of 2026-12, the controlled GKE beta is **paused for cost**; it is not
+operating as a live environment. The [Phase 4 controlled-beta evidence](evidence/phase-4-controlled-beta.md)
+remains valid but historical, dated through 2026-08-15. **Kind** is the active
+development target. To tear down or resume GKE, follow
+[GKE operations: Pausing and resuming GKE](gke-operations.md#pausing-and-resuming-gke).
+
 ## GitHub Wiki publication
 
 The published [Rudder GitHub Wiki](https://github.com/sidhxntt/rudder/wiki)

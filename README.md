@@ -5,8 +5,9 @@ or Compose-style service graph into running services. It provides a visual,
 Railway-style canvas and a terminal CLI, while keeping deployment state,
 releases, logs, metrics, domains, and rollback decisions in one control plane.
 
-It is a learning build and controlled GKE beta, designed for a **single
-operator/tenant** today. It is not a hosted multi-tenant PaaS. GCP is the
+It is a learning build, designed for a **single operator/tenant** today. Its
+controlled GKE beta is paused for cost as of 2026-12; Kind is the active
+development target. It is not a hosted multi-tenant PaaS. GCP is the
 implemented cloud reference; AWS and Azure are documented future mappings.
 
 ## What it does
@@ -118,7 +119,14 @@ The detailed documents distinguish what is implemented, what has verification
 evidence, and what remains future work. Read those status labels before using
 the project as a production platform.
 
-The GKE reference uses one shared regional cluster. A three-zone
+**GKE status (2026-12): paused for cost.** The controlled GKE beta is not
+currently operating. The [Phase 4 evidence](docs/evidence/phase-4-controlled-beta.md)
+remains valid but historical: it was recorded through 2026-08-15 and is not a
+statement about a live cluster today. Kind is the active development target.
+The teardown and resume procedure is in
+[GKE operations: Pausing and resuming GKE](docs/gke-operations.md#pausing-and-resuming-gke).
+
+The GKE reference used one shared regional cluster. A three-zone
 `e2-standard-2` node pool requires six vCPUs; the recorded project-wide
 `CPUS_ALL_REGIONS` quota was already 12 used of 12, so a dedicated workloads
 pool was deliberately not enabled. This is a capacity and cost boundary, not a
