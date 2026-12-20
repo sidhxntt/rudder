@@ -9,12 +9,16 @@ resource "google_storage_bucket" "backups" {
     enabled = true
   }
 
+  # CloudNativePG writes every backup and WAL object under
+  # gs://<bucket>/rudder/<namespace>/<cluster> (see the GCS destinationPath in
+  # control-plane/rudder_cp/runtime/kubernetes.py). The prefix must match that
+  # layout, or noncurrent versions are never expired.
   lifecycle_rule {
     action { type = "Delete" }
     condition {
       age            = var.backup_retention_days
       with_state     = "ARCHIVED"
-      matches_prefix = ["cnpg/"]
+      matches_prefix = ["rudder/"]
     }
   }
 }
