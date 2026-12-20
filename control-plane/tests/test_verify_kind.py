@@ -5,6 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from kubernetes_asyncio.client import ApiException
 
 
 def _verifier_module():
@@ -205,6 +206,122 @@ async def test_kind_verifier_requires_a_ready_network_policy_enforcer() -> None:
 
     with pytest.raises(RuntimeError, match="NetworkPolicy enforcement"):
         await verifier._assert_network_policy_enforcer(api)
+
+
+@pytest.mark.asyncio
+async def test_kind_verifier_finds_manifest_installed_calico_in_kube_system() -> None:
+    """bootstrap.sh applies calico.yaml, which runs calico-node in kube-system."""
+    verifier = _verifier_module()
+
+    async def read_daemon_set(name, namespace):
+        assert name == "calico-node"
+        if namespace != "kube-system":
+            raise ApiException(status=404)
+        return SimpleNamespace(
+            status=SimpleNamespace(desired_number_scheduled=1, number_ready=1)
+        )
+
+    api = SimpleNamespace(apps=SimpleNamespace(read_namespaced_daemon_set=read_daemon_set))
+
+    await verifier._assert_network_policy_enforcer(api)
+
+
+def _guardrail_api(extra_egress: list[object]):
+    environment_label = "environment-123"
+    own = SimpleNamespace(match_labels={"rudder.environment": environment_label})
+    ingress = SimpleNamespace(match_labels={"kubernetes.io/metadata.name": "ingress-nginx"})
+    system = SimpleNamespace(match_labels={"kubernetes.io/metadata.name": "kube-system"})
+    policy = SimpleNamespace(
+        spec=SimpleNamespace(
+            pod_selector=SimpleNamespace(match_labels={}),
+            policy_types=["Ingress", "Egress"],
+            ingress=[SimpleNamespace(_from=[
+                SimpleNamespace(namespace_selector=own, ip_block=None),
+                SimpleNamespace(namespace_selector=ingress, ip_block=None),
+            ])],
+            egress=[
+                SimpleNamespace(to=[SimpleNamespace(namespace_selector=own, ip_block=None)]),
+                SimpleNamespace(to=[SimpleNamespace(namespace_selector=system, ip_block=None)]),
+                *extra_egress,
+            ],
+        )
+    )
+    quota = SimpleNamespace(
+        spec=SimpleNamespace(hard={"requests.cpu": "4", "requests.memory": "8Gi", "pods": "30"})
+    )
+    limit = SimpleNamespace(
+        spec=SimpleNamespace(
+            limits=[
+                SimpleNamespace(
+                    type="Container",
+                    default={"cpu": "500m", "memory": "512Mi"},
+                    default_request={"cpu": "250m", "memory": "256Mi"},
+                )
+            ]
+        )
+    )
+    return SimpleNamespace(
+        core=SimpleNamespace(
+            read_namespace=lambda _namespace: _async(
+                SimpleNamespace(
+                    metadata=SimpleNamespace(labels={"rudder.environment": environment_label})
+                )
+            ),
+            read_namespaced_resource_quota=lambda _name, _namespace: _async(quota),
+            read_namespaced_limit_range=lambda _name, _namespace: _async(limit),
+            read_namespaced_service_account=lambda _name, _namespace: _async(
+                SimpleNamespace(automount_service_account_token=False)
+            ),
+            list_namespaced_pod=lambda _namespace: _async(SimpleNamespace(items=[])),
+        ),
+        networking=SimpleNamespace(
+            read_namespaced_network_policy=lambda _name, _namespace: _async(policy)
+        ),
+    )
+
+
+def _api_server_rule(cidr: str, port: int = 6443) -> object:
+    return SimpleNamespace(
+        to=[
+            SimpleNamespace(
+                namespace_selector=None,
+                ip_block=SimpleNamespace(cidr=cidr, _except=None),
+            )
+        ],
+        ports=[SimpleNamespace(protocol="TCP", port=port)],
+    )
+
+
+@pytest.mark.asyncio
+async def test_kind_verifier_allows_only_the_configured_api_server_endpoint() -> None:
+    """CNPG needs one private API-server /32; nothing broader may pass."""
+    verifier = _verifier_module()
+
+    await verifier._assert_namespace_guardrails(
+        _guardrail_api([_api_server_rule("172.20.0.6/32")]),
+        "rudder-environment",
+        api_server_cidr="172.20.0.6/32",
+        api_server_port=6443,
+    )
+    with pytest.raises(RuntimeError, match="unrestricted IP traffic"):
+        await verifier._assert_namespace_guardrails(
+            _guardrail_api([_api_server_rule("0.0.0.0/0")]),
+            "rudder-environment",
+            api_server_cidr="172.20.0.6/32",
+            api_server_port=6443,
+        )
+    with pytest.raises(RuntimeError, match="unrestricted IP traffic"):
+        await verifier._assert_namespace_guardrails(
+            _guardrail_api([_api_server_rule("172.20.0.6/32", port=443)]),
+            "rudder-environment",
+            api_server_cidr="172.20.0.6/32",
+            api_server_port=6443,
+        )
+    with pytest.raises(RuntimeError, match="unrestricted IP traffic"):
+        await verifier._assert_namespace_guardrails(
+            _guardrail_api([_api_server_rule("172.20.0.6/32")]),
+            "rudder-environment",
+        )
 
 
 async def _async(value):

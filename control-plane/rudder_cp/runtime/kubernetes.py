@@ -13,6 +13,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from typing import Any, Protocol
+from urllib.parse import urlsplit
 
 from kubernetes_asyncio import client, config
 from kubernetes_asyncio.client import ApiException
@@ -913,6 +914,12 @@ def _int(value: object, default: int) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) else default
 
 
+def _endpoint_port(endpoint: str) -> int:
+    """Return the TCP port of an object-store endpoint URL."""
+    parsed = urlsplit(endpoint)
+    return parsed.port or (80 if parsed.scheme == "http" else 443)
+
+
 def _environment_text(environment: Mapping[str, str], key: str, default: str) -> str:
     value = environment.get(key)
     return value if isinstance(value, str) and value else default
@@ -1530,7 +1537,57 @@ class AsyncKubernetesApi:
         ``-rw``/``-ro`` services. Rudder only supplies the small declarative
         cluster contract; no database credential is ever placed in a log.
         """
-        if self.settings.gcs_backup_configured:
+        backup_egress_rules: list[client.V1NetworkPolicyEgressRule] | None = None
+        if self.settings.s3_backup_configured:
+            # The S3-compatible target (local Kind MinIO) is addressed by host
+            # name, which NetworkPolicy cannot select. Allow only TCP to the
+            # endpoint's port, and only from the CNPG database Pods. Without
+            # this, an enforcing CNI leaves WAL archiving hanging under the
+            # environment default-deny policy and no backup ever completes.
+            # The environment policy already permits DNS resolution.
+            backup_egress_rules = [
+                client.V1NetworkPolicyEgressRule(
+                    ports=[
+                        client.V1NetworkPolicyPort(
+                            protocol="TCP",
+                            port=_endpoint_port(self.settings.backup_s3_endpoint),
+                        )
+                    ]
+                )
+            ]
+        elif self.settings.gcs_backup_configured:
+            backup_egress_rules = [
+                # Calico evaluates service egress after DNS service
+                # translation, so a fixed kube-dns ClusterIP does not
+                # work for a fresh CNPG recovery Pod. Keep this
+                # capability constrained to DNS ports and the CNPG
+                # cluster selector instead.
+                client.V1NetworkPolicyEgressRule(
+                    ports=[
+                        client.V1NetworkPolicyPort(protocol="TCP", port=53),
+                        client.V1NetworkPolicyPort(protocol="UDP", port=53),
+                    ],
+                ),
+                # GKE Standard with Calico routes Workload Identity
+                # metadata traffic through this local proxy.
+                client.V1NetworkPolicyEgressRule(
+                    to=[
+                        client.V1NetworkPolicyPeer(
+                            ip_block=client.V1IPBlock(cidr="169.254.169.252/32")
+                        )
+                    ],
+                    ports=[
+                        client.V1NetworkPolicyPort(protocol="TCP", port=987),
+                        client.V1NetworkPolicyPort(protocol="TCP", port=988),
+                    ],
+                ),
+                # Google APIs do not publish stable CIDRs. Keep HTTPS
+                # narrowly scoped to the managed PostgreSQL Pods.
+                client.V1NetworkPolicyEgressRule(
+                    ports=[client.V1NetworkPolicyPort(protocol="TCP", port=443)]
+                ),
+            ]
+        if backup_egress_rules is not None:
             # CNPG owns the instance Pod template and does not propagate Rudder
             # workload labels to it. Select the stable CNPG-generated cluster
             # label so this capability applies to the database Pods themselves.
@@ -1544,37 +1601,7 @@ class AsyncKubernetesApi:
                         match_labels={"cnpg.io/cluster": spec.name}
                     ),
                     policy_types=["Egress"],
-                    egress=[
-                        # Calico evaluates service egress after DNS service
-                        # translation, so a fixed kube-dns ClusterIP does not
-                        # work for a fresh CNPG recovery Pod. Keep this
-                        # capability constrained to DNS ports and the CNPG
-                        # cluster selector instead.
-                        client.V1NetworkPolicyEgressRule(
-                            ports=[
-                                client.V1NetworkPolicyPort(protocol="TCP", port=53),
-                                client.V1NetworkPolicyPort(protocol="UDP", port=53),
-                            ],
-                        ),
-                        # GKE Standard with Calico routes Workload Identity
-                        # metadata traffic through this local proxy.
-                        client.V1NetworkPolicyEgressRule(
-                            to=[
-                                client.V1NetworkPolicyPeer(
-                                    ip_block=client.V1IPBlock(cidr="169.254.169.252/32")
-                                )
-                            ],
-                            ports=[
-                                client.V1NetworkPolicyPort(protocol="TCP", port=987),
-                                client.V1NetworkPolicyPort(protocol="TCP", port=988),
-                            ],
-                        ),
-                        # Google APIs do not publish stable CIDRs. Keep HTTPS
-                        # narrowly scoped to the managed PostgreSQL Pods.
-                        client.V1NetworkPolicyEgressRule(
-                            ports=[client.V1NetworkPolicyPort(protocol="TCP", port=443)]
-                        ),
-                    ],
+                    egress=backup_egress_rules,
                 ),
             )
             backup_egress_name = dns_label(f"{spec.name}-backup-egress")

@@ -22,8 +22,12 @@ kind-control-plane:
 	api_server_endpoint=$$(kubectl -n default get endpoints kubernetes -o jsonpath='{.subsets[0].addresses[0].ip}'); api_server_endpoint_port=$$(kubectl -n default get endpoints kubernetes -o jsonpath='{.subsets[0].ports[0].port}'); test -n "$$api_server_endpoint"; test -n "$$api_server_endpoint_port"; RUDDER_RUNTIME=kubernetes RUDDER_REGISTRY=kind-registry:5000 RUDDER_KUBERNETES_API_SERVER_ENDPOINT_CIDR="$$api_server_endpoint/32" RUDDER_KUBERNETES_API_SERVER_ENDPOINT_PORT="$$api_server_endpoint_port" docker compose -f docker-compose.dev.yml -f docker-compose.kind.yml up -d --build --force-recreate control-plane agent
 
 ## Exercise the real Kubernetes adapter against Kind and verify a public ingress.
+## The verifier runs on the host, so pass it the same API-server egress endpoint
+## as kind-control-plane (CNPG pods cannot reconcile without it) and the
+## local-only MinIO backup target from docker-compose.kind.yml. Every value can
+## be overridden from the environment.
 verify-kind:
-	cd control-plane && uv run python scripts/verify_kind.py
+	api_server_endpoint=$$(kubectl -n default get endpoints kubernetes -o jsonpath='{.subsets[0].addresses[0].ip}'); api_server_endpoint_port=$$(kubectl -n default get endpoints kubernetes -o jsonpath='{.subsets[0].ports[0].port}'); test -n "$$api_server_endpoint"; test -n "$$api_server_endpoint_port"; cd control-plane && RUDDER_KUBERNETES_API_SERVER_ENDPOINT_CIDR="$${RUDDER_KUBERNETES_API_SERVER_ENDPOINT_CIDR:-$$api_server_endpoint/32}" RUDDER_KUBERNETES_API_SERVER_ENDPOINT_PORT="$${RUDDER_KUBERNETES_API_SERVER_ENDPOINT_PORT:-$$api_server_endpoint_port}" RUDDER_KUBERNETES_BACKUP_S3_ENDPOINT="$${RUDDER_KUBERNETES_BACKUP_S3_ENDPOINT:-http://minio:9000}" RUDDER_KUBERNETES_BACKUP_S3_BUCKET="$${RUDDER_KUBERNETES_BACKUP_S3_BUCKET:-rudder-backups}" RUDDER_KUBERNETES_BACKUP_S3_ACCESS_KEY="$${RUDDER_KUBERNETES_BACKUP_S3_ACCESS_KEY:-rudder-local}" RUDDER_KUBERNETES_BACKUP_S3_SECRET_KEY="$${RUDDER_KUBERNETES_BACKUP_S3_SECRET_KEY:-rudder-local-backup-password}" RUDDER_KUBERNETES_BACKUP_S3_REGION="$${RUDDER_KUBERNETES_BACKUP_S3_REGION:-us-east-1}" uv run python scripts/verify_kind.py
 
 ## Read-only production gate: verifies Terraform ADC, live GKE health, and CPU quota.
 gke-preflight:
