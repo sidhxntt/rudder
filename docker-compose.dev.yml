@@ -90,6 +90,9 @@ services:
       RUDDER_BUILDKIT_ADDR: tcp://registry:1234
       RUDDER_AGENT_URL: http://agent:9000
       RUDDER_TRAEFIK_DYNAMIC_DIR: /traefik/dynamic
+      # Same value that publishes Traefik above, so PR-comment URLs carry the
+      # port browsers must use on the Docker runtime.
+      RUDDER_TRAEFIK_HTTP_PORT: ${RUDDER_TRAEFIK_HTTP_PORT:-8082}
       # Phase 8 Advisor may inspect this local checkout only. The mount below
       # is read-only, and the scanner considers recognised source/manifests,
       # not arbitrary prose or dotenv files.
