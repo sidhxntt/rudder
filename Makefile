@@ -1,4 +1,4 @@
-.PHONY: reset-local reset-history kind-up kind-down kind-control-plane verify-kind verify-kind-gcs gke-preflight gke-bootstrap gke-verify eks-preflight eks-bootstrap eks-verify aks-preflight aks-bootstrap aks-verify
+.PHONY: reset-local reset-history kind-up kind-down kind-control-plane verify-kind verify-kind-standalone verify-kind-gcs gke-preflight gke-bootstrap gke-verify eks-preflight eks-bootstrap eks-verify aks-preflight aks-bootstrap aks-verify
 
 ## Remove all local Rudder release history and restart the development stack.
 ## This is intentionally local-only: it acts on docker-compose.dev.yml and
@@ -53,6 +53,17 @@ verify-kind:
 	$(KIND_API_SERVER_ENDPOINT); \
 	cd control-plane; \
 	RUDDER_KUBERNETES_API_SERVER_ENDPOINT_CIDR="$${RUDDER_KUBERNETES_API_SERVER_ENDPOINT_CIDR:-$$api_server_endpoint/32}" RUDDER_KUBERNETES_API_SERVER_ENDPOINT_PORT="$${RUDDER_KUBERNETES_API_SERVER_ENDPOINT_PORT:-$$api_server_endpoint_port}" RUDDER_KUBERNETES_BACKUP_S3_ENDPOINT="$${RUDDER_KUBERNETES_BACKUP_S3_ENDPOINT:-http://minio:9000}" RUDDER_KUBERNETES_BACKUP_S3_BUCKET="$${RUDDER_KUBERNETES_BACKUP_S3_BUCKET:-rudder-backups}" RUDDER_KUBERNETES_BACKUP_S3_ACCESS_KEY="$${RUDDER_KUBERNETES_BACKUP_S3_ACCESS_KEY:-rudder-local}" RUDDER_KUBERNETES_BACKUP_S3_SECRET_KEY="$${RUDDER_KUBERNETES_BACKUP_S3_SECRET_KEY:-rudder-local-backup-password}" RUDDER_KUBERNETES_BACKUP_S3_REGION="$${RUDDER_KUBERNETES_BACKUP_S3_REGION:-us-east-1}" uv run python scripts/verify_kind.py
+
+## Prove directly created services (no GitHub import) run on Kind: a
+## traefik/whoami Docker-image service and a Postgres template, deployed through
+## the real Kubernetes adapter into a fresh environment namespace, with a public
+## ingress, name-based reachability, a scale operation, a template backup (MinIO)
+## and service deletion. Only that namespace is created and removed. Same
+## endpoint, backup and timeout variables as verify-kind.
+verify-kind-standalone:
+	$(KIND_API_SERVER_ENDPOINT); \
+	cd control-plane; \
+	RUDDER_KUBERNETES_API_SERVER_ENDPOINT_CIDR="$${RUDDER_KUBERNETES_API_SERVER_ENDPOINT_CIDR:-$$api_server_endpoint/32}" RUDDER_KUBERNETES_API_SERVER_ENDPOINT_PORT="$${RUDDER_KUBERNETES_API_SERVER_ENDPOINT_PORT:-$$api_server_endpoint_port}" RUDDER_KUBERNETES_BACKUP_S3_ENDPOINT="$${RUDDER_KUBERNETES_BACKUP_S3_ENDPOINT:-http://minio:9000}" RUDDER_KUBERNETES_BACKUP_S3_BUCKET="$${RUDDER_KUBERNETES_BACKUP_S3_BUCKET:-rudder-backups}" RUDDER_KUBERNETES_BACKUP_S3_ACCESS_KEY="$${RUDDER_KUBERNETES_BACKUP_S3_ACCESS_KEY:-rudder-local}" RUDDER_KUBERNETES_BACKUP_S3_SECRET_KEY="$${RUDDER_KUBERNETES_BACKUP_S3_SECRET_KEY:-rudder-local-backup-password}" RUDDER_KUBERNETES_BACKUP_S3_REGION="$${RUDDER_KUBERNETES_BACKUP_S3_REGION:-us-east-1}" uv run python scripts/verify_kind_standalone.py
 
 ## Local-only drill of the GKE (GCS) backup path: CNPG backup, WAL archiving and
 ## point-in-time recovery against fsouza/fake-gcs-server on the Kind network.

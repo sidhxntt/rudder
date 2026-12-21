@@ -33,10 +33,13 @@ from rudder_cp.models import (
     Variable,
     Volume,
 )
+from rudder_cp.runtime.models import dns_label
+from rudder_cp.runtime.targets import load_kubernetes_client
 from rudder_cp.schemas.common import ConflictError, NotFoundError, RudderError
 from rudder_cp.schemas.service import ServiceCreate, ServiceReplace, ServiceUpdate
-from rudder_cp.services import domains, traefik
+from rudder_cp.services import domains, kubernetes_releases, traefik
 from rudder_cp.services.agent_client import AgentClient, AgentError
+from rudder_cp.services.kubernetes_namespace import environment_namespace
 
 SERVICE_NAME_TAKEN = "service_name_taken"
 
@@ -168,6 +171,13 @@ async def remove_runtime_containers(
     """
     if not service_ids:
         return
+    if settings.runtime == "kubernetes":
+        # Kubernetes owns these workloads. Never ask a Docker node agent to
+        # remove a Pod: remove the service's objects through the cluster API.
+        await _remove_kubernetes_service_resources(
+            session, service_ids=service_ids, settings=settings
+        )
+        return
     instances = session.exec(
         select(Instance)
         .join(Deployment, Deployment.id == Instance.deployment_id)  # type: ignore[arg-type]
@@ -190,6 +200,45 @@ async def remove_runtime_containers(
             instance.status = InstanceStatus.STOPPED
             instance.stopped_at = datetime.now(UTC)
             session.add(instance)
+
+
+async def _remove_kubernetes_service_resources(
+    session: Session, *, service_ids: list[uuid.UUID], settings: Settings
+) -> None:
+    """Delete every release of each service from its environment namespace.
+
+    Objects are selected by the member label (``rudder.service``), so the
+    namespace, its guardrails and every other service are untouched. Volume
+    claims are retained; see ``AsyncKubernetesApi.delete_service_resources``.
+    A cluster error leaves the service rows in place for a retry.
+    """
+    api = None
+    try:
+        for service_id in service_ids:
+            service = session.get(Service, service_id)
+            if service is None:
+                continue
+            if api is None:
+                api = await load_kubernetes_client(settings)
+            namespace = environment_namespace(settings, service.environment_id)
+            name = kubernetes_releases.member_name(session, service)
+            try:
+                await api.delete_service_resources(namespace, name)
+            except Exception as exc:
+                raise RuntimeCleanupError(
+                    container_id=f"{namespace}/{dns_label(name)}", reason=str(exc)
+                ) from exc
+            for instance in session.exec(
+                select(Instance)
+                .join(Deployment, Deployment.id == Instance.deployment_id)  # type: ignore[arg-type]
+                .where(Deployment.service_id == service_id)
+            ).all():
+                instance.status = InstanceStatus.STOPPED
+                instance.stopped_at = datetime.now(UTC)
+                session.add(instance)
+    finally:
+        if api is not None:
+            await api.close()
 
 
 async def purge_service(session: Session, service: Service) -> None:

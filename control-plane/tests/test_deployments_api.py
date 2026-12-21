@@ -174,17 +174,61 @@ def test_deploying_a_compose_child_points_to_its_owning_release(
     assert response.json()["details"]["release_service_id"] == seed["service"]
 
 
-def test_kubernetes_runtime_refuses_to_queue_a_service_that_was_not_imported(
+def test_kubernetes_runtime_queues_a_directly_created_service(
     client: TestClient, engine: Engine, seed: dict[str, str]
 ) -> None:
+    """A service created without a GitHub import is released on Kubernetes too."""
+    settings = Settings(secret_keys="", runtime="kubernetes")
+    client.app.dependency_overrides[get_settings] = lambda: settings  # type: ignore[attr-defined]
+
+    response = client.post(f"/services/{seed['service']}/deploy", json={})
+
+    assert response.status_code == 202, response.text
+    assert response.json()["status"] == "queued"
+
+
+def test_kubernetes_runtime_refuses_a_name_that_collides_with_an_imported_member(
+    client: TestClient, engine: Engine, seed: dict[str, str]
+) -> None:
+    """Two services must not share a Kubernetes name in one environment namespace."""
+    with Session(engine) as session:
+        api = session.get(Service, UUID(seed["service"]))
+        assert api is not None
+        environment = session.get(Environment, api.environment_id)
+        assert environment is not None
+        app = Service(environment_id=environment.id, name="shop", source_repo="me/shop")
+        child = Service(environment_id=environment.id, name="shop-api-member")
+        session.add_all((app, child))
+        session.commit()
+        imported = GitHubImport(
+            installation_id=1,
+            repository="me/shop",
+            branch="main",
+            compose_source="repository",
+            compose_manifest="services: {}",
+            compose_project_name="rudder-shop",
+            project_id=environment.project_id,
+            app_service_id=app.id,
+        )
+        session.add(imported)
+        session.commit()
+        session.add(
+            GitHubImportService(
+                github_import_id=imported.id,
+                service_id=child.id,
+                compose_service="api",
+                role="web",
+            )
+        )
+        session.commit()
     settings = Settings(secret_keys="", runtime="kubernetes")
     client.app.dependency_overrides[get_settings] = lambda: settings  # type: ignore[attr-defined]
 
     response = client.post(f"/services/{seed['service']}/deploy", json={})
 
     assert response.status_code == 422
-    assert response.json()["code"] == "kubernetes_requires_import"
-    assert "GitHub-imported service graphs only" in response.json()["message"]
+    assert response.json()["code"] == "kubernetes_service_name_conflict"
+    assert "'api'" in response.json()["message"]
     assert response.json()["details"] == {"service_id": seed["service"], "runtime": "kubernetes"}
     with Session(engine) as session:
         assert session.exec(select(Deployment)).all() == []

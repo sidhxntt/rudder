@@ -102,13 +102,23 @@ it("adds a database template and hands back the new service", async () => {
   expect(onCreated).toHaveBeenCalledWith(created);
 });
 
-it("says up front that the Kubernetes runtime deploys imported services only", () => {
+it("says where a service added on the Kubernetes runtime will run", () => {
   runtime.data = KIND;
   render(<AddServicePanel environmentId="env" onCreated={vi.fn()} />);
 
   const notice = screen.getByRole("region", { name: "Kubernetes runtime notice" });
-  expect(notice.textContent).toContain("Kind deploys GitHub-imported services only");
-  expect(notice.textContent).toContain("deploying it is refused");
+  expect(notice.textContent).toContain("Deploys to Kind in this environment's namespace");
+  expect(notice.textContent).toContain("reach each other by name");
+  expect(notice.textContent).not.toContain("refused");
+  expect(notice.textContent).not.toContain("immutable digest");
+});
+
+it("tells a managed-cluster operator that images must be immutable digests", () => {
+  runtime.data = { ...KIND, target: "gke", label: "GKE", status: "not_verified", status_label: "Not verified" };
+  render(<AddServicePanel environmentId="env" onCreated={vi.fn()} />);
+
+  const notice = screen.getByRole("region", { name: "Kubernetes runtime notice" });
+  expect(notice.textContent).toContain("immutable digest");
 });
 
 it("shows no Kubernetes notice on the Docker runtime", () => {
@@ -129,17 +139,16 @@ it("shows the control plane's validation message for a refused create", () => {
 });
 
 describe("deploy refusals", () => {
-  it("explains the Kubernetes import-only refusal instead of a generic failure", () => {
-    const refusal = new ApiError(
-      422,
-      "kubernetes_requires_import",
-      "The Kubernetes runtime deploys GitHub-imported service graphs only.",
-      { runtime: "kubernetes" },
-    );
+  it("explains a Kubernetes release refusal instead of a generic failure", () => {
+    const message =
+      "A GitHub-imported service in this environment already uses the Kubernetes name 'worker'.";
+    const refusal = new ApiError(422, "kubernetes_service_name_conflict", message, {
+      runtime: "kubernetes",
+    });
     render(<DeployRequestError error={refusal} />);
 
     expect(screen.getByText("Not deployable on the Kubernetes runtime")).toBeTruthy();
-    expect(screen.getByText("The Kubernetes runtime deploys GitHub-imported service graphs only.")).toBeTruthy();
+    expect(screen.getByText(message)).toBeTruthy();
   });
 
   it("names any other refusal's reason", () => {

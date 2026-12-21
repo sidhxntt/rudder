@@ -65,6 +65,7 @@ pages deliberately rather than through an unsafe bulk-delete step.
 | `docs/evidence/phase-4-controlled-beta.md` | `Phase-4-Evidence` |
 | `docs/evidence/kind-local-2026-12-20.md` | `Kind-Evidence-2026-12-20` |
 | `docs/evidence/kind-local-2026-12-21.md` | `Kind-Evidence-2026-12-21` |
+| `docs/evidence/kind-local-2026-12-21-standalone.md` | `Kind-Evidence-2026-12-21-Standalone` |
 | `docs/multi-cloud.md` | `Multi-Cloud` |
 | `docs/conclusion.md` | `Conclusion` |
 | `docs/phases/phase-0.md` … `phase-9.md` | `Phase-0` … `Phase-9` |

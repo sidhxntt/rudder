@@ -10,8 +10,8 @@ from rudder_cp.config import Settings
 from rudder_cp.models import Deployment, Instance, Node, Service, Volume
 from rudder_cp.models.base import DeploymentStatus, NodeStatus
 from rudder_cp.models.base import InstanceStatus as ModelInstanceStatus
-from rudder_cp.models.github_import import GitHubImport
 from rudder_cp.services.agent_client import AgentClient, AgentError
+from rudder_cp.services.kubernetes_releases import kubernetes_release_owner_ids
 from rudder_cp.services.pr_notifications import deliver_due_notifications
 
 log = logging.getLogger(__name__)
@@ -292,7 +292,11 @@ def _same_container_id(left: str, right: str) -> bool:
 
 
 def _kubernetes_release_owners(db: Session, settings: Settings | None) -> set[UUID]:
-    """Return imported release owner services that Kubernetes, not agents, owns."""
+    """Return release owner services that Kubernetes, not agents, owns.
+
+    Imported applications and standalone services alike: on the Kubernetes
+    runtime no release is ever handed to a Docker node agent.
+    """
     if settings is None or settings.runtime != "kubernetes":
         return set()
-    return set(db.exec(select(GitHubImport.app_service_id)).all())
+    return kubernetes_release_owner_ids(db)

@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useDeploy, useDeployments, useInstances, useRenameService, useRollbackDeployment } from "@/lib/queries";
-import { errorText, isKubernetesRequiresImport } from "@/lib/api";
+import { errorText, isKubernetesReleaseRefusal } from "@/lib/api";
 import { deploymentUrls, deriveServiceStatus, failedStage, latestDeployment } from "@/lib/status";
 import type { Domain, Instance, Service } from "@/lib/types";
 
@@ -71,12 +71,12 @@ export function ServiceTabs({
 }
 
 /**
- * Why a deploy request was refused, in the server's own words. The Kubernetes
- * runtime's import-only refusal gets a heading, because nothing was queued and
- * pressing Deploy again cannot help.
+ * Why a deploy request was refused, in the server's own words. A Kubernetes
+ * release refusal gets a heading, because nothing was queued and pressing
+ * Deploy again cannot help until the service changes.
  */
 export function DeployRequestError({ error }: { error: unknown }) {
-  if (isKubernetesRequiresImport(error)) {
+  if (isKubernetesReleaseRefusal(error)) {
     return (
       <section role="alert" className="border-t border-hairline px-lg py-sm">
         <p className="text-micro font-medium text-status-failed">Not deployable on the Kubernetes runtime</p>

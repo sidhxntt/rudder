@@ -277,15 +277,33 @@ def _pending(session: Session, service: Service, kind: OperationKind, requested:
     return state, operation
 
 
-def test_pending_operation_outside_an_import_is_failed_on_kubernetes(engine) -> None:
-    """Regression: a backup accepted for a non-imported service stayed pending forever."""
+def test_pending_operation_of_a_standalone_service_is_kept_on_kubernetes(engine) -> None:
+    """A directly created service is released, so its intent reconciles.
+
+    Only a standalone service the runtime refuses to release (here: its
+    Kubernetes name collides with a member of an imported graph) is failed.
+    """
     with Session(engine) as session:
         app, _node = _imported_app(session)
-        loose = Service(environment_id=app.environment_id, name="postgres")
-        session.add(loose)
+        standalone = Service(environment_id=app.environment_id, name="postgres")
+        child = Service(environment_id=app.environment_id, name="queue-worker")
+        clashing = Service(environment_id=app.environment_id, name="worker")
+        session.add_all((standalone, child, clashing))
         session.commit()
-        state, operation = _pending(session, loose, OperationKind.BACKUP, {"retention_days": 7})
-        _imported_state, imported_op = _pending(session, app, OperationKind.SCALE, {"replicas": 2})
+        imported = session.exec(select(GitHubImport)).one()
+        session.add(
+            GitHubImportService(
+                github_import_id=imported.id,
+                service_id=child.id,
+                compose_service="worker",
+                role="worker",
+            )
+        )
+        session.commit()
+        state, operation = _pending(
+            session, standalone, OperationKind.BACKUP, {"retention_days": 7}
+        )
+        _clash_state, clash_op = _pending(session, clashing, OperationKind.SCALE, {"replicas": 2})
 
         failed = operation_dispatch.fail_unreconcilable_operations(
             session, settings=Settings(runtime="kubernetes", secret_keys="")
@@ -294,15 +312,49 @@ def test_pending_operation_outside_an_import_is_failed_on_kubernetes(engine) -> 
         assert failed == 1
         session.refresh(operation)
         session.refresh(state)
-        session.refresh(imported_op)
-        assert operation.status is OperationStatus.FAILED
-        assert "GitHub import" in (operation.error_message or "")
-        assert operation.completed_at is not None
-        assert state.pending_reconciliation is False
-        assert "backups" not in state.desired
-        assert state.observed["reconciliation"]["status"] == "failed"
-        # The imported service's intent is untouched and still reconciles.
-        assert imported_op.status is OperationStatus.PENDING
+        session.refresh(clash_op)
+        assert operation.status is OperationStatus.PENDING
+        assert state.pending_reconciliation is True
+        assert clash_op.status is OperationStatus.FAILED
+        assert "already uses the Kubernetes name 'worker'" in (clash_op.error_message or "")
+
+
+def test_pending_standalone_intent_queues_its_own_immutable_release(engine) -> None:
+    """On Kubernetes a standalone service is its own release owner."""
+    with Session(engine) as session:
+        app, _node = _imported_app(session)
+        standalone = Service(
+            environment_id=app.environment_id,
+            name="whoami",
+            container_port=80,
+            build_config={"managed_image": "traefik/whoami:v1.10"},
+        )
+        session.add(standalone)
+        session.commit()
+        session.add(
+            Deployment(
+                service_id=standalone.id,
+                status=DeploymentStatus.LIVE,
+                image_tag="traefik/whoami:v1.10",
+            )
+        )
+        session.commit()
+        _pending(session, standalone, OperationKind.SCALE, {"replicas": 2})
+
+        docker = operation_dispatch.queue_pending_operation_reconciliations(
+            session, settings=Settings(runtime="docker", secret_keys="")
+        )
+        queued = operation_dispatch.queue_pending_operation_reconciliations(
+            session, settings=Settings(runtime="kubernetes", secret_keys="")
+        )
+
+        assert docker == []
+        assert len(queued) == 1
+        candidate = session.get(Deployment, queued[0])
+        assert candidate is not None
+        assert candidate.service_id == standalone.id
+        assert candidate.image_tag == "traefik/whoami:v1.10"
+        assert candidate.status is DeploymentStatus.QUEUED
 
 
 def test_docker_runtime_fails_pending_intent_instead_of_redeploying_forever(engine) -> None:

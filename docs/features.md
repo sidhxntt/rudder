@@ -28,9 +28,11 @@ On an environment canvas, **Add service** creates a repository service, a
 Docker-image service, or a reviewed Postgres, Redis or MySQL service — the same
 routes as `rudder service create` and `rudder service template`. Adding a
 service does not deploy it. When the control plane runs the Kubernetes runtime,
-the panel says up front that only GitHub-imported service graphs are deployed
-there, and a refused deploy (`422 kubernetes_requires_import`) is shown with
-the server's reason. Environments keep their real names everywhere (a local
+the panel says the service will run in the environment's namespace, reachable by
+name from the other services there (and, on GKE, EKS or AKS, that a Docker
+image must be an immutable registry digest). A deploy the runtime cannot
+release (`422 kubernetes_managed_by_import`, `kubernetes_service_name_conflict`
+or `kubernetes_image_not_allowed`) is shown with the server's reason. Environments keep their real names everywhere (a local
 `production` is still `production`; the runtime badge says it runs locally),
 and **Clone environment** always creates a non-production copy. A failed
 release is labelled by the stage that failed (`build failed` or `deploy
@@ -126,6 +128,17 @@ In Kubernetes, the graph becomes private services in one namespace with
 default-deny network policy. In the local Docker path, Traefik reaches only
 containers on the Rudder network. The exact runtime implementation is detailed
 in [architecture.md](architecture.md).
+
+On the Kubernetes runtime this holds for services created directly as well as
+for a GitHub import: a repository service, a Docker-image service, or a
+Postgres, Redis or MySQL template deploys into the environment's namespace with
+the same quota, network policy, readiness gate and public-route rules, reaches
+the environment's other services by name, and accepts the same operations
+(scale, resources, autoscaling, rollback, and CloudNativePG backup, read
+replicas and storage for the Postgres template). Status: **Verified locally on
+Kind** by `make verify-kind-standalone`
+([evidence](evidence/kind-local-2026-12-21-standalone.md)); GKE, EKS and AKS
+are Implemented (contract-tested), not Verified, for directly created services.
 
 ## Environments and pull-request previews — implemented
 

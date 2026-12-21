@@ -18,7 +18,7 @@ from rudder_cp.db import get_session
 from rudder_cp.models import Deployment, DeploymentStatus, Instance, InstanceStatus, Service
 from rudder_cp.routers.auth import CurrentUser
 from rudder_cp.services import services as service_ops
-from rudder_cp.services.deploy import KUBERNETES_REQUIRES_IMPORT_MESSAGE, requires_github_import
+from rudder_cp.services.kubernetes_releases import kubernetes_release_refusal
 from rudder_cp.services.rollbacks import restore_immutable_deployment
 
 router = APIRouter(tags=["deployments"])
@@ -99,12 +99,16 @@ async def create_deployment(
                 "details": {"service_id": str(service_id)},
             },
         )
-    if requires_github_import(session, service, settings):
+    # On the Kubernetes runtime both imported applications and directly
+    # created services are released; only genuinely unsupported cases are
+    # refused here, with the same reason the deploy worker would record.
+    refusal = kubernetes_release_refusal(session, service, settings)
+    if refusal is not None:
         raise HTTPException(
             status_code=422,
             detail={
-                "code": "kubernetes_requires_import",
-                "message": KUBERNETES_REQUIRES_IMPORT_MESSAGE,
+                "code": refusal.code,
+                "message": refusal.message,
                 "details": {"service_id": str(service_id), "runtime": settings.runtime},
             },
         )

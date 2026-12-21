@@ -24,13 +24,13 @@ from rudder_cp.config import Settings
 from rudder_cp.models import (
     Deployment,
     DeploymentStatus,
-    GitHubImport,
     Instance,
     InstanceStatus,
     Node,
 )
 from rudder_cp.services import traefik
 from rudder_cp.services.agent_client import AgentClient, AgentError
+from rudder_cp.services.kubernetes_releases import kubernetes_release_owner_ids
 
 log = logging.getLogger("rudder_cp.monitor")
 
@@ -101,7 +101,7 @@ def recover_kubernetes_instance_projection(session: Session, settings: Settings)
     """
     if settings.runtime != "kubernetes":
         return 0
-    kubernetes_release_owners = select(GitHubImport.app_service_id)
+    kubernetes_release_owners = kubernetes_release_owner_ids(session)
     stale = list(
         session.exec(
             select(Instance)
@@ -142,7 +142,9 @@ def _live_instances(session: Session, settings: Settings) -> list[Instance]:
         )
     )
     if settings.runtime == "kubernetes":
-        kubernetes_release_owners = select(GitHubImport.app_service_id)
+        # Every Kubernetes release (imported graph or standalone service)
+        # stores Pod IDs, never Docker container IDs.
+        kubernetes_release_owners = kubernetes_release_owner_ids(session)
         statement = statement.where(Deployment.service_id.not_in(kubernetes_release_owners))
     return list(session.exec(statement).all())
 
