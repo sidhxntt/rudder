@@ -34,16 +34,38 @@ type StatusAdvisorInput = {
   service_config: { source: "rudder-cli-status" };
 };
 
+type StatusDeployment = StatusRow["deployments"][number];
+
+/**
+ * The deployment a service is serving, plus a newer one still worth a mention.
+ *
+ * `GET /services/{id}/deployments` is newest first, but after a rollback the
+ * newest row is the superseded release and an older one is live. The live
+ * deployment is what the service is running, so it is the one reported; with
+ * no live deployment the newest is. A newer in-flight or failed deployment is
+ * returned as `latest`, because it explains what is about to change or what
+ * just went wrong. A newer superseded one is history and is left out.
+ */
+export function currentDeployments(deployments: StatusRow["deployments"]): { current?: StatusDeployment; latest?: StatusDeployment } {
+  const newest = deployments[0];
+  const live = deployments.find(deployment => deployment.status === "live");
+  const current = live ?? newest;
+  const latest = newest && newest !== current && newest.status !== "superseded" && newest.status !== "live" ? newest : undefined;
+  return { current, latest };
+}
+
 export function formatCompactStatus(rows: StatusRow[], runtime?: RuntimeTarget | null): string {
   const namesById = new Map(rows.map(({ service }) => [service.id, service.name]));
   const lines = rows.map(({ service, deployments, instances }) => {
-    const latest = deployments[0];
-    const state = latest?.status ?? "not deployed";
+    const { current, latest } = currentDeployments(deployments);
+    const state = current?.status ?? "not deployed";
     const management = managedBy(service, namesById);
-    const health = management ?? (latest ? releaseHealth(latest.id, instances) : undefined);
-    const commit = latest?.commit_sha ? ` · ${latest.commit_sha.slice(0, 7)}` : "";
-    const error = latest?.error_message ? `\n  ↳ ${shortError(latest.error_message)}` : "";
-    return `${service.name} · ${state}${health ? ` · ${health}` : ""}${commit}${error}`;
+    const health = management ?? (current ? releaseHealth(current.id, instances) : undefined);
+    const commit = current?.commit_sha ? ` · ${shortSha(current.commit_sha)}` : "";
+    const newer = latest ? ` · latest ${describe(latest)}` : "";
+    const message = latest?.error_message ?? current?.error_message;
+    const error = message ? `\n  ↳ ${shortError(message)}` : "";
+    return `${service.name} · ${state}${health ? ` · ${health}` : ""}${commit}${newer}${error}`;
   });
   const header = `Rudder status · ${rows.length} service${rows.length === 1 ? "" : "s"}`;
   const runtimeLine = runtime ? [`Runtime · ${runtime.label} · ${runtime.status_label}`] : [];
@@ -55,13 +77,24 @@ export function toStatusAdvisorInput(rows: StatusRow[]): StatusAdvisorInput {
   return {
     service_config: { source: "rudder-cli-status" },
     logs: rows.map(({ service, deployments, instances }) => {
-      const latest = deployments[0];
-      const health = managedBy(service, namesById) ?? releaseHealth(latest?.id, instances);
-      const commit = latest?.commit_sha ? `, commit ${latest.commit_sha.slice(0, 7)}` : "";
-      const failure = latest?.error_message ? `, last error: ${shortError(latest.error_message)}` : "";
-      return `${service.name}: ${latest?.status ?? "not deployed"}, ${health}${commit}${failure}`;
+      const { current, latest } = currentDeployments(deployments);
+      const health = managedBy(service, namesById) ?? releaseHealth(current?.id, instances);
+      const commit = current?.commit_sha ? `, commit ${shortSha(current.commit_sha)}` : "";
+      const newer = latest ? `, latest ${describe(latest)}` : "";
+      const message = latest?.error_message ?? current?.error_message;
+      const failure = message ? `, last error: ${shortError(message)}` : "";
+      return `${service.name}: ${current?.status ?? "not deployed"}, ${health}${commit}${newer}${failure}`;
     }),
   };
+}
+
+function shortSha(sha: string): string {
+  return sha.slice(0, 7);
+}
+
+function describe(deployment: StatusDeployment): string {
+  const status = deployment.status ?? "unknown";
+  return deployment.commit_sha ? `${shortSha(deployment.commit_sha)} ${status}` : status;
 }
 
 function managedBy(service: StatusRow["service"], namesById: Map<string, string>): string | undefined {
