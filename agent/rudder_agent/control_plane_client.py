@@ -9,7 +9,10 @@ the ``X-Rudder-Agent-Secret`` header (``RUDDER_AGENT_SHARED_SECRET``):
 Both answer ``204`` on success. Failures are raised as
 :class:`ControlPlaneUnavailable` (worth retrying) or
 :class:`ControlPlaneRejected` (a configuration problem that a retry cannot
-fix), each with a message that names the setting to check.
+fix), each with a message that names the setting to check. A heartbeat that
+answers ``404`` raises :class:`ControlPlaneNodeUnknown`: the control plane has
+no record of this node (for example after its database was reset), and the
+agent fixes that by registering again.
 """
 
 from __future__ import annotations
@@ -47,6 +50,11 @@ class ControlPlaneRejected(ControlPlaneError):
         self.status = status
 
 
+class ControlPlaneNodeUnknown(ControlPlaneError):
+    """A heartbeat was refused because the control plane has no record of this
+    node. Registering again fixes it; no configuration change is needed."""
+
+
 class ControlPlaneClient:
     def __init__(self, settings: AgentSettings, ops: DockerOps):
         self._settings = settings
@@ -82,13 +90,25 @@ class ControlPlaneClient:
     async def heartbeat(self) -> None:
         """Send a heartbeat to the control plane with the current node state."""
         containers = await self._ops.list_containers()
-        await self._post(
-            "/nodes/heartbeat",
-            {
-                "hostname": self._settings.node_hostname,
-                "containers": [c.model_dump(mode="json") for c in containers],
-            },
-        )
+        try:
+            await self._post(
+                "/nodes/heartbeat",
+                {
+                    "hostname": self._settings.node_hostname,
+                    "containers": [c.model_dump(mode="json") for c in containers],
+                },
+            )
+        except ControlPlaneRejected as exc:
+            if exc.status != 404:
+                raise
+            # Registration already proved the URL right, so a 404 here means
+            # the control plane lost this node (for example its database was
+            # reset). A wrong URL still fails at the next registration.
+            raise ControlPlaneNodeUnknown(
+                f"The control plane does not know node {self._settings.node_hostname!r} "
+                "(HTTP 404 on heartbeat), for example because its database was reset. "
+                "Registering again."
+            ) from exc
 
     async def _post(self, path: str, payload: dict[str, object]) -> None:
         base = self._settings.control_plane_url.rstrip("/")

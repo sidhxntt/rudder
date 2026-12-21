@@ -59,8 +59,10 @@ than asking the terminal to duplicate a web password flow.
 `services/ownership.py` and the resource services require that a user owns
 the project/environment/service before reading or mutating it. Node enrollment
 is different: `routers/nodes.py` authenticates the agent with the dedicated
-agent secret, receives signed-up/heartbeat state, and fences stale heartbeats
-by generation. Variables are stored through `services/variables.py` and are
+agent secret, records each node's address and CPU/memory capacity at
+registration and its observed containers on every heartbeat (a heartbeat from
+an unregistered hostname gets `404`, so the agent registers again), and
+`services/reconciler.py` fences stale heartbeats by generation. Variables are stored through `services/variables.py` and are
 kept out of ordinary response/log representations. `config.py` rejects
 insecure mandatory configuration rather than making a weak development default
 look production-safe.
@@ -136,8 +138,9 @@ The agent is a small authenticated aiohttp service, not a second control plane.
 `agent/rudder_agent/main.py` exposes health, create/get/delete, probe,
 runtime-log, metric, Compose up/down/ps endpoints and runs a heartbeat task.
 Its middleware authenticates requests from the control plane. Its
-`ControlPlaneClient` reports node capacity and heartbeats; it does not choose
-which project should run.
+`ControlPlaneClient` reports node capacity at registration and observed
+containers on each heartbeat, and registers again when a heartbeat gets `404`;
+it does not choose which project should run.
 
 `DockerOps` in `docker_ops.py` is the only Docker SDK boundary. It creates
 container specs, names/releases/network attachments, validates state, probes
@@ -225,7 +228,9 @@ queries the correct agent or Kubernetes runtime. `services/metrics.py`
 collects/compacts time-series runtime metrics; `monitor.py` reconciles
 instance projections. `services/pr_notifications.py` uses a durable outbox
 with retry for PR-ready comments, so a transient GitHub failure is not silently
-lost. Operations, dispatch/reconciliation, logs/authorization/runtime logs,
+lost. The queued and ready notices edit one marked comment per project and PR
+(`GitHubAppClient.upsert_pull_request_comment`) instead of adding a comment per
+push. Operations, dispatch/reconciliation, logs/authorization/runtime logs,
 metrics, monitor, PR-environment, and PR-notification tests cover these paths.
 
 ## 8. Web workspace: a canvas backed by real APIs

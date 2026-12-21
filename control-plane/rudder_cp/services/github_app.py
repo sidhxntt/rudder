@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import re
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -15,6 +16,48 @@ from rudder_cp.config import Settings
 
 class GitHubAppError(RuntimeError):
     pass
+
+
+# Hidden first line of a comment Rudder keeps up to date instead of reposting.
+# HTML comments do not render on GitHub, so the marker is invisible to readers.
+_MARKER_RE = re.compile(r"\A<!-- rudder:[a-z0-9:=_.-]+ -->")
+# Upper bound on comment pages scanned for an existing marker (100 per page).
+_COMMENT_PAGES = 10
+
+
+def comment_marker(kind: str, key: str) -> str:
+    """Hidden marker naming one Rudder comment, for example one per project."""
+    return f"<!-- rudder:{kind}:{key} -->"
+
+
+def _leading_marker(body: str) -> str | None:
+    match = _MARKER_RE.match(body)
+    return match.group(0) if match else None
+
+
+async def _find_marked_comment(
+    client: httpx.AsyncClient, repo: str, number: int, marker: str
+) -> int | None:
+    """Return the id of the earliest bot comment whose body starts with ``marker``."""
+    for page in range(1, _COMMENT_PAGES + 1):
+        response = await client.get(
+            f"/repos/{repo}/issues/{number}/comments",
+            params={"per_page": 100, "page": page},
+        )
+        if response.status_code >= 400:
+            raise GitHubAppError(
+                f"Could not read pull request comments: GitHub returned {response.status_code}."
+            )
+        comments = response.json()
+        for comment in comments:
+            user = comment.get("user") or {}
+            # Only a bot comment can be ours; a person quoting the marker
+            # must never have their comment edited.
+            if user.get("type") == "Bot" and str(comment.get("body") or "").startswith(marker):
+                return int(comment["id"])
+        if len(comments) < 100:
+            return None
+    return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,6 +148,53 @@ class GitHubAppClient:
             response = await client.post(
                 f"/repos/{repo}/issues/{number}/comments", json={"body": body}
             )
+        if response.status_code >= 400:
+            raise GitHubAppError(
+                f"Could not comment on pull request: GitHub returned {response.status_code}."
+            )
+
+    async def upsert_pull_request_comment(
+        self, installation_id: int, repo: str, number: int, body: str
+    ) -> None:
+        """Keep one Rudder comment per marker on a pull request, editing it in place.
+
+        ``body`` must start with a marker line built by :func:`comment_marker`.
+        The first comment on the pull request whose body starts with that marker
+        and was written by a bot is edited; when there is none (or it was
+        deleted meanwhile) a new comment is posted. A body without a marker is
+        always posted as a new comment.
+
+        Every failure, including a network error or timeout, is raised as
+        :class:`GitHubAppError` so callers can log it without failing a webhook.
+        """
+        try:
+            await self._upsert_pull_request_comment(installation_id, repo, number, body)
+        except httpx.HTTPError as exc:
+            raise GitHubAppError(
+                f"Could not comment on pull request: {type(exc).__name__} talking to GitHub."
+            ) from exc
+
+    async def _upsert_pull_request_comment(
+        self, installation_id: int, repo: str, number: int, body: str
+    ) -> None:
+        marker = _leading_marker(body)
+        token = await self._installation_token(installation_id)
+        headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}
+        async with httpx.AsyncClient(base_url="https://api.github.com", headers=headers) as client:
+            existing_id = (
+                await _find_marked_comment(client, repo, number, marker) if marker else None
+            )
+            response = None
+            if existing_id is not None:
+                response = await client.patch(
+                    f"/repos/{repo}/issues/comments/{existing_id}", json={"body": body}
+                )
+                if response.status_code == 404:
+                    response = None  # deleted since it was listed: post a fresh one
+            if response is None:
+                response = await client.post(
+                    f"/repos/{repo}/issues/{number}/comments", json={"body": body}
+                )
         if response.status_code >= 400:
             raise GitHubAppError(
                 f"Could not comment on pull request: GitHub returned {response.status_code}."

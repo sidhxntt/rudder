@@ -10,6 +10,14 @@ from rudder_cp.models.base import DeploymentStatus, InstanceStatus, NodeStatus
 from rudder_cp.schemas.nodes import ContainerState
 
 
+class UnknownNodeError(Exception):
+    """A heartbeat named a hostname this control plane has no record of."""
+
+    def __init__(self, hostname: str) -> None:
+        super().__init__(hostname)
+        self.hostname = hostname
+
+
 def register_node(
     db: Session,
     hostname: str,
@@ -37,12 +45,16 @@ def register_node(
 
 
 def process_heartbeat(db: Session, hostname: str, container_states: list[ContainerState]) -> None:
-    """Process a heartbeat from a node."""
+    """Process a heartbeat from a node.
+
+    Raises :class:`UnknownNodeError` when the hostname never registered (or was
+    lost, for example after a control-plane database reset). A heartbeat carries
+    no capacity, so it cannot create the node itself; the caller answers 404 and
+    the agent re-registers.
+    """
     node = db.exec(select(Node).where(Node.hostname == hostname)).first()
     if not node:
-        # Should not happen if the agent registered first, but we can be defensive.
-        # A heartbeat without prior registration cannot safely invent capacity.
-        return
+        raise UnknownNodeError(hostname)
 
     node.last_heartbeat_at = datetime.now(UTC)
     node.status = NodeStatus.HEALTHY

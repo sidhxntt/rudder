@@ -20,6 +20,7 @@ from rudder_agent import main as agent_main
 from rudder_agent.config import AgentSettings
 from rudder_agent.control_plane_client import (
     ControlPlaneClient,
+    ControlPlaneNodeUnknown,
     ControlPlaneRejected,
     ControlPlaneUnavailable,
 )
@@ -215,3 +216,99 @@ async def test_the_agent_tells_the_control_plane_which_setting_to_fix(
     assert body["code"] == "unauthorized"
     assert "RUDDER_AGENT_SHARED_SECRET" in body["message"]
     assert SECRET not in body["message"]
+
+
+async def test_an_unknown_node_heartbeat_re_registers_and_keeps_heartbeating(
+    ops: DockerOps, control_plane: tuple[FakeControlPlane, str]
+) -> None:
+    """After a control-plane database reset the node must reappear."""
+    fake, url = control_plane
+    fake.statuses["/nodes/heartbeat"] = [404]
+    fatal: list[str] = []
+    agent = await _run_agent(ops, _settings(url), fatal)
+    try:
+        await asyncio.wait_for(fake.heartbeat_seen.wait(), timeout=5)
+    finally:
+        await agent.close()
+
+    paths = [p for p, _, _ in fake.requests]
+    assert paths[:4] == [
+        "/nodes/register",
+        "/nodes/heartbeat",  # 404: the control plane forgot this node
+        "/nodes/register",
+        "/nodes/heartbeat",
+    ]
+    reregister = fake.requests[2]
+    assert reregister[1] == SECRET
+    assert reregister[2]["hostname"] == "node-a"
+    assert reregister[2]["cpu_total"] > 0
+    assert fatal == []
+
+
+async def test_re_registration_after_an_unknown_node_heartbeat_retries_with_backoff(
+    ops: DockerOps, control_plane: tuple[FakeControlPlane, str]
+) -> None:
+    fake, url = control_plane
+    fake.statuses["/nodes/heartbeat"] = [404]
+    fake.statuses["/nodes/register"] = [204, 503, 503]
+    fatal: list[str] = []
+    agent = await _run_agent(ops, _settings(url), fatal)
+    try:
+        await asyncio.wait_for(fake.heartbeat_seen.wait(), timeout=5)
+    finally:
+        await agent.close()
+
+    paths = [p for p, _, _ in fake.requests]
+    assert paths[:6] == [
+        "/nodes/register",
+        "/nodes/heartbeat",
+        "/nodes/register",
+        "/nodes/register",
+        "/nodes/register",
+        "/nodes/heartbeat",
+    ]
+    assert fatal == []
+
+
+async def test_re_registration_rejected_secret_still_stops_the_agent(
+    ops: DockerOps, control_plane: tuple[FakeControlPlane, str]
+) -> None:
+    """A reset control plane with a different secret is a configuration error."""
+    fake, url = control_plane
+    fake.statuses["/nodes/heartbeat"] = [404]
+    fake.statuses["/nodes/register"] = [204, 401]
+    fatal: list[str] = []
+    agent = await _run_agent(ops, _settings(url), fatal)
+    try:
+        for _ in range(200):
+            if fatal:
+                break
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.05)
+    finally:
+        await agent.close()
+
+    assert len(fatal) == 1
+    assert "RUDDER_AGENT_SHARED_SECRET" in fatal[0]
+    assert [p for p, _, _ in fake.requests] == [
+        "/nodes/register",
+        "/nodes/heartbeat",
+        "/nodes/register",
+    ]
+
+
+async def test_heartbeat_404_is_reported_as_an_unknown_node(
+    ops: DockerOps, control_plane: tuple[FakeControlPlane, str]
+) -> None:
+    fake, url = control_plane
+    fake.statuses["/nodes/heartbeat"] = [404]
+    client = ControlPlaneClient(_settings(url), ops)
+    try:
+        with pytest.raises(ControlPlaneNodeUnknown) as raised:
+            await client.heartbeat()
+    finally:
+        await client.close()
+    assert "node-a" in str(raised.value)
+    assert SECRET not in str(raised.value)
+    # Not a configuration error: the agent recovers by registering again.
+    assert not isinstance(raised.value, ControlPlaneRejected)

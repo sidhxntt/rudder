@@ -21,8 +21,9 @@ class AgentSettings(BaseSettings):
     # value per request; this is only the fallback.
     drain_seconds: float = 10.0
 
-    # Timeout for a single health probe. The poll loop (D12) lives in the
-    # control plane, not here.
+    # Fallback timeout for a single health probe whose request carries no
+    # ``timeout_seconds``. The control plane normally sends its own, and the
+    # poll loop (D12) lives there, not here.
     probe_timeout_seconds: float = 5.0
 
     # Seconds Docker waits after SIGTERM before SIGKILL when stopping.

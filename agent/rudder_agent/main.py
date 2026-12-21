@@ -33,7 +33,12 @@ from pydantic import ValidationError
 
 from . import errors
 from .config import AgentSettings
-from .control_plane_client import ControlPlaneClient, ControlPlaneError, ControlPlaneRejected
+from .control_plane_client import (
+    ControlPlaneClient,
+    ControlPlaneError,
+    ControlPlaneNodeUnknown,
+    ControlPlaneRejected,
+)
 from .docker_ops import DockerOps
 from .schemas import ComposeProjectRequest, ComposeUpRequest, ContainerSpec, HealthProbeRequest
 
@@ -178,6 +183,12 @@ async def delete_container(request: web.Request) -> web.Response:
 async def probe_container(request: web.Request) -> web.Response:
     container_id = request.match_info["container_id"]
     req: HealthProbeRequest = await _read_model(request, HealthProbeRequest)
+    if "timeout_seconds" not in req.model_fields_set:
+        # The control plane sends its own timeout; this host-local setting
+        # covers a request that leaves it out.
+        req = req.model_copy(
+            update={"timeout_seconds": request.app[SETTINGS_KEY].probe_timeout_seconds}
+        )
     result = await request.app[OPS_KEY].probe(container_id, req)
     return web.json_response(result.model_dump(mode="json"))
 
@@ -244,12 +255,51 @@ def _log_fatal_only(message: str) -> None:
     log.error("%s", message)
 
 
+async def register_with_backoff(app: web.Application) -> bool:
+    """Register, retrying while the control plane is unreachable or failing.
+
+    Returns ``True`` once registered. A rejected secret or a wrong URL is a
+    configuration error that no retry can fix, so it ends the agent through the
+    fatal handler with a message that names the setting to change, and this
+    returns ``False``. An unreachable or failing control plane is retried with
+    capped exponential backoff, because in a fresh stack the agent can start
+    before the API is ready.
+    """
+    client = app[CLIENT_KEY]
+    delay = REGISTER_RETRY_INITIAL_SECONDS
+    while True:
+        try:
+            await client.register()
+            return True
+        except ControlPlaneRejected as exc:
+            app[FATAL_KEY](f"Node agent cannot register, stopping: {exc}")
+            return False
+        except ControlPlaneError as exc:
+            log.warning("registration failed, retrying in %.0fs: %s", delay, exc)
+        except Exception:
+            log.exception("unexpected registration failure, retrying in %.0fs", delay)
+        await asyncio.sleep(delay)
+        delay = min(delay * 2, REGISTER_RETRY_MAX_SECONDS)
+
+
 async def heartbeat_background_task(app: web.Application) -> None:
-    """Background task that sends heartbeats to the control plane."""
+    """Send heartbeats to the control plane on a fixed cadence.
+
+    A heartbeat the control plane answers with 404 names a node it has no
+    record of (for example after its database was reset). The agent registers
+    again through the same backoff path, then keeps heartbeating. Any other
+    failure is logged and the loop continues.
+    """
     client = app[CLIENT_KEY]
     while True:
         try:
             await client.heartbeat()
+        except ControlPlaneNodeUnknown as exc:
+            log.warning("%s", exc)
+            if not await register_with_backoff(app):
+                return
+            # Fall through to the normal interval, so a control plane that
+            # keeps forgetting the node cannot turn this into a tight loop.
         except ControlPlaneError as exc:
             log.warning("heartbeat failed: %s", exc)
         except Exception:
@@ -258,30 +308,9 @@ async def heartbeat_background_task(app: web.Application) -> None:
 
 
 async def register_then_heartbeat(app: web.Application) -> None:
-    """Register (retrying while the control plane is unreachable), then heartbeat.
-
-    A rejected secret or a wrong URL is a configuration error that no retry can
-    fix, so it ends the agent through the fatal handler with a message that
-    names the setting to change. An unreachable or failing control plane is
-    retried with capped exponential backoff, because in a fresh stack the agent
-    can start before the API is ready.
-    """
-    client = app[CLIENT_KEY]
-    delay = REGISTER_RETRY_INITIAL_SECONDS
-    while True:
-        try:
-            await client.register()
-            break
-        except ControlPlaneRejected as exc:
-            app[FATAL_KEY](f"Node agent cannot register, stopping: {exc}")
-            return
-        except ControlPlaneError as exc:
-            log.warning("registration failed, retrying in %.0fs: %s", delay, exc)
-        except Exception:
-            log.exception("unexpected registration failure, retrying in %.0fs", delay)
-        await asyncio.sleep(delay)
-        delay = min(delay * 2, REGISTER_RETRY_MAX_SECONDS)
-    await heartbeat_background_task(app)
+    """Register (retrying while the control plane is unreachable), then heartbeat."""
+    if await register_with_backoff(app):
+        await heartbeat_background_task(app)
 
 
 async def on_startup(app: web.Application) -> None:
