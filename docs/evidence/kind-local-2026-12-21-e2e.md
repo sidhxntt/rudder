@@ -21,10 +21,9 @@ dropping a request, and backed up in place. Runtime logs survive a
 control-plane recreate, and the August history rows are settled `stopped`.
 
 Getting there took four passes. Each found genuine bugs, and every bug has a
-fix PR. The fixes are merged except
-[#183](https://github.com/sidhxntt/rudder/pull/183) (found on the final
-pass). Without #183, a live instance whose recorded Pod was replaced keeps the
-dead UID, so its runtime logs stay empty and the collector warns on every tick.
+fix PR, and every fix is merged. The last one,
+[#183](https://github.com/sidhxntt/rudder/pull/183), was found on the final
+pass and checked live on `0863ece` (see [#183 live check](#183-live-check)).
 The headline regressions found on run 3 (`789db84`) were these:
 
 - `make verify-kind` failed because a portless worker got a Service on port 0
@@ -68,8 +67,19 @@ average was 12-18.
 
 The #183 fix: for a live row whose recorded Pod is gone, the observer records a
 ready Pod of the member's own workload (or the CNPG primary). Tests fail
-without it; gate 1547 passed, 2 skipped. It was not run live before this page
-was written.
+without it; gate 1547 passed, 2 skipped.
+
+### #183 live check
+
+After #183 merged, the stack was recreated on `0863ece` with
+`make kind-control-plane` (exit 0, `/healthz` reports `"runtime":"kubernetes"`).
+
+| Check | Result | Decisive output |
+|---|---|---|
+| Collector warnings for 40 s after start | PASS | 0 `no longer exists` warnings, no errors in the control-plane log |
+| Live imported app | PASS | `http://rudder-e2e-sample.production.localhost/` returns `200` |
+| Its runtime log (`GET /services/{id}/runtime-log`) | PASS | streams the probe's own access line: `"GET / HTTP/1.1" 200 145 "-" "curl/8.7.1"` |
+| Leftover never-ready `db-0` StatefulSet | PASS (cleaned up) | deleting the failed `compose-only` test project returned `204`; its namespace `rudder-d4bfb95cbe94` is gone |
 
 ## The runs
 
@@ -268,22 +278,16 @@ on Kind once #168 landed.
 | 13 | 3 | No runtime logs or metrics for a rolled-back release (from #174) | `mark_release_running` kept the Pod UIDs recorded at deploy time; restart creates new Pods | [#178](https://github.com/sidhxntt/rudder/pull/178) |
 | 14 | 3 | Superseded rows from before #174 stayed `healthy`; the collector warned on them every tick; pre-#174 private-data pinned domains remained; runtime logs lost on every recreate; PR into `main` previewed a project tracking another branch | observer read only live releases; no cleanup of existing rows; runtime logs in the container layer; `handle_pull_request` matched only the repository | [#182](https://github.com/sidhxntt/rudder/pull/182) |
 | 15 | 3 | CLI `history` raw JSON, `status` missing the `operations` label for image services, `service create NAME` ignored the name; web canvas hid the selected node behind the panel; Operations listed the live release as a restore target | CLI renderers; canvas fit; restore list filter | [#181](https://github.com/sidhxntt/rudder/pull/181) |
-| 16 | final | A live instance whose recorded Pod was replaced keeps the dead UID: no runtime logs or metrics, collector warns every tick | `services/monitor.py` treated the replacement Pod as healthy but never re-pointed `container_id` | [#183](https://github.com/sidhxntt/rudder/pull/183) (open) |
+| 16 | final | A live instance whose recorded Pod was replaced keeps the dead UID: no runtime logs or metrics, collector warns every tick | `services/monitor.py` treated the replacement Pod as healthy but never re-pointed `container_id` | [#183](https://github.com/sidhxntt/rudder/pull/183) |
 
 ## Remaining gaps
 
-- **#183 is open.** Until it merges, the live imported app keeps a dead Pod
-  UID (no runtime logs, one collector warning every ~2 s). Any later Pod
-  replacement (eviction, node drain, reschedule) leaves the same state.
 - **Runtime logs are ephemeral on managed clusters.** The Compose stacks now
   use a named volume, but the GKE, EKS and AKS manifests keep runtime logs in
   the Pod's writable layer, per replica (documented in
   [configuration: log storage](../configuration.md#log-storage)).
 - **A rollback request returns after the drain** (`RUDDER_DRAIN_SECONDS`,
   default 10 s) because the replaced release is stopped in the same request.
-- **Leftovers of a failed pre-#174 release:** the old `compose-only` import
-  project still has a never-ready `db-0` StatefulSet (`0/1`). It is not
-  counted in the fleet; deleting that project removes it.
 - **CLI `service create NAME --data '{"image": …}'`** creates the service, but
   the image key is not shown as its source (`—`); the documented image path
   was not re-checked.
@@ -297,11 +301,10 @@ on Kind once #168 landed.
 - **GitHub OAuth sign-in** in a browser, headless or not (it needs an
   interactive GitHub login; a session was minted inside the container instead).
 - **Product database restore** (refused with `422` by design).
-- **#183 live.** Only its unit tests have run.
 
 ## State left behind
 
-- Kind cluster and Compose stack running on `main` at `df945f2`, recreated
+- Kind cluster and Compose stack running on `main` at `0863ece`, recreated
   with plain `make kind-control-plane` (no webhook secret). Web dev server on
   `http://localhost:3000` from the main checkout.
 - Projects `rudder-e2e-sample import` (live `243c79e5`, v4) and `e2e-web-1221`
