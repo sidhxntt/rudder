@@ -157,6 +157,18 @@ only during promotion. Database state and route state are deliberately kept in
 agreement as far as failures permit, with rollback/cleanup paths tested using
 fakes.
 
+**Scope: GitHub-imported service graphs only.** The Kubernetes runtime releases
+the application of a GitHub import together with its Compose graph. A service
+created directly (`POST /environments/{id}/services`, `rudder service create`,
+or a database template) has no Kubernetes release path. With
+`RUDDER_RUNTIME=kubernetes`, `POST /services/{id}/deploy` refuses it with
+`422 kubernetes_requires_import`. The deploy worker fails any such deployment
+queued another way (push webhook, PR environment, rollback, recovery) before
+building, with the same message. It never falls back to a Docker node agent,
+which would run the service outside its namespace, quota, and NetworkPolicy.
+Operation requests (backup, scale, and so on) on such a service are accepted
+but still reconcile only for imported graphs.
+
 #### The cloud-provider seam
 
 Everything above is provider-neutral and lives in `runtime/kubernetes.py`.

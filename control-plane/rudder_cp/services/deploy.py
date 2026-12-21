@@ -71,6 +71,32 @@ log = logging.getLogger("rudder_cp.deploy")
 # Injected so tests can drive the whole path without BuildKit or a git remote.
 Builder = Callable[[BuildRequest, BuildLogStore, Settings], Awaitable[object]]
 
+# The Kubernetes runtime releases GitHub-imported service graphs only. A
+# service created directly (API, CLI, or a database template) has no
+# Kubernetes release path, and the Docker fallback would run it outside the
+# environment's namespace, quota, and default-deny NetworkPolicy. Fail closed.
+KUBERNETES_REQUIRES_IMPORT_MESSAGE = (
+    "The Kubernetes runtime deploys GitHub-imported service graphs only. This "
+    "service was not created by a GitHub import, so nothing was built or started. "
+    "Import its repository with GitHub import, or run the control plane with "
+    "RUDDER_RUNTIME=docker."
+)
+
+
+def requires_github_import(session: Session, service: Service, settings: Settings) -> bool:
+    """True when ``service`` cannot be released by the configured runtime.
+
+    Only the Kubernetes runtime is restricted, and only for a service that is
+    not the application of a GitHub import. Compose children of an import are
+    released through their owning application and are refused earlier.
+    """
+    if settings.runtime != "kubernetes":
+        return False
+    imported = session.exec(
+        select(GitHubImport.id).where(GitHubImport.app_service_id == service.id)
+    ).first()
+    return imported is None
+
 
 @dataclass(frozen=True)
 class DeployOutcome:
@@ -149,6 +175,12 @@ async def _deploy_locked(
     builder: Builder,
     recovering: bool = False,
 ) -> DeployOutcome:
+    # Checked before the build so a release that cannot run never consumes
+    # BuildKit time. This also covers webhook pushes, PR environments,
+    # rollbacks, and recovery, which queue deployments without the API check.
+    if requires_github_import(session, service, settings):
+        return _fail(session, deployment, KUBERNETES_REQUIRES_IMPORT_MESSAGE)
+
     # ---------------------------------------------------------------- build
     deployment.status = DeploymentStatus.BUILDING
     session.add(deployment)
