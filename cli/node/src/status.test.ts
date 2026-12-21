@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { ApiError } from "./client.js";
-import { formatCompactStatus, loadRuntimeTarget, toStatusAdvisorInput, type RuntimeTarget, type StatusRow } from "./status.js";
+import { currentDeployments, formatCompactStatus, loadRuntimeTarget, toStatusAdvisorInput, type RuntimeTarget, type StatusRow } from "./status.js";
 
 const rows: StatusRow[] = [
   {
@@ -34,6 +34,67 @@ describe("formatCompactStatus", () => {
     expect(output).toContain("failed");
     expect(output).toContain("registry unavailable");
     expect(output).toContain("managed by app");
+  });
+});
+
+describe("the deployment status reports", () => {
+  // Live regression: after a rollback the newest deployment (9100cab) is
+  // superseded and an older one (ffe1150) is live. The API lists newest first,
+  // and a managed child lists its release owner's deployments.
+  const superseded = { id: "7305c219", status: "superseded", commit_sha: "9100cab2b8d1e0c4f5a6b7c8d9e0f1a2b3c4d5e6", error_message: null };
+  const live = { id: "0bf956ba", status: "live", commit_sha: "ffe1150a1b2c3d4e5f60718293a4b5c6d7e8f901", error_message: null };
+  const afterRollback: StatusRow[] = [
+    {
+      service: { id: "app-1", name: "rudder-e2e-sample", kind: "app" },
+      deployments: [superseded, live],
+      instances: [
+        { deployment_id: "0bf956ba", status: "healthy" },
+        { deployment_id: "0bf956ba", status: "healthy" },
+        { deployment_id: "7305c219", status: "stopped" },
+      ],
+    },
+    {
+      service: { id: "db-1", name: "postgres", kind: "database", build_config: { managed_by_service_id: "app-1" } },
+      deployments: [superseded, live],
+      instances: [],
+    },
+  ];
+
+  it("is the live deployment after a rollback, not the newest superseded one", () => {
+    const lines = formatCompactStatus(afterRollback).split("\n");
+
+    expect(lines).toContain("rudder-e2e-sample · live · 2/2 release containers healthy · ffe1150");
+    expect(lines).toContain("postgres · live · managed by rudder-e2e-sample · ffe1150");
+    expect(lines.join("\n")).not.toContain("superseded");
+    expect(lines.join("\n")).not.toContain("9100cab");
+  });
+
+  it("mentions a newer failed deployment beside the live one, with its reason", () => {
+    const failed = { id: "f-1", status: "failed", commit_sha: "9100cab2b8d1e0c4f5a6b7c8d9e0f1a2b3c4d5e6", error_message: "compose_error: image pull failed" };
+    const output = formatCompactStatus([{ ...afterRollback[0]!, deployments: [failed, live] }]);
+
+    expect(output).toContain("rudder-e2e-sample · live · 2/2 release containers healthy · ffe1150 · latest 9100cab failed\n  ↳ image pull failed");
+  });
+
+  it("mentions a newer in-flight deployment beside the live one", () => {
+    const building = { id: "b-1", status: "building", commit_sha: null, error_message: null };
+    const output = formatCompactStatus([{ ...afterRollback[0]!, deployments: [building, live] }]);
+
+    expect(output).toContain("rudder-e2e-sample · live · 2/2 release containers healthy · ffe1150 · latest building");
+  });
+
+  it("falls back to the newest deployment when none is live", () => {
+    expect(currentDeployments([superseded, { ...live, status: "superseded" }])).toEqual({ current: superseded, latest: undefined });
+    expect(currentDeployments([])).toEqual({ current: undefined, latest: undefined });
+  });
+
+  it("gives the AI explanation the live deployment too", () => {
+    const input = toStatusAdvisorInput(afterRollback);
+
+    expect(input.logs).toEqual([
+      "rudder-e2e-sample: live, 2/2 release containers healthy, commit ffe1150",
+      "postgres: live, managed by rudder-e2e-sample, commit ffe1150",
+    ]);
   });
 });
 
