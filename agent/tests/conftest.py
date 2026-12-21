@@ -29,7 +29,9 @@ def docker_client() -> FakeDockerClient:
 def settings() -> AgentSettings:
     # Drain to zero by default so lifecycle tests do not sleep. The drain window
     # itself is exercised explicitly in test_delete.py.
-    return AgentSettings(drain_seconds=0.0)
+    # The control-plane URL points at a closed port so the background
+    # registration task can never reach a developer's real local control plane.
+    return AgentSettings(drain_seconds=0.0, control_plane_url="http://127.0.0.1:9")
 
 
 @pytest.fixture

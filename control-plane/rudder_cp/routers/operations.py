@@ -22,7 +22,6 @@ from rudder_cp.schemas.operations import (
     PlacementRequest,
     ReadReplicaRequest,
     ResourceRequest,
-    RestoreRequest,
     RollbackRequest,
     RolloutRequest,
     ScaleOperationRequest,
@@ -426,20 +425,27 @@ async def request_backup(
 )
 async def request_restore(
     service_id: UUID,
-    payload: RestoreRequest,
-    idempotency_key: IdempotencyKey,
     session: SessionDep,
     user: CurrentUser,
-    settings: Annotated[Settings, Depends(get_settings)],
 ) -> ServiceOperationRead:
-    del settings
-    # Backups can be configured and verified (see the Kind restore drill), but
-    # Rudder has no recovery-cluster cutover, so a request is always refused
-    # rather than overwriting a live primary.
+    """Refuse every restore request with the reason.
+
+    Backups can be configured and verified (see the Kind restore drill), but
+    Rudder has no recovery-cluster cutover, so a request is always refused
+    rather than overwriting a live primary.
+
+    The body (``RestoreRequest``) and ``Idempotency-Key`` are deliberately not
+    parameters here: validating them first would answer a malformed request
+    with a generic validation error instead of this explanation. Authentication
+    and service ownership are still enforced before the refusal.
+    """
+    with translate_errors():
+        operation_ops.get_service(session, service_id, owner_id=user.id)
     raise InvalidRequestError(
         "Restore is not available: Rudder takes PostgreSQL backups but has no "
-        "recovery-cluster cutover yet. Recover a backup into a new cluster with "
-        "the operator procedure in the documentation."
+        "recovery-cluster cutover yet. Recover a backup into a new CloudNativePG "
+        "cluster with the operator procedure in docs/phases/phase-3.md "
+        "(Database restore drill)."
     )
 
 

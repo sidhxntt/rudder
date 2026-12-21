@@ -349,7 +349,55 @@ def test_restore_is_refused_with_an_honest_reason(
 
     assert response.status_code == 422, response.text
     assert "no recovery-cluster cutover" in response.text
+    # Points at the documented operator procedure rather than a vague "docs".
+    assert "docs/phases/phase-3.md" in response.text
     assert "until an object-storage backup backend is configured" not in response.text
+
+
+@pytest.mark.parametrize("path", ["/operations/data/restore", "/operations/restores"])
+@pytest.mark.parametrize(
+    ("body", "idempotency_key"),
+    [
+        pytest.param(None, None, id="no-body-no-key"),
+        pytest.param({"backup_id": "not-a-uuid"}, "restore-bad-body", id="malformed-body"),
+        pytest.param(
+            {"backup_id": "00000000-0000-0000-0000-000000000002"}, None, id="no-idempotency-key"
+        ),
+    ],
+)
+def test_restore_refusal_comes_before_request_validation(
+    client: TestClient,
+    seed: dict[str, str],
+    path: str,
+    body: dict[str, object] | None,
+    idempotency_key: str | None,
+) -> None:
+    """Any restore request gets the honest refusal, not a generic validation 422."""
+    request_headers = {"Authorization": f"Bearer {seed['token']}"}
+    if idempotency_key is not None:
+        request_headers["Idempotency-Key"] = idempotency_key
+    response = client.post(
+        f"/services/{seed['primary']}{path}", headers=request_headers, json=body
+    )
+
+    assert response.status_code == 422, response.text
+    assert response.json()["code"] == "invalid_request"
+    assert "Restore is not available" in response.json()["message"]
+
+
+def test_restore_refusal_still_requires_authentication_and_ownership(
+    client: TestClient, seed: dict[str, str]
+) -> None:
+    path = f"/services/{seed['primary']}/operations/data/restore"
+
+    anonymous = client.post(path, json={})
+    assert anonymous.status_code == 401, anonymous.text
+
+    intruder = client.post(
+        path, headers={"Authorization": f"Bearer {seed['intruder_token']}"}, json={}
+    )
+    assert intruder.status_code == 404, intruder.text
+    assert "Restore is not available" not in intruder.text
 
 
 def test_placement_rejects_an_unsafe_disruption_budget(
