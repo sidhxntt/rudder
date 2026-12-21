@@ -41,7 +41,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
 from typing import Protocol
 from uuid import UUID
@@ -57,6 +57,7 @@ from rudder_cp.models import (
     Instance,
     InstanceStatus,
 )
+from rudder_cp.runtime.models import KubernetesRelease
 
 log = logging.getLogger("rudder_cp.release_retention")
 
@@ -170,6 +171,32 @@ def mark_release_stopped(session: Session, deployment_id: UUID) -> None:
         instance.status = InstanceStatus.STOPPED
         instance.stopped_at = now
         session.add(instance)
+
+
+def record_restarted_pods(
+    session: Session, deployment_id: UUID, pod_uids: Mapping[str, str]
+) -> None:
+    """Point a restarted release's Instance rows at its new Pods.
+
+    Scaling a stopped release back up creates new Pods. Each Instance keeps
+    the Pod UID it recorded at deploy time, and runtime logs and metrics
+    resolve Pods by that UID, so without this they read nothing for a
+    restored release. ``pod_uids`` maps the release-qualified workload name
+    (``rudder.workload``) to a ready Pod's UID; members without an entry
+    (stateful members, which are never stopped) keep theirs.
+    """
+    if not pod_uids:
+        return
+    release = KubernetesRelease(namespace="", release_id=str(deployment_id), services=())
+    for instance in session.exec(
+        select(Instance).where(Instance.deployment_id == deployment_id)
+    ).all():
+        if not instance.compose_service:
+            continue
+        uid = pod_uids.get(release.resource_name(instance.compose_service))
+        if uid and uid != instance.container_id:
+            instance.container_id = uid
+            session.add(instance)
 
 
 def mark_release_running(session: Session, deployment_id: UUID) -> None:
