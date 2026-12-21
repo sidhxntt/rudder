@@ -90,6 +90,9 @@ PR environments are ephemeral branches of this design. They are limited by
 configuration and automatically cleaned up by relevant GitHub events. Only
 pull requests from branches of the connected repository get one; fork PRs are
 acknowledged and ignored, so outside code never runs with production variables.
+When Rudder declines a preview, it tells the PR author why in a PR comment:
+either the PR comes from a fork, or the project is at its PR environment limit.
+Both comments say what to do next.
 
 ## Operations and observability — implemented
 

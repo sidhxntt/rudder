@@ -604,3 +604,4 @@ def test_an_unconfigured_secret_refuses_rather_than_trusting_the_caller(
         )
     assert response.status_code == 503
     assert response.json()["code"] == "webhook_not_configured"
+    assert "RUDDER_GITHUB_WEBHOOK_SECRET" in response.json()["message"]

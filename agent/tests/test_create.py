@@ -33,7 +33,9 @@ async def _status_with_secret(ops, configured: str, sent: str | None) -> int:
     from rudder_agent.config import AgentSettings
     from rudder_agent.main import create_app
 
-    settings = AgentSettings(shared_secret=configured, drain_seconds=0.0)
+    settings = AgentSettings(
+        shared_secret=configured, drain_seconds=0.0, control_plane_url="http://127.0.0.1:9"
+    )
     headers = {} if sent is None else {"X-Rudder-Agent-Secret": sent}
     test_client = TestClient(TestServer(create_app(ops, settings)), headers=headers)
     await test_client.start_server()

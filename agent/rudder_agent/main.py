@@ -21,6 +21,9 @@ from __future__ import annotations
 import asyncio
 import hmac
 import logging
+import os
+import signal
+from collections.abc import Callable
 from typing import Any
 
 import docker
@@ -30,7 +33,7 @@ from pydantic import ValidationError
 
 from . import errors
 from .config import AgentSettings
-from .control_plane_client import ControlPlaneClient
+from .control_plane_client import ControlPlaneClient, ControlPlaneError, ControlPlaneRejected
 from .docker_ops import DockerOps
 from .schemas import ComposeProjectRequest, ComposeUpRequest, ContainerSpec, HealthProbeRequest
 
@@ -39,7 +42,6 @@ log = logging.getLogger("rudder_agent")
 OPS_KEY = web.AppKey("ops", DockerOps)
 SETTINGS_KEY = web.AppKey("settings", AgentSettings)
 CLIENT_KEY = web.AppKey("client", ControlPlaneClient)
-HEARTBEAT_TASK_KEY = web.AppKey("heartbeat_task", "Task[None]")
 
 
 def _error_response(err: errors.AgentError) -> web.Response:
@@ -79,7 +81,15 @@ async def control_plane_auth_middleware(
     if request.path != "/healthz":
         settings = request.app[SETTINGS_KEY]
         if not _secret_matches(request.headers.get("X-Rudder-Agent-Secret"), settings.shared_secret):
-            return _error_response(errors.AgentError(401, "unauthorized", "Invalid agent secret"))
+            return _error_response(
+                errors.AgentError(
+                    401,
+                    "unauthorized",
+                    "Invalid agent secret: X-Rudder-Agent-Secret does not match this node "
+                    "agent's RUDDER_AGENT_SHARED_SECRET. Set the same value on the control "
+                    "plane and every node agent.",
+                )
+            )
     return await handler(request)
 
 
@@ -211,6 +221,28 @@ async def compose_ps(request: web.Request) -> web.Response:
 
 # ------------------------------------------------------------------ app factory
 
+# Registration retries a control plane that is still starting, then backs off
+# to this ceiling. Heartbeats run on a fixed cadence once registered.
+REGISTER_RETRY_INITIAL_SECONDS = 1.0
+REGISTER_RETRY_MAX_SECONDS = 30.0
+HEARTBEAT_INTERVAL_SECONDS = 5.0
+
+# Called when the agent cannot work without a configuration change (the
+# control plane rejected its secret). ``main()`` installs one that stops the
+# process with a non-zero exit; ``create_app`` defaults to logging only, so a
+# test server is never torn down from under the test.
+FatalHandler = Callable[[str], None]
+FATAL_KEY = web.AppKey("fatal", FatalHandler)  # type: ignore[arg-type]
+REGISTER_TASK_KEY = web.AppKey("register_task", "Task[None]")
+
+# Shipped placeholder values the agent accepts but warns about. Mirrors the
+# control plane's UNSAFE_SECRET_VALUES entry for RUDDER_AGENT_SHARED_SECRET.
+_PLACEHOLDER_SECRETS = frozenset({"", "secret"})
+
+
+def _log_fatal_only(message: str) -> None:
+    log.error("%s", message)
+
 
 async def heartbeat_background_task(app: web.Application) -> None:
     """Background task that sends heartbeats to the control plane."""
@@ -218,45 +250,82 @@ async def heartbeat_background_task(app: web.Application) -> None:
     while True:
         try:
             await client.heartbeat()
+        except ControlPlaneError as exc:
+            log.warning("heartbeat failed: %s", exc)
         except Exception:
             log.exception("unhandled exception in heartbeat")
-        await asyncio.sleep(5)
+        await asyncio.sleep(HEARTBEAT_INTERVAL_SECONDS)
+
+
+async def register_then_heartbeat(app: web.Application) -> None:
+    """Register (retrying while the control plane is unreachable), then heartbeat.
+
+    A rejected secret or a wrong URL is a configuration error that no retry can
+    fix, so it ends the agent through the fatal handler with a message that
+    names the setting to change. An unreachable or failing control plane is
+    retried with capped exponential backoff, because in a fresh stack the agent
+    can start before the API is ready.
+    """
+    client = app[CLIENT_KEY]
+    delay = REGISTER_RETRY_INITIAL_SECONDS
+    while True:
+        try:
+            await client.register()
+            break
+        except ControlPlaneRejected as exc:
+            app[FATAL_KEY](f"Node agent cannot register, stopping: {exc}")
+            return
+        except ControlPlaneError as exc:
+            log.warning("registration failed, retrying in %.0fs: %s", delay, exc)
+        except Exception:
+            log.exception("unexpected registration failure, retrying in %.0fs", delay)
+        await asyncio.sleep(delay)
+        delay = min(delay * 2, REGISTER_RETRY_MAX_SECONDS)
+    await heartbeat_background_task(app)
 
 
 async def on_startup(app: web.Application) -> None:
-    """Register with the control plane and start the heartbeat task."""
-    client = app[CLIENT_KEY]
-    try:
-        await client.register()
-    except Exception:
-        # If we can't register, there's no point in starting the agent.
-        log.exception("failed to register with control plane, shutting down")
-        # This is a bit of a hack to shut down the app from a startup signal.
-        # It's not clean, but it's effective.
-        asyncio.create_task(app.shutdown())
-        return
+    """Start registration and the heartbeat loop without blocking the server.
 
-    app[HEARTBEAT_TASK_KEY] = asyncio.create_task(heartbeat_background_task(app))
+    The HTTP surface comes up first so the control plane can reach the agent as
+    soon as registration succeeds.
+    """
+    settings = app[SETTINGS_KEY]
+    if settings.shared_secret.strip() in _PLACEHOLDER_SECRETS:
+        log.warning(
+            "RUDDER_AGENT_SHARED_SECRET is empty or the shipped placeholder. That is "
+            "only acceptable for local development: anyone who can reach port %s can "
+            "run containers on this host. Set a unique value (openssl rand -hex 32) "
+            "on the control plane and every node agent.",
+            settings.port,
+        )
+    app[REGISTER_TASK_KEY] = asyncio.create_task(register_then_heartbeat(app))
 
 
 async def on_cleanup(app: web.Application) -> None:
-    """Cancel the heartbeat task and close the client session."""
-    if HEARTBEAT_TASK_KEY in app:
-        app[HEARTBEAT_TASK_KEY].cancel()
+    """Cancel registration/heartbeat and close the client session."""
+    if REGISTER_TASK_KEY in app:
+        app[REGISTER_TASK_KEY].cancel()
         try:
-            await app[HEARTBEAT_TASK_KEY]
+            await app[REGISTER_TASK_KEY]
         except asyncio.CancelledError:
             pass
     await app[CLIENT_KEY].close()
 
 
-def create_app(ops: DockerOps, settings: AgentSettings | None = None) -> web.Application:
+def create_app(
+    ops: DockerOps,
+    settings: AgentSettings | None = None,
+    *,
+    on_fatal: FatalHandler | None = None,
+) -> web.Application:
     """Build the agent app around an injected DockerOps. Tests pass a fake
     Docker client through the constructor; nothing is monkeypatched."""
     app = web.Application(middlewares=[error_middleware, control_plane_auth_middleware])
     app[OPS_KEY] = ops
     app[SETTINGS_KEY] = settings or AgentSettings()
     app[CLIENT_KEY] = ControlPlaneClient(app[SETTINGS_KEY], app[OPS_KEY])
+    app[FATAL_KEY] = on_fatal or _log_fatal_only
 
     app.on_startup.append(on_startup)
     app.on_cleanup.append(on_cleanup)
@@ -287,7 +356,22 @@ def main() -> None:
         stop_timeout_seconds=settings.stop_timeout_seconds,
         compose_state_dir=settings.compose_state_dir,
     )
-    web.run_app(create_app(ops, settings), host=settings.bind, port=settings.port)
+    failure: list[str] = []
+
+    def stop_with_error(message: str) -> None:
+        # run_app turns SIGTERM into a graceful shutdown; the exit status is
+        # set after it returns so a supervisor sees the failure.
+        log.error("%s", message)
+        failure.append(message)
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    web.run_app(
+        create_app(ops, settings, on_fatal=stop_with_error),
+        host=settings.bind,
+        port=settings.port,
+    )
+    if failure:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

@@ -22,6 +22,14 @@ from rudder_cp.services import nodes as node_service
 router = APIRouter(prefix="/nodes", tags=["nodes"])
 SessionDep = Annotated[Session, Depends(get_session)]
 
+# One message for every rejection, so a caller cannot tell a wrong secret from
+# an unset one. It names the setting, never a value.
+INVALID_AGENT_SECRET_DETAIL = (
+    "Invalid agent secret: X-Rudder-Agent-Secret does not match the control "
+    "plane's RUDDER_AGENT_SHARED_SECRET. Set the same value on the control plane "
+    "and every node agent."
+)
+
 
 async def verify_agent_secret(x_rudder_agent_secret: str = Header(...)) -> None:
     """Dependency to verify the agent's shared secret.
@@ -41,12 +49,12 @@ async def verify_agent_secret(x_rudder_agent_secret: str = Header(...)) -> None:
     if not configured.strip() and settings.is_public_deployment:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid agent secret",
+            detail=INVALID_AGENT_SECRET_DETAIL,
         )
     if not hmac.compare_digest(x_rudder_agent_secret.encode("utf-8"), configured.encode("utf-8")):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid agent secret",
+            detail=INVALID_AGENT_SECRET_DETAIL,
         )
 
 

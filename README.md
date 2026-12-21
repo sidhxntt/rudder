@@ -70,6 +70,9 @@ Prerequisites: Docker Compose, Python, Node.js, and a local `.env` based on
 ```bash
 cp .env.example .env
 # Set RUDDER_SECRET_KEYS, RUDDER_JWT_SECRET, and RUDDER_ADMIN_* values.
+# RUDDER_AGENT_SHARED_SECRET may stay blank locally: the control plane and the
+# node agent both read it from this .env. Set a unique value before exposing
+# the stack beyond your machine.
 
 docker compose -f docker-compose.dev.yml up -d
 docker compose -f docker-compose.dev.yml run --rm control-plane alembic upgrade head

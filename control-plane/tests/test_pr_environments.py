@@ -347,6 +347,10 @@ async def test_fork_pr_creates_nothing_and_copies_no_variables(
         assert github.comments == []
     else:
         assert github.comments == [(1, "acme/shop", 42, FORK_PR_COMMENT)]
+        # The author is told why, and what to do instead.
+        assert "fork" in FORK_PR_COMMENT
+        assert "variables" in FORK_PR_COMMENT
+        assert "push the branch to this repository" in FORK_PR_COMMENT
 
 
 @pytest.mark.asyncio
