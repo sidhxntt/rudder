@@ -42,7 +42,12 @@ Rudder's control plane, GitHub integration, build path, registry, runtime
 adapters, node agent, and cloud credentials are security-sensitive. The node
 agent can run containers on its host, so a public deployment must use a
 unique `RUDDER_AGENT_SHARED_SECRET`; the control plane refuses to start on a
-public deployment when it is empty or the shipped placeholder. Treat imported source,
+public deployment when it is empty or the shipped placeholder. The GitHub App
+can read every account it is installed on, so the import flow scopes
+installations per user: the admin may use all of them, a GitHub OAuth user only
+the one on their own personal account (matched by immutable GitHub user ID),
+and organization installations are admin-only. This is access scoping inside
+one self-hosted install, not tenant isolation. Treat imported source,
 Compose input, AI prompts, logs, and webhook content as untrusted data. See
 the [GitHub Wiki](https://github.com/sidhxntt/rudder/wiki) for architecture and
 operational boundaries.

@@ -319,6 +319,12 @@ export interface GitHubImportPreview {
     command: string;
     source: "procfile" | "package_json";
   }>;
+  /**
+   * Rudder service name the public `web` member will get: the repository
+   * name (suffixed on a repeat import), not its Compose name. Every other
+   * member keeps its Compose name. Absent from older control planes.
+   */
+  app_service_name?: string;
 }
 
 export interface GitHubImportConfirmation {

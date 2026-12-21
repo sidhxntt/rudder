@@ -8,7 +8,7 @@ from pydantic import BaseModel
 from sqlmodel import Session, select
 
 from rudder_cp.db import get_session
-from rudder_cp.models import Environment, GitHubImport
+from rudder_cp.models import Environment, GitHubImport, User
 from rudder_cp.routers.auth import CurrentUser
 from rudder_cp.schemas.common import NotFoundError
 from rudder_cp.services.compose import (
@@ -18,9 +18,15 @@ from rudder_cp.services.compose import (
     starter_template,
     starter_templates,
 )
+from rudder_cp.services.github_access import (
+    INSTALLATION_NOT_FOUND,
+    can_use_installation,
+    is_admin,
+)
 from rudder_cp.services.github_app import GitHubAppError
 from rudder_cp.services.imports import (
     NO_IMPORTABLE_APP_MESSAGE,
+    application_service_name,
     detect_node_addons,
     import_progress,
     provision_import,
@@ -72,6 +78,11 @@ class GitHubImportPreview(BaseModel):
     compose_manifest: str
     services: list["ComposeServicePreview"]
     processes: list["ProcessPreview"]
+    # The Rudder service name the public ``web`` service will get: the
+    # repository name, not its Compose service name (see
+    # ``services.imports.application_service_name``). Other members keep
+    # their Compose names.
+    app_service_name: str
 
 
 class ComposeServicePreview(BaseModel):
@@ -144,8 +155,28 @@ async def github_import_templates() -> list[StarterTemplateRead]:
     ]
 
 
+async def _require_usable_installation(request: Request, user: User, installation_id: int) -> None:
+    """Refuse an installation this user may not use, as if it did not exist.
+
+    See ``services.github_access`` for the rule. A 404 (not 403) keeps the
+    existence of another account's installation private.
+    """
+    settings = request.app.state.settings
+    if is_admin(user, settings):
+        return
+    try:
+        installation = await request.app.state.github.installation(installation_id)
+    except GitHubAppError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if installation is None or not can_use_installation(user, installation, settings):
+        raise HTTPException(status_code=404, detail=INSTALLATION_NOT_FOUND)
+
+
 @router.get("/github/import/repositories", response_model=list[GitHubRepositoryRead])
-async def github_repositories(installation_id: int, request: Request) -> list[GitHubRepositoryRead]:
+async def github_repositories(
+    installation_id: int, request: Request, user: CurrentUser
+) -> list[GitHubRepositoryRead]:
+    await _require_usable_installation(request, user, installation_id)
     try:
         rows = await request.app.state.github.repositories(installation_id)
     except GitHubAppError as exc:
@@ -161,11 +192,19 @@ async def github_repositories(installation_id: int, request: Request) -> list[Gi
 
 
 @router.get("/github/import/installations", response_model=list[GitHubInstallationRead])
-async def github_installations(request: Request) -> list[GitHubInstallationRead]:
+async def github_installations(
+    request: Request, user: CurrentUser
+) -> list[GitHubInstallationRead]:
+    """Installations of the App that this user may import from.
+
+    The admin sees every installation; a GitHub OAuth user sees only the one on
+    their own GitHub account (``services.github_access``).
+    """
     try:
         rows = await request.app.state.github.installations()
     except GitHubAppError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    settings = request.app.state.settings
     return [
         GitHubInstallationRead(
             id=row.id,
@@ -173,11 +212,15 @@ async def github_installations(request: Request) -> list[GitHubInstallationRead]
             repository_selection=row.repository_selection,
         )
         for row in rows
+        if can_use_installation(user, row, settings)
     ]
 
 
 @router.get("/github/import/branches", response_model=list[str])
-async def github_branches(installation_id: int, repository: str, request: Request) -> list[str]:
+async def github_branches(
+    installation_id: int, repository: str, request: Request, user: CurrentUser
+) -> list[str]:
+    await _require_usable_installation(request, user, installation_id)
     try:
         return await request.app.state.github.branches(installation_id, repository)
     except GitHubAppError as exc:
@@ -186,8 +229,12 @@ async def github_branches(installation_id: int, repository: str, request: Reques
 
 @router.post("/github/import/preview", response_model=GitHubImportPreview)
 async def github_import_preview(
-    payload: GitHubImportPreviewRequest, request: Request
+    payload: GitHubImportPreviewRequest,
+    request: Request,
+    session: SessionDep,
+    user: CurrentUser,
 ) -> GitHubImportPreview:
+    await _require_usable_installation(request, user, payload.installation_id)
     try:
         package_json = await request.app.state.github.package_json(
             payload.installation_id, payload.repository, payload.branch
@@ -225,6 +272,7 @@ async def github_import_preview(
     if not proposal.is_node_app and compose_plan.source != "repository":
         raise HTTPException(status_code=422, detail=NO_IMPORTABLE_APP_MESSAGE)
     return GitHubImportPreview(
+        app_service_name=application_service_name(session, payload.repository),
         is_node_app=proposal.is_node_app,
         addons=sorted(reviewed_addons),
         externally_managed=list(proposal.externally_managed),
@@ -259,6 +307,7 @@ async def confirm_github_import(
     user: CurrentUser,
 ) -> GitHubImportConfirm:
     """Confirm the review screen, create the app graph, and queue its deploys."""
+    await _require_usable_installation(request, user, payload.installation_id)
     try:
         package_json = await request.app.state.github.package_json(
             payload.installation_id, payload.repository, payload.branch

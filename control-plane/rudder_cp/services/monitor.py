@@ -9,6 +9,14 @@ This is deliberately NOT the Phase 2 reconciler. It does not reschedule, it does
 not make placement decisions, and it never starts anything. It observes and
 records, and re-renders routing when what it observed changed.
 
+There are two observers, one per kind of instance:
+
+* Docker containers are inspected through the node agent that runs them
+  (:func:`reconcile_instances`).
+* Kubernetes Pods are observed through the cluster API, read-only
+  (:func:`reconcile_kubernetes_instances`). A Pod UID is never sent to a
+  Docker agent.
+
 Two rules from the PRD's "where you are likely to be wrong":
 
   idempotent  — running it twice in a row changes nothing the second time
@@ -17,7 +25,12 @@ Two rules from the PRD's "where you are likely to be wrong":
 """
 
 import logging
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any
 
+from kubernetes_asyncio.client import ApiException
 from sqlmodel import Session, select
 
 from rudder_cp.config import Settings
@@ -27,10 +40,17 @@ from rudder_cp.models import (
     Instance,
     InstanceStatus,
     Node,
+    Service,
 )
+from rudder_cp.runtime.models import KubernetesRelease, dns_label
+from rudder_cp.runtime.targets import load_kubernetes_client
 from rudder_cp.services import traefik
 from rudder_cp.services.agent_client import AgentClient, AgentError
-from rudder_cp.services.kubernetes_releases import kubernetes_release_owner_ids
+from rudder_cp.services.kubernetes_namespace import environment_namespace
+from rudder_cp.services.kubernetes_releases import (
+    kubernetes_release_owner_ids,
+    member_name,
+)
 
 log = logging.getLogger("rudder_cp.monitor")
 
@@ -47,13 +67,32 @@ _AGENT_TO_INSTANCE = {
     "stopped": InstanceStatus.STOPPED,
 }
 
+# Kubernetes rows the cluster observer checks. ``stopped`` and ``unreachable``
+# are included so a row the pre-Phase-3 Docker monitor wrongly stopped is
+# restored, but only on evidence that its Pods are Ready, never blindly.
+_KUBERNETES_OBSERVED_STATUSES = (
+    InstanceStatus.HEALTHY,
+    InstanceStatus.UNHEALTHY,
+    InstanceStatus.STOPPED,
+    InstanceStatus.UNREACHABLE,
+)
+
+KubernetesClientLoader = Callable[[Settings], Awaitable[Any]]
+
 
 async def reconcile_instances(
     session: Session,
     agent: AgentClient,
     settings: Settings,
+    *,
+    load_kubernetes: KubernetesClientLoader | None = None,
 ) -> int:
-    """Compare recorded instance state against the node. Returns changes made."""
+    """Compare recorded instance state against what runs. Returns changes made.
+
+    Docker-owned rows are inspected through their node agent. Under
+    ``RUDDER_RUNTIME=kubernetes`` the Kubernetes releases are then observed
+    through the cluster API by :func:`reconcile_kubernetes_instances`.
+    """
     instances = _live_instances(session, settings)
     changed = 0
 
@@ -78,6 +117,8 @@ async def reconcile_instances(
             observed.value,
         )
         instance.status = observed
+        if observed is InstanceStatus.STOPPED:
+            instance.stopped_at = datetime.now(UTC)
         session.add(instance)
         changed += 1
 
@@ -86,42 +127,235 @@ async def reconcile_instances(
         # Routing is derived from healthy instances, so a status change that is
         # not followed by a re-render leaves Traefik pointing at the old set.
         await traefik.render_all(session, settings)
+
+    if settings.runtime == "kubernetes":
+        # Kubernetes routing is the Ingress, not Traefik files: nothing to
+        # re-render for these rows.
+        changed += await reconcile_kubernetes_instances(
+            session, settings, load_client=load_kubernetes
+        )
     return changed
 
 
-def recover_kubernetes_instance_projection(session: Session, settings: Settings) -> int:
-    """Repair pod records corrupted by the pre-Phase-3 Docker monitor.
+async def reconcile_kubernetes_instances(
+    session: Session,
+    settings: Settings,
+    *,
+    load_client: KubernetesClientLoader | None = None,
+) -> int:
+    """Record what the cluster actually runs for every live Kubernetes release.
 
-    Before Kubernetes releases were excluded above, their pod IDs were queried
-    as Docker container IDs.  The resulting ``container_not_found`` responses
-    were persisted as ``stopped`` despite the Kubernetes release having passed
-    readiness and been promoted.  This startup-only compatibility repair
-    restores those known-good, live-release records.  Ongoing Kubernetes
-    health is deliberately not inferred from a Docker agent.
+    Runs at control-plane start and on every worker tick. The Docker agent
+    cannot observe Pods, so Kubernetes rows are checked here, through the
+    cluster API, read-only. For each instance of a live Kubernetes release:
+
+    * the environment namespace is gone                   -> ``stopped``
+    * a Pod of the member exists (by recorded Pod UID, or by the release's
+      ``rudder.workload`` / ``cnpg.io/cluster`` label after Kubernetes
+      replaced it)    -> ``healthy`` if one is Ready, otherwise ``unhealthy``
+    * no Pod, but the member's Deployment, StatefulSet or CloudNativePG
+      Cluster exists  -> ``healthy`` when intentionally scaled to zero,
+      otherwise ``unhealthy``
+    * no Pod and no workload                              -> ``stopped``
+
+    Rows are only updated, never deleted, so the release history survives.
+    A cluster that cannot be reached, or a listing that fails, is uncertainty
+    rather than evidence: those rows are left exactly as recorded.
+    Returns the number of rows changed.
     """
     if settings.runtime != "kubernetes":
         return 0
-    kubernetes_release_owners = kubernetes_release_owner_ids(session)
-    stale = list(
+    rows = _kubernetes_rows(session)
+    if not rows:
+        return 0
+    loader = load_client or load_kubernetes_client
+    try:
+        api = await loader(settings)
+    except Exception as exc:  # noqa: BLE001 - any client setup failure is uncertainty
+        log.warning("could not observe Kubernetes instances: %s", exc)
+        return 0
+
+    changed = 0
+    snapshots: dict[str, _NamespaceSnapshot | None] = {}
+    try:
+        for instance, deployment, service in rows:
+            namespace = dns_label(environment_namespace(settings, service.environment_id))
+            if namespace not in snapshots:
+                try:
+                    snapshots[namespace] = await _snapshot(api, namespace)
+                except _Uncertain as exc:
+                    log.warning("could not observe namespace %s: %s", namespace, exc)
+                    snapshots[namespace] = None
+            snapshot = snapshots[namespace]
+            if snapshot is None:
+                continue
+            member = instance.compose_service or member_name(session, service)
+            observed = snapshot.observe(
+                member=member,
+                release_id=str(deployment.id),
+                pod_uid=instance.container_id,
+            )
+            if observed is instance.status:
+                continue
+            log.info(
+                "instance %s (%s/%s): %s -> %s (observed in Kubernetes)",
+                instance.id,
+                namespace,
+                member,
+                instance.status.value,
+                observed.value,
+            )
+            instance.status = observed
+            if observed is InstanceStatus.STOPPED:
+                instance.stopped_at = datetime.now(UTC)
+            elif observed is InstanceStatus.HEALTHY:
+                instance.stopped_at = None
+            session.add(instance)
+            changed += 1
+        if changed:
+            session.commit()
+    finally:
+        try:
+            await api.close()
+        except Exception as exc:  # noqa: BLE001 - closing must not fail a tick
+            log.warning("could not close Kubernetes monitor client: %s", exc)
+    return changed
+
+
+class _Uncertain(Exception):
+    """The cluster could not answer; the recorded state is left alone."""
+
+
+def _kubernetes_rows(session: Session) -> list[tuple[Instance, Deployment, Service]]:
+    owners = kubernetes_release_owner_ids(session)
+    if not owners:
+        return []
+    return list(
         session.exec(
-            select(Instance)
+            select(Instance, Deployment, Service)
             .join(Deployment, Deployment.id == Instance.deployment_id)  # type: ignore[arg-type]
+            .join(Service, Service.id == Deployment.service_id)  # type: ignore[arg-type]
             .where(
                 Deployment.status == DeploymentStatus.LIVE,
-                Deployment.service_id.in_(kubernetes_release_owners),
-                Instance.status.in_(  # type: ignore[attr-defined]
-                    [InstanceStatus.STOPPED, InstanceStatus.UNREACHABLE]
-                ),
+                Deployment.service_id.in_(owners),  # type: ignore[attr-defined]
+                Instance.status.in_(_KUBERNETES_OBSERVED_STATUSES),  # type: ignore[attr-defined]
             )
         ).all()
     )
-    for instance in stale:
-        instance.status = InstanceStatus.HEALTHY
-        instance.stopped_at = None
-        session.add(instance)
-    if stale:
-        session.commit()
-    return len(stale)
+
+
+@dataclass(frozen=True)
+class _NamespaceSnapshot:
+    """One read of a namespace: its Pods and workload controllers."""
+
+    exists: bool
+    pods: tuple[Any, ...] = ()
+    # Deployment/StatefulSet name -> desired replicas.
+    workloads: dict[str, int] = field(default_factory=dict)
+    postgres_clusters: frozenset[str] = frozenset()
+
+    def observe(self, *, member: str, release_id: str, pod_uid: str | None) -> InstanceStatus:
+        if not self.exists:
+            return InstanceStatus.STOPPED
+        member_label = dns_label(member)
+        # Stateless members carry a release-qualified name; stateful members
+        # (and CloudNativePG clusters) keep the bare member name.
+        release = KubernetesRelease(namespace="", release_id=release_id, services=())
+        names = {release.resource_name(member), member_label}
+        pods = [
+            pod
+            for pod in self.pods
+            if getattr(getattr(pod, "metadata", None), "deletion_timestamp", None) is None
+            and (
+                (pod_uid is not None and _pod_uid(pod) == pod_uid)
+                or _pod_labels(pod).get("rudder.workload") in names
+                or _pod_labels(pod).get("cnpg.io/cluster") == member_label
+            )
+        ]
+        if pods:
+            return (
+                InstanceStatus.HEALTHY
+                if any(_pod_ready(pod) for pod in pods)
+                else InstanceStatus.UNHEALTHY
+            )
+        desired = [self.workloads[name] for name in names if name in self.workloads]
+        if desired:
+            # A scale-to-zero workload is ready without a Pod, exactly as the
+            # deploy path recorded it; a workload that wants Pods has none.
+            return InstanceStatus.HEALTHY if max(desired) == 0 else InstanceStatus.UNHEALTHY
+        if member_label in self.postgres_clusters:
+            return InstanceStatus.UNHEALTHY
+        return InstanceStatus.STOPPED
+
+
+async def _snapshot(api: Any, namespace: str) -> _NamespaceSnapshot:
+    try:
+        if not await api.namespace_exists(namespace):
+            return _NamespaceSnapshot(exists=False)
+        pods = await api.core.list_namespaced_pod(namespace)
+        deployments = await api.apps.list_namespaced_deployment(namespace)
+        stateful_sets = await api.apps.list_namespaced_stateful_set(namespace)
+    except Exception as exc:  # noqa: BLE001 - an unanswered read is uncertainty
+        raise _Uncertain(str(exc)) from exc
+    workloads: dict[str, int] = {}
+    for item in [
+        *(getattr(deployments, "items", None) or []),
+        *(getattr(stateful_sets, "items", None) or []),
+    ]:
+        name = getattr(getattr(item, "metadata", None), "name", None)
+        if not isinstance(name, str):
+            continue
+        replicas = getattr(getattr(item, "spec", None), "replicas", None)
+        workloads[name] = replicas if isinstance(replicas, int) else 1
+    return _NamespaceSnapshot(
+        exists=True,
+        pods=tuple(getattr(pods, "items", None) or []),
+        workloads=workloads,
+        postgres_clusters=await _postgres_clusters(api, namespace),
+    )
+
+
+async def _postgres_clusters(api: Any, namespace: str) -> frozenset[str]:
+    try:
+        clusters = await api.custom.list_namespaced_custom_object(
+            group="postgresql.cnpg.io",
+            version="v1",
+            namespace=namespace,
+            plural="clusters",
+        )
+    except ApiException as exc:
+        if exc.status == 404:
+            # CloudNativePG is not installed, so no member can be a cluster.
+            return frozenset()
+        raise _Uncertain(str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001 - an unanswered read is uncertainty
+        raise _Uncertain(str(exc)) from exc
+    items = clusters.get("items", []) if isinstance(clusters, dict) else []
+    return frozenset(
+        item["metadata"]["name"]
+        for item in items
+        if isinstance(item, dict)
+        and isinstance(item.get("metadata"), dict)
+        and isinstance(item["metadata"].get("name"), str)
+    )
+
+
+def _pod_uid(pod: Any) -> str | None:
+    return getattr(getattr(pod, "metadata", None), "uid", None)
+
+
+def _pod_labels(pod: Any) -> dict[str, str]:
+    labels = getattr(getattr(pod, "metadata", None), "labels", None)
+    return labels if isinstance(labels, dict) else {}
+
+
+def _pod_ready(pod: Any) -> bool:
+    conditions = getattr(getattr(pod, "status", None), "conditions", None) or []
+    return any(
+        getattr(condition, "type", None) == "Ready"
+        and getattr(condition, "status", None) == "True"
+        for condition in conditions
+    )
 
 
 def _live_instances(session: Session, settings: Settings) -> list[Instance]:

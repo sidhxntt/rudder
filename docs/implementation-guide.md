@@ -154,7 +154,8 @@ web API.
 
 The deployment service uses the agent for local Docker releases and keeps
 capacity/reconciliation in the control plane. `monitor.py` compares recorded
-instances with agent observation; `reconciler.py` performs bounded desired-vs-
+instances with agent observation (Docker) or read-only cluster observation
+(Kubernetes Pods and workloads); `reconciler.py` performs bounded desired-vs-
 actual repair; `worker.py` drives background tasks. Agent create/delete/
 inspect/health/runtime-log/Compose tests and control-plane reconciler/monitor
 tests prove both halves independently.

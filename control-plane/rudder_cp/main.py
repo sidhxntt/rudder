@@ -39,7 +39,6 @@ from rudder_cp.security import verify_deployment_secrets
 from rudder_cp.services.agent_client import AgentClient
 from rudder_cp.services.auth import seed_admin_user
 from rudder_cp.services.github_app import GitHubAppClient
-from rudder_cp.services.monitor import recover_kubernetes_instance_projection
 from rudder_cp.services.reconciler import run_reconciler
 from rudder_cp.services.variables import verify_secret_keys
 from rudder_cp.services.worker import run_worker
@@ -65,9 +64,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     engine = get_engine()
     with Session(engine) as session:
         await seed_admin_user(session)
-        repaired = recover_kubernetes_instance_projection(session, settings)
-        if repaired:
-            log.info("recovered %s stale Kubernetes instance projections", repaired)
+    # Instance status is never reset at boot. Kubernetes rows are corrected
+    # from cluster observation on the worker's first tick
+    # (services.monitor.reconcile_kubernetes_instances); a blind startup
+    # repair used to mark releases whose namespaces were gone as healthy.
 
     stop = asyncio.Event()
     worker = asyncio.create_task(

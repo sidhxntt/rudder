@@ -223,6 +223,13 @@ export function GitHubImportDialog({
   }, [preview.data]);
 
   const canContinueRepository = Boolean(installationId && repository && branch);
+  // The control plane names the route-owning application (the first public
+  // `web` member) after the repository; every other member keeps its Compose
+  // name. Show that before anything is created.
+  const appComposeService = preview.data?.services.find(
+    (service) => service.role === "web" && selectedPublicServices.includes(service.name),
+  )?.name;
+  const appServiceName = preview.data?.app_service_name;
   const canConfirm = Boolean(
     installationId &&
       repository &&
@@ -528,6 +535,11 @@ export function GitHubImportDialog({
                             <ul className="mt-2 divide-y divide-hairline border-y border-hairline">
                               {preview.data.services.map((service) => <li key={service.name} className="flex items-center justify-between gap-3 py-2 text-caption"><div><p className="font-medium text-ink">{service.name}</p><p className="text-micro text-ink-mute">{service.role}{service.container_port ? ` · :${service.container_port}` : ""}</p></div>{service.is_public ? <label className="flex shrink-0 items-center gap-2 text-accent"><Checkbox checked={selectedPublicServices.includes(service.name)} onChange={() => togglePublicService(service.name)} />Public</label> : <span className="text-micro text-ink-faint">Private</span>}</li>)}
                             </ul>
+                            {appServiceName && appComposeService ? (
+                              <p className="mt-2 text-micro text-ink-mute" data-testid="import-naming-rule">
+                                The public <code>{appComposeService}</code> service is created as the Rudder service <code>{appServiceName}</code>, named after the repository so its URL is unique. It keeps <code>{appComposeService}</code> as its private network name. Every other service keeps its Compose name.
+                              </p>
+                            ) : null}
                           </div>
                           <details className="border border-hairline bg-surface px-3 py-2">
                             <summary className="cursor-pointer text-caption text-ink">View resolved Compose manifest</summary>

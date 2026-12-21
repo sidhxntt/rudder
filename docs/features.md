@@ -55,6 +55,22 @@ Compose file, Rudder generates a plan only for a Node.js Express app, so a
 branch with neither is refused with `422` at preview and at confirm, and an
 invalid Compose file is a `422` at preview too.
 
+The installations the import flow lists are scoped to the signed-in user: the
+admin sees every installation of the App, and a GitHub OAuth user sees only the
+one on their own personal account. Organization installations are admin-only
+(see [configuration](configuration.md#who-can-use-which-github-app-installation)).
+
+**Naming rule.** The import creates a project named `<repository> import`. The
+public `web` Compose service, which owns the application's URL, becomes a Rudder
+service named after the repository (lowercased and hostname-safe, at most 32
+characters), not after its Compose name, because that name is the host label of
+its system domain (`<name>.production.<base domain>`), which must be unique.
+Importing the same repository again names it `<repository>-2`, `-3` and so on.
+Its Compose name (for example `web`) is kept: it is the member's private
+network and Kubernetes name. Every other Compose service keeps its Compose
+name. The import review shows the application's Rudder name before anything is
+created, and the preview response carries it as `app_service_name`.
+
 On the Kubernetes runtime, a stateful Compose member (role database, cache,
 broker, search or storage) runs as a StatefulSet with a PersistentVolumeClaim.
 Its data directory is, in order: the volume Rudder recorded for a catalog
