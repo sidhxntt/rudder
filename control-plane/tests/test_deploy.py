@@ -1346,6 +1346,10 @@ def test_well_known_data_directory_matches_the_image_repository(
         # A private worker that declares no port and runs no recognised image
         # listens on nothing: no Service and no readiness probe.
         ("  db:\n    image: ghcr.io/acme/worker:1\n", 8080, "worker", None),
+        # ``container_port`` 0 is "listens on nothing" (the verify-kind
+        # worker).  A Service on port 0 is invalid; Kubernetes refused the
+        # whole release with 422 before this was handled.
+        ("  db:\n    image: busybox:1.36\n", 0, "worker", None),
     ],
     ids=[
         "postgres-fallback",
@@ -1356,6 +1360,7 @@ def test_well_known_data_directory_matches_the_image_repository(
         "declared-8080",
         "declared-port",
         "portless-worker",
+        "port-zero-worker",
     ],
 )
 async def test_imported_kubernetes_resolves_repository_compose_member_ports(
@@ -1401,6 +1406,9 @@ async def test_imported_kubernetes_resolves_repository_compose_member_ports(
         ({"expose": ["9000"]}, "ghcr.io/acme/web:1", 8080, True, 8080),
         ({"expose": ["9000"]}, "ghcr.io/acme/web:1", 3000, True, 3000),
         ({}, "postgres:16", 5433, False, 5433),
+        # 0 is "listens on nothing" (a worker): never a Service on port 0.
+        ({}, "busybox:1.36", 0, False, None),
+        ({"expose": ["9000"]}, "busybox:1.36", 0, False, 9000),
     ],
 )
 def test_kubernetes_member_port_precedence(
