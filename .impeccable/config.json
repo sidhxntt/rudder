@@ -56,6 +56,24 @@
         ],
         "createdAt": "2026-12-21T07:25:45.192Z",
         "reason": "hero product-mock illustration (light-theme fake UI inside the landing hero); landing page is the brand source of truth per user decision 2026-12-21"
+      },
+      {
+        "rule": "design-system-color",
+        "value": "*",
+        "files": [
+          "web/components/rudder-hero.tsx"
+        ],
+        "createdAt": "2026-12-21T08:03:19.525Z",
+        "reason": "user approved 2026-12-21: landing hero illustration (avatar tints, photo glow, mock app UI); landing page is the brand source of truth"
+      },
+      {
+        "rule": "design-system-radius",
+        "value": "*",
+        "files": [
+          "web/components/rudder-hero.tsx"
+        ],
+        "createdAt": "2026-12-21T08:03:19.547Z",
+        "reason": "user approved 2026-12-21: landing hero illustration (avatar tints, photo glow, mock app UI); landing page is the brand source of truth"
       }
     ]
   }
