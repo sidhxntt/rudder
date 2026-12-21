@@ -33,11 +33,18 @@ from rudder_cp.services.github_app import GitHubAppError
 
 
 class FakeGitHub:
+    """Records every comment; ``upserts`` holds those that edit in place."""
+
     def __init__(self) -> None:
         self.comments: list[tuple[object, ...]] = []
+        self.upserts: list[tuple[object, ...]] = []
 
     async def comment_on_pull_request(self, *_args: object) -> None:
         self.comments.append(_args)
+
+    async def upsert_pull_request_comment(self, *_args: object) -> None:
+        self.comments.append(_args)
+        self.upserts.append(_args)
 
 
 BASE_REPO = {"id": 1001, "full_name": "acme/shop", "fork": False}
@@ -136,8 +143,10 @@ async def test_pr_open_replay_and_close_are_idempotent(session: Session, tmp_pat
         .commit_sha
         == "a" * 40
     )
+    assert github.upserts == github.comments
     assert github.comments[0][3] == (
-        "Rudder PR environment deployment queued: "
+        f"<!-- rudder:pr-environment:{preview.project_id} -->\n"
+        "Rudder PR environment deployment queued for `aaaaaaa`: "
         f"http://api.pr-42-{preview.project_id.hex[:8]}.localhost:8082"
     )
 
@@ -149,6 +158,8 @@ async def test_pr_open_replay_and_close_are_idempotent(session: Session, tmp_pat
         github=github,  # type: ignore[arg-type]
     )
     assert replayed["detail"] == "updated"
+    # The redelivered commit is already queued: the comment is not rewritten.
+    assert len(github.comments) == 1
     assert session.exec(select(Environment).where(Environment.github_pr_number == 42)).all() == [
         preview
     ]
@@ -237,10 +248,13 @@ async def test_ready_notification_is_persisted_and_retried(
         ),
     )
     assert queued is not None
-    assert queued.body == "Rudder PR environment ready: http://api.pr-77.localhost:8082"
+    assert queued.body == (
+        f"<!-- rudder:pr-environment:{preview.project_id} -->\n"
+        "Rudder PR environment ready: http://api.pr-77.localhost:8082"
+    )
 
     class FailingGitHub:
-        async def comment_on_pull_request(self, *_args: object) -> None:
+        async def upsert_pull_request_comment(self, *_args: object) -> None:
             raise pr_notifications.GitHubAppError("temporary outage")
 
     monkeypatch.setattr(pr_notifications, "GitHubAppClient", lambda _settings: FailingGitHub())
@@ -256,7 +270,7 @@ async def test_ready_notification_is_persisted_and_retried(
     class RecordingGitHub:
         comments: list[tuple[object, ...]] = []
 
-        async def comment_on_pull_request(self, *args: object) -> None:
+        async def upsert_pull_request_comment(self, *args: object) -> None:
             self.comments.append(args)
 
     github = RecordingGitHub()
@@ -469,6 +483,14 @@ def test_public_url_matches_the_runtime_entrypoint(
     assert public_url("api.pr-1-abcd1234.localhost", settings) == expected
 
 
+def test_public_url_uses_http_for_a_domain_that_opted_out_of_tls() -> None:
+    settings = Settings(runtime="docker", tls_mode="acme", traefik_http_port=8082)  # type: ignore[arg-type]
+    assert public_url("api.example.com", settings, tls_enabled=False) == (
+        "http://api.example.com:8082"
+    )
+    assert public_url("api.example.com", settings) == "https://api.example.com"
+
+
 @pytest.mark.asyncio
 async def test_pr_environment_limit_comments_and_acknowledges(
     session: Session, tmp_path
@@ -545,3 +567,86 @@ async def test_pr_environment_limit_comment_failure_does_not_fail_delivery(
     )
     assert result["detail"] == LIMIT_IGNORED_DETAIL
     assert session.exec(select(Environment).where(Environment.github_pr_number == 42)).all() == []
+
+
+def _push(number: int, sha: str) -> dict[str, object]:
+    payload = _payload("synchronize", number=number)
+    head = payload["pull_request"]["head"]  # type: ignore[index]
+    head["sha"] = sha  # type: ignore[index]
+    return payload
+
+
+@pytest.mark.asyncio
+async def test_queued_comment_failure_does_not_fail_the_delivery(
+    session: Session, tmp_path
+) -> None:
+    """The rows are already committed; a GitHub outage must not turn the
+    delivery into a 500 that GitHub then retries."""
+
+    class FailingGitHub:
+        async def upsert_pull_request_comment(self, *_args: object) -> None:
+            raise GitHubAppError("temporary outage")
+
+    result = await handle_pull_request(
+        session,
+        payload=_payload("opened"),
+        agent=object(),
+        settings=Settings(traefik_dynamic_dir=str(tmp_path)),
+        github=FailingGitHub(),  # type: ignore[arg-type]
+    )
+    assert result["detail"] == "created"
+    preview = session.exec(select(Environment).where(Environment.github_pr_number == 42)).one()
+    cloned = session.exec(select(Service).where(Service.environment_id == preview.id)).one()
+    assert session.exec(select(Deployment).where(Deployment.service_id == cloned.id)).one()
+
+
+@pytest.mark.asyncio
+async def test_each_push_updates_the_one_pr_environment_comment(
+    session: Session, tmp_path
+) -> None:
+    """Every push edits the same marked comment rather than adding another."""
+    settings = Settings(traefik_dynamic_dir=str(tmp_path))
+    github = FakeGitHub()
+    await handle_pull_request(
+        session, payload=_payload("opened"), agent=object(), settings=settings, github=github  # type: ignore[arg-type]
+    )
+    await handle_pull_request(
+        session, payload=_push(42, "b" * 40), agent=object(), settings=settings, github=github  # type: ignore[arg-type]
+    )
+    # A redelivery of the same push queues nothing and leaves the comment alone.
+    await handle_pull_request(
+        session, payload=_push(42, "b" * 40), agent=object(), settings=settings, github=github  # type: ignore[arg-type]
+    )
+    assert github.comments == github.upserts
+    assert len(github.upserts) == 2
+    project_id = session.exec(select(Project.id)).one()
+    marker = f"<!-- rudder:pr-environment:{project_id} -->\n"
+    assert all(str(body).startswith(marker) for *_, body in github.upserts)
+    assert "queued for `bbbbbbb`" in str(github.upserts[1][3])
+
+
+@pytest.mark.asyncio
+async def test_ready_comment_shares_the_queued_comment_marker(
+    session: Session, tmp_path
+) -> None:
+    """Queued and ready are two states of one comment, so they share a marker."""
+    settings = Settings(traefik_dynamic_dir=str(tmp_path))
+    github = FakeGitHub()
+    await handle_pull_request(
+        session, payload=_payload("opened"), agent=object(), settings=settings, github=github  # type: ignore[arg-type]
+    )
+    preview = session.exec(select(Environment).where(Environment.github_pr_number == 42)).one()
+    cloned = session.exec(select(Service).where(Service.environment_id == preview.id)).one()
+    deployment = session.exec(select(Deployment).where(Deployment.service_id == cloned.id)).one()
+    # Cloning copied the import record to the PR service, which is what the
+    # ready notification looks up.
+    assert session.exec(
+        select(GitHubImport).where(GitHubImport.app_service_id == cloned.id)
+    ).one()
+    ready = pr_notifications.enqueue_ready_notification(
+        session, deployment=deployment, service=cloned, settings=settings
+    )
+    assert ready is not None
+    marker = str(github.upserts[0][3]).splitlines()[0]
+    assert ready.body.splitlines()[0] == marker
+    assert "ready for `aaaaaaa`" in ready.body

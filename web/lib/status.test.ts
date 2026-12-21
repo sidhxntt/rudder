@@ -1,0 +1,67 @@
+import { describe, expect, it } from "vitest";
+
+import { deploymentUrls, domainUrl, serviceUrl } from "./status";
+import type { Domain, Service } from "./types";
+
+function domain(overrides: Partial<Domain>): Domain {
+  return {
+    id: "domain",
+    hostname: "web.production.localhost",
+    environment_id: "environment",
+    target_type: "service",
+    service_id: "web",
+    deployment_id: null,
+    is_system: true,
+    tls_enabled: false,
+    created_at: "2026-12-01T00:00:00Z",
+    ...overrides,
+  };
+}
+
+const web = { id: "web" } as Service;
+
+describe("domain URLs", () => {
+  it("links to the URL the control plane computed, Traefik port included", () => {
+    const local = domain({ url: "http://web.production.localhost:8082" });
+
+    expect(domainUrl(local)).toBe("http://web.production.localhost:8082");
+    expect(serviceUrl(web, [local])).toBe("http://web.production.localhost:8082");
+  });
+
+  it("falls back to the hostname only when the control plane sends no url", () => {
+    expect(domainUrl(domain({}))).toBe("http://web.production.localhost");
+    expect(domainUrl(domain({ tls_enabled: true }))).toBe("https://web.production.localhost");
+  });
+
+  it("uses only the service's system domain for its public URL", () => {
+    const custom = domain({ id: "custom", is_system: false, url: "https://shop.example.com" });
+
+    expect(serviceUrl(web, [custom])).toBeNull();
+    expect(serviceUrl({ id: "db" } as Service, [domain({ url: "http://x:8082" })])).toBeNull();
+  });
+
+  it("maps each deployment-pinned domain to its computed URL", () => {
+    const pinned = domain({
+      id: "pinned",
+      hostname: "d-abc.localhost",
+      target_type: "deployment",
+      service_id: null,
+      deployment_id: "deployment-1",
+      is_system: false,
+      url: "http://d-abc.localhost:8082",
+    });
+    const legacy = domain({
+      id: "legacy",
+      hostname: "d-def.localhost",
+      target_type: "deployment",
+      service_id: null,
+      deployment_id: "deployment-2",
+      is_system: false,
+    });
+
+    expect(deploymentUrls([domain({}), pinned, legacy])).toEqual({
+      "deployment-1": "http://d-abc.localhost:8082",
+      "deployment-2": "http://d-def.localhost",
+    });
+  });
+});

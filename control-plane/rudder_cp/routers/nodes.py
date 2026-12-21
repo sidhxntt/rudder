@@ -30,6 +30,16 @@ INVALID_AGENT_SECRET_DETAIL = (
     "and every node agent."
 )
 
+# Returned for a heartbeat from a hostname with no node record, for example
+# after the control-plane database was reset. Current agents re-register on it;
+# older agents log it and keep heartbeating.
+UNKNOWN_NODE_DETAIL = (
+    "Unknown node {hostname!r}: it is not registered with this control plane, "
+    "for example because the control-plane database was reset. The node agent "
+    "must register again with POST /nodes/register; current agents do this "
+    "automatically."
+)
+
 
 async def verify_agent_secret(x_rudder_agent_secret: str = Header(...)) -> None:
     """Dependency to verify the agent's shared secret.
@@ -80,8 +90,18 @@ async def process_heartbeat(
     db: SessionDep,
     _token: None = Depends(verify_agent_secret),
 ) -> None:
-    """Endpoint for node agents to send heartbeats."""
-    node_service.process_heartbeat(db, request.hostname, request.containers)
+    """Endpoint for node agents to send heartbeats.
+
+    A heartbeat from a hostname that has no node record answers 404 instead of
+    being dropped, so the agent knows to register again.
+    """
+    try:
+        node_service.process_heartbeat(db, request.hostname, request.containers)
+    except node_service.UnknownNodeError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=UNKNOWN_NODE_DETAIL.format(hostname=exc.hostname),
+        ) from exc
 
 
 @router.get("", response_model=list[NodeReadWithInstances])

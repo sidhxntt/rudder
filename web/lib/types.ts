@@ -42,6 +42,19 @@ export type NodeStatus =
 
 export type DomainTargetType = "service" | "deployment";
 
+/**
+ * `GET /platform/runtime` → RuntimeTargetRead. Which runtime target this
+ * control plane drives, and how far Rudder has verified it. Names and fixed
+ * status strings only: never a cloud project, account, region, or domain.
+ */
+export interface RuntimeTarget {
+  runtime: "docker" | "kubernetes";
+  target: "docker" | "kind" | "gke" | "eks" | "aks";
+  label: string;
+  status: "verified" | "verified_historical" | "not_verified";
+  status_label: string;
+}
+
 /** `GET /auth/me` → UserRead. */
 export interface User {
   id: string;
@@ -89,8 +102,6 @@ export interface Environment {
   name: string;
   is_production: boolean;
   github_pr_number: number | null;
-  /** Optional in the schema, not merely nullable — it can be absent entirely. */
-  wg_subnet?: string | null;
   created_at: string;
 }
 
@@ -109,6 +120,13 @@ export interface AssistantTurn {
 
 /** Read-only assistant response for an environment-scoped conversation. */
 export interface AssistantMessageResponse {
+  /** False when the operator has not configured `OPENAI_API_KEY`. */
+  enabled: boolean;
+  /** Always true: the assistant never changes state. */
+  read_only: true;
+  /** False for a fixed server reply (assistant disabled, or an action request refused). */
+  model_generated: boolean;
+  /** The configured model name, sent even when no model produced the reply. */
   model: string;
   message: AssistantTurn;
 }
@@ -210,6 +228,13 @@ export interface Domain {
   deployment_id: string | null;
   is_system: boolean;
   tls_enabled: boolean;
+  /**
+   * The browser URL computed by the control plane (`services/domains.py`
+   * `public_url`): scheme from `RUDDER_TLS_MODE` and this domain's TLS flag,
+   * plus the Traefik port on the Docker runtime. Optional only so the UI keeps
+   * working against a control plane that predates the field.
+   */
+  url?: string;
   created_at: string;
 }
 

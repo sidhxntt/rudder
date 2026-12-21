@@ -1,20 +1,23 @@
 """Node registration and heartbeat state are the Phase 2 control-plane boundary."""
 
 import uuid
+from collections.abc import Iterator
 
 import pytest
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
-from sqlmodel import Session, SQLModel, create_engine
+from sqlalchemy.pool import StaticPool
+from sqlmodel import Session, SQLModel, create_engine, select
 
 from rudder_cp.config import Settings
+from rudder_cp.db import get_session
 from rudder_cp.models import Deployment, Instance, Node
 from rudder_cp.models.base import DeploymentStatus
 from rudder_cp.models.base import InstanceStatus as ModelInstanceStatus
 from rudder_cp.routers import nodes as nodes_router
 from rudder_cp.routers.nodes import list_nodes
 from rudder_cp.schemas.nodes import ContainerState, InstanceStatus
-from rudder_cp.services.nodes import process_heartbeat, register_node
+from rudder_cp.services.nodes import UnknownNodeError, process_heartbeat, register_node
 
 
 def test_registration_records_the_reachable_agent_address_and_heartbeat_state() -> None:
@@ -230,3 +233,85 @@ def test_agent_secret_rejection_names_the_setting_and_never_the_value(
     response = unset.post("/probe", headers={"X-Rudder-Agent-Secret": ""})
     assert response.status_code == 401
     assert response.json()["detail"] == detail
+
+
+# --- unknown-node heartbeat ----------------------------------------------------
+
+
+def test_heartbeat_from_an_unknown_node_raises() -> None:
+    engine = create_engine("sqlite://")
+    SQLModel.metadata.create_all(engine)
+    try:
+        with Session(engine) as session:
+            with pytest.raises(UnknownNodeError) as raised:
+                process_heartbeat(session, "never-registered", [])
+            assert raised.value.hostname == "never-registered"
+            # Nothing is invented: a heartbeat carries no capacity.
+            assert session.exec(select(Node)).all() == []
+    finally:
+        SQLModel.metadata.drop_all(engine)
+
+
+def _nodes_api_client(monkeypatch: pytest.MonkeyPatch, secret: str) -> TestClient:
+    for name in ("RUDDER_AGENT_SHARED_SECRET", "RUDDER_BASE_DOMAIN", "RUDDER_TLS_MODE"):
+        monkeypatch.delenv(name, raising=False)
+    settings = Settings(_env_file=None, agent_shared_secret=secret)  # type: ignore[call-arg]
+    monkeypatch.setattr(nodes_router, "get_settings", lambda: settings)
+    engine = create_engine(
+        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
+    )
+    SQLModel.metadata.create_all(engine)
+
+    def session_override() -> Iterator[Session]:
+        with Session(engine) as session:
+            yield session
+
+    app = FastAPI()
+    app.include_router(nodes_router.router)
+    app.dependency_overrides[get_session] = session_override
+    return TestClient(app)
+
+
+def test_heartbeat_endpoint_answers_404_for_an_unknown_node_then_204_after_registration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After a control-plane database reset the agent must learn to re-register."""
+    secret = "a-long-unique-agent-secret"
+    client = _nodes_api_client(monkeypatch, secret)
+    headers = {"X-Rudder-Agent-Secret": secret}
+    heartbeat = {"hostname": "node-a", "containers": []}
+
+    response = client.post("/nodes/heartbeat", json=heartbeat, headers=headers)
+    assert response.status_code == 404
+    detail = response.json()["detail"]
+    assert detail == nodes_router.UNKNOWN_NODE_DETAIL.format(hostname="node-a")
+    assert "POST /nodes/register" in detail
+    assert secret not in detail
+
+    registered = client.post(
+        "/nodes/register",
+        json={
+            "hostname": "node-a",
+            "ip_address": "10.0.0.5",
+            "cpu_total": 2,
+            "memory_total_mb": 2048,
+        },
+        headers=headers,
+    )
+    assert registered.status_code == 204
+    assert client.post("/nodes/heartbeat", json=heartbeat, headers=headers).status_code == 204
+
+
+def test_unknown_node_heartbeat_still_requires_the_shared_secret(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Authentication runs first: without the secret a caller cannot learn
+    which hostnames are registered."""
+    client = _nodes_api_client(monkeypatch, "a-long-unique-agent-secret")
+    response = client.post(
+        "/nodes/heartbeat",
+        json={"hostname": "node-a", "containers": []},
+        headers={"X-Rudder-Agent-Secret": "guess"},
+    )
+    assert response.status_code == 401
+    assert response.json()["detail"] == nodes_router.INVALID_AGENT_SECRET_DETAIL

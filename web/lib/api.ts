@@ -36,6 +36,7 @@ import type {
   ServiceOperationsEnvelope,
   ServiceOperationsState,
   ResourceOperationRequest,
+  RuntimeTarget,
   AutoscalingOperationRequest,
   AdvisorDiagnosis,
   AdvisorProposal,
@@ -176,6 +177,16 @@ export function logout(): Promise<void> {
 /** GET /auth/me → the session check on load. 401 when there is no session. */
 export function me(): Promise<User> {
   return requestJson<User>("/auth/me");
+}
+
+// --- Platform --------------------------------------------------------------
+
+/**
+ * GET /platform/runtime → the runtime target this control plane runs on
+ * (local Docker, Kind, GKE, EKS or AKS) and its verification status. Read-only.
+ */
+export function getRuntimeTarget(): Promise<RuntimeTarget> {
+  return requestJson<RuntimeTarget>("/platform/runtime");
 }
 
 // --- Resources -------------------------------------------------------------
@@ -557,9 +568,11 @@ export function deleteSchedule(serviceId: string, operationId: string): Promise<
   });
 }
 
-// --- Build log stream ------------------------------------------------------
+// --- Build and runtime log streams -----------------------------------------
 
 export interface BuildLogHandlers {
+  /** The response was accepted (2xx) and the stream is open, before any line. */
+  onOpen?: () => void;
   /** One batch of log lines, in order. Batched per network read. */
   onLines: (lines: string[]) => void;
   /** The terminal frame. `outcome` is `succeeded` or `failed`. */
@@ -618,12 +631,65 @@ function parseFrame(frame: string): SseFrame {
  * Resolves when the stream ends. Rejects with `ApiError` (404 for no log) or
  * with the signal's abort reason.
  */
-export async function streamBuildLog(
+export function streamBuildLog(
   deploymentId: string,
   handlers: BuildLogHandlers,
   signal: AbortSignal,
 ): Promise<void> {
-  const response = await fetch(`${BASE}/deployments/${id(deploymentId)}/build-log`, {
+  return streamLog(`/deployments/${id(deploymentId)}/build-log`, "build log", handlers, signal);
+}
+
+export interface RuntimeLogHandlers {
+  /** The response was accepted (2xx) and the stream is open, before any line. */
+  onOpen?: () => void;
+  /** One batch of log lines, in order. Batched per network read. */
+  onLines: (lines: string[]) => void;
+  /**
+   * The terminal frame. Only a snapshot read (`follow: false`) sends one, with
+   * `outcome` `snapshot`; a followed runtime log has no natural end and runs
+   * until the signal aborts it.
+   */
+  onEnd: (outcome: string) => void;
+}
+
+/**
+ * GET /services/{service_id}/runtime-log — SSE, the same framing as the build
+ * log (`control-plane/rudder_cp/routers/services.py`).
+ *
+ * `follow: true` tails the collected log and never ends by itself: the server
+ * keeps polling the file and sends `: keepalive` comments while it is quiet.
+ * `follow: false` returns what has been collected so far and ends with
+ * `event: end` / `data: snapshot`.
+ *
+ * The 404 has two meanings and both are honest "nothing to show": the service
+ * does not exist (or is not yours), or no runtime output has been collected
+ * yet — the worker collects bounded snapshots from running instances only, so a
+ * service that has never run has no log file.
+ *
+ * Resolves when the stream ends (snapshot end, or the server closing a stream
+ * whose log disappeared). Rejects with `ApiError` or the signal's abort reason.
+ */
+export function streamRuntimeLog(
+  serviceId: string,
+  handlers: RuntimeLogHandlers,
+  signal: AbortSignal,
+  { follow = true }: { follow?: boolean } = {},
+): Promise<void> {
+  return streamLog(
+    `/services/${id(serviceId)}/runtime-log?follow=${follow}`,
+    "runtime log",
+    handlers,
+    signal,
+  );
+}
+
+async function streamLog(
+  path: string,
+  label: string,
+  handlers: BuildLogHandlers,
+  signal: AbortSignal,
+): Promise<void> {
+  const response = await fetch(`${BASE}${path}`, {
     method: "GET",
     headers: { Accept: "text/event-stream" },
     credentials: "same-origin",
@@ -633,8 +699,9 @@ export async function streamBuildLog(
 
   if (!response.ok) throw await toApiError(response);
   if (!response.body) {
-    throw new ApiError(response.status, "no_stream", "the build log response had no body");
+    throw new ApiError(response.status, "no_stream", `the ${label} response had no body`);
   }
+  handlers.onOpen?.();
 
   const reader = response.body.getReader();
   const decoder = new TextDecoder();

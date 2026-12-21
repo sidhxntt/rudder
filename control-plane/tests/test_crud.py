@@ -682,6 +682,97 @@ def test_service_create_makes_a_system_domain(client: TestClient, env_id: str) -
     assert domain["tls_enabled"] is TLS_ON
 
 
+def _use_settings(client: TestClient, **overrides: Any) -> None:
+    app = client.app  # type: ignore[attr-defined]
+    app.state.settings = app.state.settings.model_copy(update=overrides)
+
+
+def test_domain_reads_carry_the_docker_traefik_port_in_url(
+    client: TestClient, env_id: str
+) -> None:
+    """The API, not the client, owns the public URL (scheme and Traefik port)."""
+    _use_settings(client, runtime="docker", tls_mode="off", traefik_http_port=8082)
+    service = make_service(client, env_id, "api")
+    expected = f"http://api.production.{BASE_DOMAIN}:8082"
+
+    by_service = client.get(f"/services/{service['id']}/domains").json()
+    assert [d["url"] for d in by_service] == [expected]
+
+    by_environment = client.get(f"/environments/{env_id}/domains").json()
+    assert [d["url"] for d in by_environment] == [expected]
+
+    fetched = client.get(f"/domains/{by_service[0]['id']}").json()
+    assert fetched["url"] == expected
+
+
+def test_domain_writes_return_the_computed_url(client: TestClient, env_id: str) -> None:
+    _use_settings(client, runtime="docker", tls_mode="off", traefik_http_port=9090)
+    service = make_service(client, env_id, "api")
+    created = client.post(
+        f"/environments/{env_id}/domains",
+        json={"hostname": "shop.example.com", "service_id": service["id"]},
+    )
+    assert created.status_code == 201, created.text
+    assert created.json()["url"] == "http://shop.example.com:9090"
+
+    patched = client.patch(
+        f"/domains/{created.json()['id']}", json={"hostname": "store.example.com"}
+    )
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["url"] == "http://store.example.com:9090"
+
+    replaced = client.put(
+        f"/domains/{created.json()['id']}",
+        json={"hostname": "market.example.com", "service_id": service["id"]},
+    )
+    assert replaced.status_code == 200, replaced.text
+    assert replaced.json()["url"] == "http://market.example.com:9090"
+
+
+@pytest.mark.parametrize(
+    ("overrides", "tls_enabled", "expected"),
+    [
+        pytest.param(
+            {"runtime": "kubernetes", "tls_mode": "off"},
+            False,
+            "http://shop.example.com",
+            id="ingress-port-80",
+        ),
+        pytest.param(
+            {"runtime": "docker", "tls_mode": "acme"},
+            True,
+            "https://shop.example.com",
+            id="acme-https",
+        ),
+        pytest.param(
+            {"runtime": "docker", "tls_mode": "acme", "traefik_http_port": 8082},
+            False,
+            "http://shop.example.com:8082",
+            id="acme-domain-opted-out-of-tls",
+        ),
+    ],
+)
+def test_domain_url_follows_runtime_and_tls(
+    client: TestClient,
+    env_id: str,
+    overrides: dict[str, Any],
+    tls_enabled: bool,
+    expected: str,
+) -> None:
+    _use_settings(client, **overrides)
+    service = make_service(client, env_id, "api")
+    created = client.post(
+        f"/environments/{env_id}/domains",
+        json={
+            "hostname": "shop.example.com",
+            "service_id": service["id"],
+            "tls_enabled": tls_enabled,
+        },
+    )
+    assert created.status_code == 201, created.text
+    assert created.json()["url"] == expected
+
+
 def test_renaming_a_service_moves_its_system_domain(client: TestClient, env_id: str) -> None:
     service = make_service(client, env_id, "api")
     renamed = client.patch(f"/services/{service['id']}", json={"name": "gateway"})
@@ -794,6 +885,7 @@ DOMAIN_FIELDS = {
     "deployment_id",
     "is_system",
     "tls_enabled",
+    "url",
     "created_at",
 }
 

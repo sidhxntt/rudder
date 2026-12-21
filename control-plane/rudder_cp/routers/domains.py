@@ -13,7 +13,7 @@ to mutate or delete an existing one, is refused with 403
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Response, status
+from fastapi import APIRouter, Depends, Request, Response, status
 from sqlmodel import Session
 
 from rudder_cp.db import get_session
@@ -43,12 +43,16 @@ SessionDep = Annotated[Session, Depends(get_session)]
     ),
 )
 async def create_domain(
-    environment_id: UUID, payload: DomainCreate, session: SessionDep, user: CurrentUser
+    environment_id: UUID,
+    payload: DomainCreate,
+    request: Request,
+    session: SessionDep,
+    user: CurrentUser,
 ) -> DomainRead:
     with translate_errors():
         require_owned_environment(session, environment_id, user.id)
         domain = await domain_ops.create_domain(session, environment_id, payload)
-    return DomainRead.model_validate(domain)
+    return domain_ops.domain_read(domain, request.app.state.settings)
 
 
 @router.get(
@@ -59,12 +63,13 @@ async def create_domain(
     summary="List an environment's domains",
 )
 async def list_domains(
-    environment_id: UUID, session: SessionDep, user: CurrentUser
+    environment_id: UUID, request: Request, session: SessionDep, user: CurrentUser
 ) -> list[DomainRead]:
     with translate_errors():
         require_owned_environment(session, environment_id, user.id)
         rows = await domain_ops.list_domains(session, environment_id)
-    return [DomainRead.model_validate(row) for row in rows]
+    settings = request.app.state.settings
+    return [domain_ops.domain_read(row, settings) for row in rows]
 
 
 @router.get(
@@ -74,10 +79,12 @@ async def list_domains(
     operation_id="get_domain",
     summary="Get a domain",
 )
-async def get_domain(domain_id: UUID, session: SessionDep, user: CurrentUser) -> DomainRead:
+async def get_domain(
+    domain_id: UUID, request: Request, session: SessionDep, user: CurrentUser
+) -> DomainRead:
     with translate_errors():
         domain = require_owned_domain(session, domain_id, user.id)
-    return DomainRead.model_validate(domain)
+    return domain_ops.domain_read(domain, request.app.state.settings)
 
 
 @router.patch(
@@ -93,12 +100,16 @@ async def get_domain(domain_id: UUID, session: SessionDep, user: CurrentUser) ->
     ),
 )
 async def update_domain(
-    domain_id: UUID, payload: DomainUpdate, session: SessionDep, user: CurrentUser
+    domain_id: UUID,
+    payload: DomainUpdate,
+    request: Request,
+    session: SessionDep,
+    user: CurrentUser,
 ) -> DomainRead:
     with translate_errors():
         require_owned_domain(session, domain_id, user.id)
         domain = await domain_ops.update_domain(session, domain_id, payload)
-    return DomainRead.model_validate(domain)
+    return domain_ops.domain_read(domain, request.app.state.settings)
 
 
 @router.put(
@@ -110,12 +121,16 @@ async def update_domain(
     description="Sets every writable field. Idempotent. Refused with 403 on a system domain.",
 )
 async def replace_domain(
-    domain_id: UUID, payload: DomainReplace, session: SessionDep, user: CurrentUser
+    domain_id: UUID,
+    payload: DomainReplace,
+    request: Request,
+    session: SessionDep,
+    user: CurrentUser,
 ) -> DomainRead:
     with translate_errors():
         require_owned_domain(session, domain_id, user.id)
         domain = await domain_ops.replace_domain(session, domain_id, payload)
-    return DomainRead.model_validate(domain)
+    return domain_ops.domain_read(domain, request.app.state.settings)
 
 
 @router.delete(

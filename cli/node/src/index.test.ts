@@ -229,14 +229,39 @@ describe("main", () => {
     const fetcher = vi.fn()
       .mockResolvedValueOnce(new Response(JSON.stringify([{ id: "service-id", name: "app" }]), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify([{ id: "deployment-id", status: "live", commit_sha: "106b06e83c903352050942790f1b8569d9de62f7" }]), { status: 200 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify([{ deployment_id: "deployment-id", status: "healthy" }]), { status: 200 }));
+      .mockResolvedValueOnce(new Response(JSON.stringify([{ deployment_id: "deployment-id", status: "healthy" }]), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ runtime: "kubernetes", target: "kind", label: "Kind", status: "verified", status_label: "Verified locally" }), { status: 200 }));
+    vi.stubGlobal("fetch", fetcher);
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+
+    await main();
+
+    expect(fetcher.mock.calls[3][0]).toContain("/platform/runtime");
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("Rudder status · 1 service"));
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("Runtime · Kind · Verified locally"));
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("1/1 release containers healthy"));
+  });
+
+  it("still prints status from a control plane that predates the runtime endpoint", async () => {
+    context.loadConfig.mockResolvedValue({
+      context: { project: "00000000-0000-4000-8000-000000000001", environment: "00000000-0000-4000-8000-000000000002" },
+      credentials: { token: "token" },
+    });
+    context.mergeContext.mockReturnValue({ project: "00000000-0000-4000-8000-000000000001", environment: "00000000-0000-4000-8000-000000000002" });
+    process.argv = ["node", "rudder", "status", "--no-interactive"];
+    Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: false });
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify([{ id: "service-id", name: "app" }]), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify([{ id: "deployment-id", status: "live" }]), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify([{ deployment_id: "deployment-id", status: "healthy" }]), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ detail: "Not Found" }), { status: 404 }));
     vi.stubGlobal("fetch", fetcher);
     const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
 
     await main();
 
     expect(log).toHaveBeenCalledWith(expect.stringContaining("Rudder status · 1 service"));
-    expect(log).toHaveBeenCalledWith(expect.stringContaining("1/1 release containers healthy"));
+    expect(log).not.toHaveBeenCalledWith(expect.stringContaining("Runtime ·"));
   });
 
   it("treats JSON mode as non-interactive before authentication", async () => {
@@ -497,6 +522,19 @@ describe("main", () => {
     expect(fetcher).toHaveBeenLastCalledWith("http://localhost:8000/services/00000000-0000-4000-8000-000000000003/operations", expect.objectContaining({
       method: "PATCH", body: '{"replicas":2}', headers: expect.objectContaining({ "If-Match": '"4"' }),
     }));
+  });
+
+  it("prints each domain's control-plane URL as given, Traefik port included", async () => {
+    useSelectedContext(["domain", "list", "--json"]);
+    const domains = [{ id: "domain", hostname: "web.production.localhost", tls_enabled: false, url: "http://web.production.localhost:8082" }];
+    const fetcher = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify(domains), { status: 200 }));
+    vi.stubGlobal("fetch", fetcher);
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+
+    await main();
+
+    expect(fetcher).toHaveBeenCalledWith("http://localhost:8000/environments/00000000-0000-4000-8000-000000000002/domains", expect.anything());
+    expect(JSON.parse(String(log.mock.calls[0][0]))[0].url).toBe("http://web.production.localhost:8082");
   });
 
   it("uses an explicit --if-match version without reading the current one", async () => {

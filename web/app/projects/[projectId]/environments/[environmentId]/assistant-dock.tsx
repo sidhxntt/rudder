@@ -14,6 +14,9 @@ const PROMPTS = [
 ];
 const MAX_PRIOR_TURNS = 6;
 
+/** A turn plus who wrote it: the model's name only when a model produced it. */
+type DockTurn = AssistantTurn & { author?: string };
+
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : "Rudder could not answer that question.";
 }
@@ -26,8 +29,9 @@ function errorText(error: unknown): string {
 export function AssistantDock({ environmentId }: { environmentId: string }) {
   const [open, setOpen] = useState(false);
   const [question, setQuestion] = useState("");
-  const [turns, setTurns] = useState<AssistantTurn[]>([]);
+  const [turns, setTurns] = useState<DockTurn[]>([]);
   const [model, setModel] = useState<string | null>(null);
+  const [enabled, setEnabled] = useState<boolean | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -36,7 +40,7 @@ export function AssistantDock({ environmentId }: { environmentId: string }) {
     const message = question.trim();
     if (!message || pending) return;
 
-    const userTurn: AssistantTurn = { role: "user", content: message };
+    const userTurn: DockTurn = { role: "user", content: message };
     const priorTurns = turns.slice(-MAX_PRIOR_TURNS).map(({ role, content }) => ({ role, content }));
     setQuestion("");
     setError(null);
@@ -45,8 +49,14 @@ export function AssistantDock({ environmentId }: { environmentId: string }) {
 
     try {
       const response = await sendAssistantMessage(environmentId, message, priorTurns);
-      setModel(response.model);
-      setTurns((current) => [...current, response.message]);
+      // A fixed server reply (model access disabled, or an action request
+      // refused before any model call) must not be attributed to the model.
+      setEnabled(response.enabled);
+      if (response.model_generated) setModel(response.model);
+      setTurns((current) => [
+        ...current,
+        { ...response.message, author: response.model_generated ? response.model : "Rudder" },
+      ]);
     } catch (requestError) {
       setError(errorText(requestError));
     } finally {
@@ -96,7 +106,7 @@ export function AssistantDock({ environmentId }: { environmentId: string }) {
               <ol className="space-y-sm" aria-label="Assistant conversation">
                 {turns.map((turn, index) => (
                   <li key={`${turn.role}-${index}`} className={turn.role === "user" ? "ml-lg border-l border-accent/60 pl-sm" : "mr-lg border-l border-hairline-strong pl-sm"}>
-                    <p className="font-mono text-micro uppercase tracking-[0.1em] text-ink-faint">{turn.role === "user" ? "You" : model ?? "Rudder"}</p>
+                    <p className="font-mono text-micro uppercase tracking-[0.1em] text-ink-faint">{turn.role === "user" ? "You" : turn.author ?? "Rudder"}</p>
                     <p className="mt-xxs whitespace-pre-wrap text-caption leading-relaxed text-ink">{turn.content}</p>
                     {turn.sources?.length ? (
                       <ul className="mt-xs flex flex-wrap gap-x-sm gap-y-xxs" aria-label="Sources">
@@ -124,7 +134,11 @@ export function AssistantDock({ environmentId }: { environmentId: string }) {
             </Button>
           </form>
           <footer className="border-t border-hairline px-md py-xxs text-micro text-ink-faint">
-            {model ? <>Model · {model}</> : "Session-only conversation"}
+            {enabled === false
+              ? "Model access is disabled on this control plane (OPENAI_API_KEY is not set)"
+              : model
+                ? <>Model · {model}</>
+                : "Session-only conversation"}
           </footer>
         </section>
       ) : null}

@@ -24,9 +24,10 @@ file that calls `fetch`. `lib/types.ts` is transcribed from the live
 `GET /openapi.json`, schema by schema. `lib/queries.ts` is the TanStack Query
 layer over that seam; components call those hooks and nothing else.
 
-Build logs are the exception to "everything is a query": `GET
-/deployments/{id}/build-log` is an SSE stream, not a document, so
-`build-logs.tsx` subscribes to `api.streamBuildLog` directly. It is read with
+Logs are the exception to "everything is a query": `GET
+/deployments/{id}/build-log` and `GET /services/{id}/runtime-log` are SSE
+streams, not documents, so `build-logs.tsx` and `runtime-logs.tsx` subscribe to
+`api.streamBuildLog` and `api.streamRuntimeLog` directly. It is read with
 `fetch` + `AbortSignal` rather than `EventSource`, because `EventSource` cannot
 see a 404 and would reconnect forever against a deployment that never built.
 
@@ -54,14 +55,55 @@ A 401 from any query or mutation lands in the cache-level handler in
 the container died afterwards. The URL 503s. That renders `failed`, never
 `live`.
 
+## Public URLs
+
+A service's link and each deployment-pinned link come from the Domain's `url`
+field, which the control plane computes (`public_url` in
+`control-plane/rudder_cp/services/domains.py`). On local Docker that URL carries
+the Traefik port (`http://web.production.localhost:8082`); building
+`http://{hostname}` in the browser would miss it. `domainUrl` in
+`lib/status.ts` falls back to that construction only when a control plane too
+old to send `url` answers.
+
+## Runtime target and honest capability states
+
+- **Runtime target: Implemented.** `RuntimeBadge` (`app/runtime-badge.tsx`)
+  reads `GET /platform/runtime` once per session and shows the target the
+  control plane drives (Local Docker, Kind, GKE, EKS or AKS) in the top bar,
+  with its verification status in the workspace overview. The wording comes
+  from the server, so the UI never calls EKS or AKS verified.
+- **Database restore: not offered.** The operations panel shows backup, read
+  replica and storage controls only when the server's capability flags allow
+  them, and always states that database restore is unavailable in Rudder
+  (`POST /services/{id}/operations/data/restore` answers `422`) and is an
+  operator procedure. "Restore" in the Release section means repointing an
+  earlier immutable release, which needs no build.
+- **Docker runtime.** On the Docker runtime the operations panel says that
+  Kubernetes operations are recorded but not applied; only release restore
+  takes effect. Blue/green and canary are labelled as needing a traffic
+  manager, and Grafana as a recorded request that Rudder does not deploy.
+- **Environment actions.** A failed clone, destroy or rename shows its error in
+  the top bar; a Kubernetes namespace teardown that did not finish (`503`,
+  `kubernetes_namespace_teardown_failed`) says the environment was kept and
+  that destroying it again retries. PR environments carry a `PR #N` tag.
+- **Ask Rudder.** The dock reads `enabled` and `model_generated` from the
+  assistant response: a fixed reply is credited to Rudder, not the model, and
+  the footer says when model access is disabled.
+
 ## Logs, metrics, and canvas edges
 
-- **Runtime logs: Implemented in the control plane and CLI, not in this UI.**
-  `GET /services/{id}/runtime-log` tails collected runtime logs over SSE
-  (`control-plane/rudder_cp/routers/services.py`), and `rudder logs --runtime`
-  streams it (`cli/node/src/index.ts`). This dashboard has no runtime log
-  view: `lib/api.ts` has no runtime-log client, and the detail panel's
-  "Build logs" tab renders `build-logs.tsx` only.
+- **Runtime logs: Implemented, covered by unit tests.** The detail panel's
+  "Runtime logs" tab renders `runtime-logs.tsx`, which reads
+  `GET /services/{id}/runtime-log` through `api.streamRuntimeLog` — the same
+  `fetch` + `AbortSignal` SSE reader as build logs. While the service has a
+  running instance it follows the log (the stream has no end frame and is
+  aborted on unmount or when the service changes); with nothing running it
+  reads the retained output once (`follow=false`) and says the service is not
+  running. A 404 (nothing collected) retries while an instance is running,
+  because the worker collects snapshots periodically, and otherwise reads "No
+  runtime output". Only the most recent 2,000 lines stay on screen; `rudder
+  logs SERVICE --runtime` streams the whole collected log. Runtime logs are
+  keyed by the service itself, so a Compose member shows its own output.
 - **Metrics: Implemented.** `api.listServiceMetrics` calls
   `GET /services/{id}/metrics?window=…`, `useServiceMetrics` in
   `lib/queries.ts` polls it, and the detail panel's Analytics tab

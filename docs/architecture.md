@@ -120,7 +120,7 @@ flowchart TB
     Agent --> Docker[Local Docker API\nCreate and inspect containers]
     Builder[BuildKit] --> Registry[Local registry]
     Registry --> Docker
-    Agent -->|Heartbeat: capacity + observed containers| Control
+    Agent -->|Register: address + capacity; heartbeat: observed containers| Control
     Traefik[Traefik\nDynamic routing config] --> Docker
     Docker --> Volume[(Node-local persistent volume)]
     Volume -. Not auto-rescheduled .-> Other[Another node]

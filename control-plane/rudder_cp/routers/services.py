@@ -257,9 +257,10 @@ async def delete_service(
     summary="List every hostname that resolves to a service",
 )
 async def list_service_domains(
-    service_id: UUID, session: SessionDep, user: CurrentUser
+    service_id: UUID, request: Request, session: SessionDep, user: CurrentUser
 ) -> list[DomainRead]:
     with translate_errors():
         await service_ops.get_service(session, service_id, owner_id=user.id)
         rows = await domain_ops.list_domains_for_service(session, service_id)
-    return [DomainRead.model_validate(row) for row in rows]
+    settings = request.app.state.settings
+    return [domain_ops.domain_read(row, settings) for row in rows]

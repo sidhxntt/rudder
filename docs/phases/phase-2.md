@@ -28,8 +28,10 @@ overcommitting it.
 
 ### Agent and reconciler
 
-Agents expose authenticated, idempotent create/delete/list endpoints. Every
-heartbeat includes capacity and observed containers. The reconciler compares
+Agents expose authenticated, idempotent create/delete/list endpoints.
+Registration reports the node's capacity; every heartbeat reports the observed
+containers, and a heartbeat for a node the control plane does not know gets
+`404` so the agent registers again. The reconciler compares
 durable desired instances with observed state. It must be idempotent *and*
 generation-aware: stale reports otherwise create a missing replica which the
 next stale report removes, causing endless thrash. Current remediation adds

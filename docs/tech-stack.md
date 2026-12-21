@@ -244,7 +244,7 @@ to Kubernetes.
 
 The agent is a small `aiohttp` service using the Docker SDK. It owns the
 actual containers on one node; the control plane owns desired state. Agents
-register, heartbeat capacity and observed containers, create releases, check
+register with their capacity, heartbeat observed containers, create releases, check
 health, collect logs, and remove discarded replicas.
 
 This boundary avoids giving the central API an unrestricted Docker socket on

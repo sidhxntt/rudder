@@ -5,10 +5,11 @@ import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useDeploy, useDeployments, useInstances, useRenameService, useRollbackDeployment } from "@/lib/queries";
-import { deriveServiceStatus, latestDeployment } from "@/lib/status";
-import type { Domain, Service } from "@/lib/types";
+import { deploymentUrls, deriveServiceStatus, latestDeployment } from "@/lib/status";
+import type { Domain, Instance, Service } from "@/lib/types";
 
 import { BuildLogs } from "./build-logs";
+import { RuntimeLogs } from "./runtime-logs";
 import { DeployHistory } from "./deploy-history";
 import { StatusDot } from "./status-dot";
 import { Variables } from "./variables";
@@ -17,10 +18,11 @@ import { Analytics } from "./analytics";
 import { ServiceSettings } from "./service-settings";
 import { AdvisorSurface } from "./advisor-surface";
 
-export type ServiceTab = "logs" | "variables" | "deploys" | "operations" | "analytics" | "service-settings" | "advisor";
+export type ServiceTab = "logs" | "runtime-logs" | "variables" | "deploys" | "operations" | "analytics" | "service-settings" | "advisor";
 
 const TABS: readonly { id: ServiceTab; label: string }[] = [
   { id: "logs", label: "Build logs" },
+  { id: "runtime-logs", label: "Runtime logs" },
   { id: "variables", label: "Variables" },
   { id: "deploys", label: "Deploys" },
   { id: "operations", label: "Operations" },
@@ -66,6 +68,14 @@ export function ServiceTabs({
     </div>
   );
 }
+
+/** Instance states with a container whose output Rudder collects (or will). */
+const RUNNING_INSTANCE: ReadonlySet<Instance["status"]> = new Set([
+  "starting",
+  "healthy",
+  "unhealthy",
+  "draining",
+]);
 
 export function DetailPanel({
   service,
@@ -119,6 +129,7 @@ export function DetailPanel({
     list.find((deployment) => deployment.id === selectedDeploymentId) ?? list[0] ?? null;
 
   const status = deriveServiceStatus(list, instances.data ?? []);
+  const running = (instances.data ?? []).some((instance) => RUNNING_INSTANCE.has(instance.status));
   const latest = latestDeployment(list);
   // A failed release must not obscure the healthy process that is still
   // serving traffic. Show both facts instead of reducing them to one status.
@@ -252,19 +263,15 @@ export function DetailPanel({
 
       <section id={`${tab}-panel`} role="tabpanel" aria-labelledby={`${tab}-tab`} className="flex min-h-0 flex-1 flex-col">
         {tab === "logs" ? <BuildLogs deployment={selectedDeployment} /> : null}
+        {tab === "runtime-logs" ? (
+          <RuntimeLogs serviceId={service.id} serviceName={service.name} running={running} />
+        ) : null}
         {tab === "advisor" ? <AdvisorSurface environmentId={service.environment_id} /> : null}
         {tab === "variables" ? <Variables serviceId={service.id} /> : null}
         {tab === "deploys" ? (
           <DeployHistory
             deployments={list}
-            deploymentUrls={Object.fromEntries(
-              domains
-                .filter((domain) => domain.target_type === "deployment" && domain.deployment_id)
-                .map((domain) => [
-                  domain.deployment_id as string,
-                  `${domain.tls_enabled ? "https" : "http"}://${domain.hostname}`,
-                ]),
-            )}
+            deploymentUrls={deploymentUrls(domains)}
             selectedId={selectedDeployment?.id ?? null}
             onSelect={(deploymentId) => {
               setSelectedDeploymentId(deploymentId);
