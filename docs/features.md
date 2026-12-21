@@ -174,7 +174,8 @@ the environment's other services by name, and accepts the same operations
 (scale, resources, autoscaling, rollback, and CloudNativePG backup, read
 replicas and storage for the Postgres template). Status: **Verified locally on
 Kind** by `make verify-kind-standalone`
-([evidence](evidence/kind-local-2026-12-21-standalone.md)); GKE, EKS and AKS
+([evidence](evidence/kind-local-2026-12-21-standalone.md); product path in the
+[end-to-end runs](evidence/kind-local-2026-12-21-e2e.md)); GKE, EKS and AKS
 are Implemented (contract-tested), not Verified, for directly created services.
 
 ## Environments and pull-request previews — implemented

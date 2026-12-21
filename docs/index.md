@@ -28,7 +28,7 @@ To bring GKE back for one paid re-verification and pause it again, use the
 
 | Target or capability | Status |
 |---|---|
-| Kind (local) | **Verified**: [2026-12-20](evidence/kind-local-2026-12-20.md) and [2026-12-21](evidence/kind-local-2026-12-21.md) |
+| Kind (local) | **Verified**: [2026-12-20](evidence/kind-local-2026-12-20.md) and [2026-12-21](evidence/kind-local-2026-12-21.md); product path end to end in the [2026-12-21 e2e runs](evidence/kind-local-2026-12-21-e2e.md) (`make verify-kind` and `make verify-kind-standalone` pass on `df945f2`) |
 | GKE | **Verified (historical, through 2026-08-15)**; paused for cost; resume via the checklist above |
 | EKS (AWS) | **Implemented (contract-tested), not Verified**: [EKS operations](eks-operations.md) |
 | AKS (Azure) | **Implemented (contract-tested), not Verified**: [AKS operations](aks-operations.md) |
@@ -112,6 +112,7 @@ without maintaining a second hand-edited copy.
 | [Phase 4 evidence](evidence/phase-4-controlled-beta.md) | Dated controlled-beta acceptance evidence and remaining gates. |
 | [Kind local evidence (2026-12-20)](evidence/kind-local-2026-12-20.md) | Dated end-to-end `make verify-kind` run on a fresh arm64 Kind cluster, and what it did not prove. |
 | [Kind local evidence (2026-12-21)](evidence/kind-local-2026-12-21.md) | Fresh `make verify-kind` run adding a CNPG point-in-time recovery from the MinIO backup, plus the `make verify-kind-gcs` emulator drill; Rudder itself has no restore API. |
+| [Kind local evidence: product path end to end (2026-12-21)](evidence/kind-local-2026-12-21-e2e.md) | Local runs driving the API, CLI, web app and signed GitHub webhooks on Kind: import, push deploy, PR preview and teardown, release stop/drain/restore, in-place backups, persistent runtime logs; the bugs found and their fix PRs. |
 | [Kind local evidence: directly created services (2026-12-21)](evidence/kind-local-2026-12-21-standalone.md) | `make verify-kind-standalone`: a Docker-image service and a Postgres template, created without a GitHub import, live on Kind with ingress, name-based reachability, a scale operation, a backup, and deletion. |
 | [Multi-cloud mapping](multi-cloud.md) | Status by target, the GCP reference, the EKS and AKS providers (Implemented, not Verified), and the `CloudProvider` interface. |
 | Architecture decisions | Why key alternatives such as WireGuard and direct cluster ownership were rejected; see the Phase 2–4 narratives. |
@@ -155,6 +156,7 @@ point-in-time evidence rather than a blanket production guarantee.
 - [Kind local evidence, 2026-12-20](evidence/kind-local-2026-12-20.md)
 - [Kind local evidence, 2026-12-21](evidence/kind-local-2026-12-21.md)
 - [Kind local evidence: directly created services, 2026-12-21](evidence/kind-local-2026-12-21-standalone.md)
+- [Kind local evidence: product path end to end, 2026-12-21](evidence/kind-local-2026-12-21-e2e.md)
 - [Phase 6 operations](phases/phase-6.md)
 
 ## Finding a specific capability
