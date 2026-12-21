@@ -31,6 +31,35 @@ from rudder_cp.services.kubernetes_releases import is_standalone
 from rudder_cp.services.operation_capabilities import reconcile_blocker
 from rudder_cp.services.rollbacks import restore_immutable_deployment
 
+# Operations that only change a CloudNativePG Cluster (its Backup objects, its
+# instance count, its storage). On Kubernetes they are reconciled in place by
+# ``services.data_operations`` and never re-release the application.
+DATA_OPERATION_KINDS = frozenset(
+    {OperationKind.BACKUP, OperationKind.READ_REPLICA, OperationKind.STORAGE}
+)
+# ``Deployment.reason`` of a re-release that applies pending operations.
+OPERATIONS_RELEASE_REASON = "operations"
+
+
+def pending_operation_kinds(session: Session, service_id: UUID) -> set[OperationKind]:
+    """Kinds of the service's pending or progressing non-rollback operations."""
+    return set(
+        session.exec(
+            select(ServiceOperation.kind).where(
+                ServiceOperation.service_id == service_id,
+                ServiceOperation.status.in_(  # type: ignore[attr-defined]
+                    [OperationStatus.PENDING, OperationStatus.PROGRESSING]
+                ),
+                ServiceOperation.kind != OperationKind.ROLLBACK,
+            )
+        ).all()
+    )
+
+
+def pending_operations_are_data_only(session: Session, service_id: UUID) -> bool:
+    kinds = pending_operation_kinds(session, service_id)
+    return bool(kinds) and kinds <= DATA_OPERATION_KINDS
+
 
 def fail_unreconcilable_operations(session: Session, *, settings: Settings) -> int:
     """Close pending intent that the active runtime will never apply.
@@ -168,6 +197,11 @@ def queue_pending_operation_reconciliations(
     resources + HPA) from producing three source builds or competing
     candidate releases. On the Kubernetes runtime a standalone service is its
     own release owner; the Docker runtime does not apply operations to it.
+
+    Data operations (backup, read replicas, storage) never queue a release on
+    Kubernetes: ``services.data_operations`` reconciles the CloudNativePG
+    Cluster in place. A release queued here records ``reason="operations"``
+    so the deploy history labels it instead of showing a duplicate row.
     """
     states = session.exec(
         select(ServiceOperationsState).where(ServiceOperationsState.pending_reconciliation.is_(True))
@@ -175,7 +209,13 @@ def queue_pending_operation_reconciliations(
     queued: list[UUID] = []
     seen_apps: set[UUID] = set()
     for state in states:
-        owner_id = _release_owner(session, state.service_id, settings=settings)
+        if (
+            settings is not None
+            and settings.runtime == "kubernetes"
+            and pending_operations_are_data_only(session, state.service_id)
+        ):
+            continue
+        owner_id = release_owner(session, state.service_id, settings=settings)
         if owner_id is None or owner_id in seen_apps:
             continue
         seen_apps.add(owner_id)
@@ -222,6 +262,7 @@ def queue_pending_operation_reconciliations(
             status=DeploymentStatus.QUEUED,
             image_tag=source.image_tag,
             commit_sha=source.commit_sha,
+            reason=OPERATIONS_RELEASE_REASON,
         )
         session.add(candidate)
         session.flush()
@@ -231,7 +272,7 @@ def queue_pending_operation_reconciliations(
     return queued
 
 
-def _release_owner(
+def release_owner(
     session: Session, service_id: UUID, *, settings: Settings | None
 ) -> UUID | None:
     """The service whose deployment releases ``service_id``'s pending intent."""

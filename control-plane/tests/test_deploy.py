@@ -32,6 +32,7 @@ from rudder_cp.models import (
     NodeStatus,
     Project,
     Service,
+    ServiceKind,
     ServiceManagedCapabilities,
     User,
     Volume,
@@ -313,6 +314,16 @@ class FakeKubernetesApi:
     async def delete_release(self, namespace: str, release_id: str) -> None:
         self.calls.append(("cleanup", release_id))
 
+    async def delete_stateful_member(self, namespace: str, member_name: str) -> None:
+        self.calls.append(("delete-stateful", member_name))
+
+    async def scale_release(self, namespace: str, release_id: str, *, running: bool) -> int:
+        self.calls.append(("scale-up" if running else "scale-down", release_id))
+        return 1
+
+    async def wait_release_ready(self, namespace: str, release_id: str, **_kwargs) -> None:
+        self.calls.append(("release-ready", release_id))
+
     async def close(self) -> None:
         self.closed = True
 
@@ -436,6 +447,25 @@ def _use_kubernetes_api(monkeypatch, *apis: FakeKubernetesApi) -> None:
 
 
 # ------------------------------------------------------------------ happy path
+
+
+async def test_docker_database_service_gets_no_deployment_pinned_domain(
+    engine, service, settings
+):
+    """A private data service is never routed, so it gets no pinned URL."""
+    with Session(engine) as session:
+        database = session.get(Service, service.id)
+        database.kind = ServiceKind.DATABASE
+        session.add(database)
+        session.commit()
+
+    outcome = await _run(engine, _queue(engine, service.id), FakeAgent(), settings, _ok_builder)
+
+    assert outcome.status is DeploymentStatus.LIVE
+    with Session(engine) as session:
+        assert session.exec(
+            select(Domain).where(Domain.deployment_id == outcome.deployment_id)
+        ).all() == []
 
 
 async def test_successful_deploy_goes_live(engine, service, settings, monkeypatch):
@@ -1019,8 +1049,20 @@ async def test_imported_kubernetes_release_retains_superseded_stateless_candidat
     # release. Deleting the old candidate would turn that still-displayed URL
     # into a dead route.
     assert ("cleanup", str(first.deployment_id)) not in second_api.calls
+    # It is kept as a rollback target, but stopped so it holds no quota, and
+    # only after the new release's route was promoted.
+    assert ("scale-down", str(first.deployment_id)) in second_api.calls
+    assert second_api.calls.index(("ingress", "route-app")) < second_api.calls.index(
+        ("scale-down", str(first.deployment_id))
+    )
     with Session(engine) as session:
         assert session.get(Deployment, first.deployment_id).status is DeploymentStatus.SUPERSEDED
+        assert {
+            instance.status
+            for instance in session.exec(
+                select(Instance).where(Instance.deployment_id == first.deployment_id)
+            ).all()
+        } == {InstanceStatus.STOPPED}
 
 
 async def test_imported_kubernetes_restore_reuses_the_recorded_image_without_a_builder(
@@ -1169,6 +1211,67 @@ async def test_imported_kubernetes_mounts_repository_compose_stateful_data(
     assert api.workloads["db"].stateful is True
     assert api.workloads["db"].volume_mount_path == expected_mount_path
     assert api.workloads["web"].stateful is False
+
+
+async def test_imported_kubernetes_failed_first_release_removes_its_new_statefulset(
+    engine, service, settings, monkeypatch
+):
+    """Live regression: a never-ready ``db`` StatefulSet stayed in the namespace."""
+    _configure_repository_compose_import(engine, service, "  db:\n    image: postgres:16\n")
+    settings.runtime = "kubernetes"
+    failed_api = FakeKubernetesApi(fail_service="db")
+    _use_kubernetes_api(monkeypatch, failed_api)
+
+    outcome = await _run(engine, _queue(engine, service.id), FakeAgent(), settings, _ok_builder)
+
+    assert outcome.status is DeploymentStatus.FAILED
+    assert ("delete-stateful", "db") in failed_api.calls
+    with Session(engine) as session:
+        # A failed release keeps no pinned URL either.
+        assert session.exec(
+            select(Domain).where(Domain.deployment_id == outcome.deployment_id)
+        ).all() == []
+
+
+async def test_imported_kubernetes_failed_later_release_keeps_its_statefulset(
+    engine, service, settings, monkeypatch
+):
+    _configure_repository_compose_import(engine, service, "  db:\n    image: postgres:16\n")
+    settings.runtime = "kubernetes"
+    failed_api = FakeKubernetesApi(fail_service="web")
+    _use_kubernetes_api(monkeypatch, FakeKubernetesApi(), failed_api)
+
+    live = await _run(engine, _queue(engine, service.id), FakeAgent(), settings, _ok_builder)
+    failed = await _run(engine, _queue(engine, service.id), FakeAgent(), settings, _ok_builder)
+
+    assert live.status is DeploymentStatus.LIVE
+    assert failed.status is DeploymentStatus.FAILED
+    assert not any(name == "delete-stateful" for name, _ in failed_api.calls)
+
+
+async def test_imported_kubernetes_private_application_gets_no_pinned_domain(
+    engine, service, settings, monkeypatch
+):
+    _configure_kubernetes_import(engine, service)
+    with Session(engine) as session:
+        mapping = session.exec(
+            select(GitHubImportService).where(GitHubImportService.service_id == service.id)
+        ).one()
+        mapping.is_public = False
+        session.add(mapping)
+        session.commit()
+    settings.runtime = "kubernetes"
+    api = FakeKubernetesApi()
+    _use_kubernetes_api(monkeypatch, api)
+
+    outcome = await _run(engine, _queue(engine, service.id), FakeAgent(), settings, _ok_builder)
+
+    assert outcome.status is DeploymentStatus.LIVE, outcome.detail
+    assert api.public_routes == {}
+    with Session(engine) as session:
+        assert session.exec(
+            select(Domain).where(Domain.deployment_id == outcome.deployment_id)
+        ).all() == []
 
 
 async def test_imported_kubernetes_refuses_unknown_stateful_image_without_a_volume(

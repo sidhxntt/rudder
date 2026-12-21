@@ -202,6 +202,11 @@ class Settings(BaseSettings):
     kubernetes_local_domain: str = "localhost"
     kubernetes_public_domain: str = ""
     kubernetes_readiness_timeout_seconds: int = 180
+    # Superseded Kubernetes releases are stopped (scaled to zero) as soon as a
+    # newer release is live, and kept as rollback targets. This many stopped
+    # releases are kept per service; older ones are pruned (their objects and
+    # deployment-pinned URL removed) and can no longer be restored.
+    kubernetes_release_retention: int = Field(default=5, ge=1, le=50)
     # Environment deletion is complete only after Kubernetes confirms the
     # namespace is gone. Keep the confirmation bounded so failed finalizers
     # leave catalog state available for an explicit retry.

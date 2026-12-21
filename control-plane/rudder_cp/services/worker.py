@@ -17,6 +17,7 @@ from rudder_cp.logs.runtime import RuntimeLogStore
 from rudder_cp.logs.store import BuildLogStore
 from rudder_cp.models import Deployment, DeploymentStatus
 from rudder_cp.services.agent_client import AgentClient
+from rudder_cp.services.data_operations import reconcile_pending_data_operations
 from rudder_cp.services.deploy import run_deployment
 from rudder_cp.services.imports import app_dependency_state
 from rudder_cp.services.metrics import collect_runtime_metrics, compact_runtime_metrics
@@ -153,6 +154,9 @@ async def tick(
         # path here imports the build service or checks out a repository.
         await reconcile_pending_rollbacks(session, settings=settings)
         fail_unreconcilable_operations(session, settings=settings)
+        # Backups, read replicas and storage change only a CloudNativePG
+        # Cluster: apply them in place, never as an application re-release.
+        await reconcile_pending_data_operations(session, engine=engine, settings=settings)
         queue_pending_operation_reconciliations(session, settings=settings)
         queued = session.exec(
             select(Deployment)

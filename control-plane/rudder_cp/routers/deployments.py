@@ -34,8 +34,14 @@ class DeploymentRead(BaseModel):
     image_tag: str | None
     commit_sha: str | None
     error_message: str | None
+    # Why the release exists when it is not an ordinary deploy of source:
+    # ``"operations"`` re-releases the live image to apply service operations.
+    reason: str | None = None
     created_at: datetime
     became_live_at: datetime | None
+    # Kubernetes: when release retention pruned this superseded release; it
+    # can no longer be restored.
+    pruned_at: datetime | None = None
 
     model_config = {"from_attributes": True}
 

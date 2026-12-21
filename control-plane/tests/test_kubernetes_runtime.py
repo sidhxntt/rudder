@@ -1,10 +1,13 @@
+import re
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 from kubernetes_asyncio.client import ApiException
 
+from rudder_cp.runtime import kubernetes as kubernetes_runtime_module
 from rudder_cp.runtime.kubernetes import (
+    SCALED_DOWN_REPLICAS_ANNOTATION,
     AsyncKubernetesApi,
     CloudNativePostgresBackupSpec,
     CloudNativePostgresScheduledBackupSpec,
@@ -491,12 +494,65 @@ async def test_failed_candidate_cleanup_never_deletes_persistent_volume_claims()
         # implementation reintroducing PVC deletion.
         delete_collection_namespaced_persistent_volume_claim=AsyncMock(),
     )
-    api.networking = SimpleNamespace(delete_collection_namespaced_ingress=AsyncMock())
+    candidate_ingress = SimpleNamespace(metadata=SimpleNamespace(name="route-app-candidat"))
+    api.networking = SimpleNamespace(
+        # The reconciler ClusterRole grants ``delete`` but not
+        # ``deletecollection`` on Ingresses (infra/kubernetes/platform/rbac.yaml),
+        # so a managed cluster would refuse a collection delete.
+        delete_collection_namespaced_ingress=AsyncMock(),
+        list_namespaced_ingress=AsyncMock(return_value=SimpleNamespace(items=[candidate_ingress])),
+        delete_namespaced_ingress=AsyncMock(),
+    )
 
     await api.delete_release("rudder-shop-production", "candidate-release")
 
     api.core.delete_collection_namespaced_persistent_volume_claim.assert_not_awaited()
-    api.networking.delete_collection_namespaced_ingress.assert_awaited_once()
+    api.networking.delete_collection_namespaced_ingress.assert_not_awaited()
+    api.networking.list_namespaced_ingress.assert_awaited_once_with(
+        "rudder-shop-production", label_selector="rudder.release=candidate-release"
+    )
+    assert api.networking.delete_namespaced_ingress.await_args.args[:2] == (
+        "route-app-candidat",
+        "rudder-shop-production",
+    )
+
+
+def test_reconciler_role_grants_every_collection_delete_the_runtime_uses() -> None:
+    """Every ``delete_collection_*`` call must be authorised on a managed cluster."""
+    from pathlib import Path
+
+    import yaml
+
+    source = Path(kubernetes_runtime_module.__file__).read_text()
+    rbac = Path(__file__).parents[2] / "infra" / "kubernetes" / "platform" / "rbac.yaml"
+    role = next(
+        document
+        for document in yaml.safe_load_all(rbac.read_text())
+        if document["metadata"]["name"] == "rudder-environment-reconciler"
+        and document["kind"] == "ClusterRole"
+    )
+    granted = {
+        resource
+        for rule in role["rules"]
+        if "deletecollection" in rule["verbs"]
+        for resource in rule["resources"]
+    }
+    plural = {
+        "deployment": "deployments",
+        "stateful_set": "statefulsets",
+        "horizontal_pod_autoscaler": "horizontalpodautoscalers",
+        "pod_disruption_budget": "poddisruptionbudgets",
+        "job": "jobs",
+        "cron_job": "cronjobs",
+        "service": "services",
+        "secret": "secrets",
+        "ingress": "ingresses",
+        "persistent_volume_claim": "persistentvolumeclaims",
+        "network_policy": "networkpolicies",
+    }
+    used = set(re.findall(r"delete_collection_namespaced_([a-z_]+)", source))
+    assert used, "expected collection deletes in the runtime"
+    assert {plural[kind] for kind in used} <= granted
 
 
 @pytest.mark.asyncio
@@ -1845,3 +1901,179 @@ async def test_runtime_metrics_rejects_a_pod_without_a_positive_cpu_limit() -> N
 
     with pytest.raises(RuntimeError, match="CPU limit"):
         await api.runtime_metrics("rudder-shop", "pod-uid")
+
+
+# ------------------------------------------------- superseded-release lifecycle
+
+
+def _deployment_item(name: str, replicas: int, annotations=None, available: int = 0):
+    return SimpleNamespace(
+        metadata=SimpleNamespace(name=name, annotations=annotations),
+        spec=SimpleNamespace(replicas=replicas),
+        status=SimpleNamespace(available_replicas=available),
+    )
+
+
+def _scaling_api(*deployments, cron_jobs=()):
+    api = object.__new__(AsyncKubernetesApi)
+    api.apps = SimpleNamespace(
+        list_namespaced_deployment=AsyncMock(
+            return_value=SimpleNamespace(items=list(deployments))
+        ),
+        patch_namespaced_deployment=AsyncMock(),
+    )
+    api.batch = SimpleNamespace(
+        list_namespaced_cron_job=AsyncMock(
+            return_value=SimpleNamespace(
+                items=[SimpleNamespace(metadata=SimpleNamespace(name=name)) for name in cron_jobs]
+            )
+        ),
+        patch_namespaced_cron_job=AsyncMock(),
+    )
+    return api
+
+
+@pytest.mark.asyncio
+async def test_stopping_a_release_scales_it_to_zero_and_remembers_its_scale() -> None:
+    api = _scaling_api(
+        _deployment_item("web-aabbccdd", 3),
+        # Intentionally scaled to zero already: left alone, no annotation.
+        _deployment_item("worker-aabbccdd", 0),
+        cron_jobs=("web-aabbccdd-schedule-nightly",),
+    )
+
+    found = await api.scale_release("rudder-shop", "aabbccdd-1234", running=False)
+
+    assert found == 2
+    api.apps.list_namespaced_deployment.assert_awaited_once_with(
+        "rudder-shop", label_selector="rudder.release=aabbccdd-1234"
+    )
+    api.apps.patch_namespaced_deployment.assert_awaited_once_with(
+        "web-aabbccdd",
+        "rudder-shop",
+        {
+            "metadata": {"annotations": {SCALED_DOWN_REPLICAS_ANNOTATION: "3"}},
+            "spec": {"replicas": 0},
+        },
+    )
+    # An old release's schedules must not keep running beside the live ones.
+    api.batch.patch_namespaced_cron_job.assert_awaited_once_with(
+        "web-aabbccdd-schedule-nightly", "rudder-shop", {"spec": {"suspend": True}}
+    )
+
+
+@pytest.mark.asyncio
+async def test_restarting_a_release_restores_exactly_the_scale_it_was_stopped_at() -> None:
+    api = _scaling_api(
+        _deployment_item("web-aabbccdd", 0, {SCALED_DOWN_REPLICAS_ANNOTATION: "3"}),
+        _deployment_item("worker-aabbccdd", 0),
+        cron_jobs=("web-aabbccdd-schedule-nightly",),
+    )
+
+    await api.scale_release("rudder-shop", "aabbccdd-1234", running=True)
+
+    api.apps.patch_namespaced_deployment.assert_awaited_once_with(
+        "web-aabbccdd",
+        "rudder-shop",
+        {
+            "metadata": {"annotations": {SCALED_DOWN_REPLICAS_ANNOTATION: None}},
+            "spec": {"replicas": 3},
+        },
+    )
+    api.batch.patch_namespaced_cron_job.assert_awaited_once_with(
+        "web-aabbccdd-schedule-nightly", "rudder-shop", {"spec": {"suspend": False}}
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_restarted_release_is_ready_only_when_every_deployment_is_available() -> None:
+    ready = _scaling_api(_deployment_item("web-aabbccdd", 2, available=2))
+    await ready.wait_release_ready(
+        "rudder-shop", "aabbccdd", timeout_seconds=1, poll_seconds=0.001
+    )
+
+    waiting = _scaling_api(_deployment_item("web-aabbccdd", 2, available=1))
+    with pytest.raises(RuntimeError, match="web-aabbccdd"):
+        await waiting.wait_release_ready(
+            "rudder-shop", "aabbccdd", timeout_seconds=0, poll_seconds=0.001
+        )
+
+
+@pytest.mark.asyncio
+async def test_removing_a_new_stateful_member_keeps_its_volume_claim() -> None:
+    api = object.__new__(AsyncKubernetesApi)
+    api.apps = SimpleNamespace(delete_collection_namespaced_stateful_set=AsyncMock())
+    api.core = SimpleNamespace(
+        delete_collection_namespaced_service=AsyncMock(),
+        delete_collection_namespaced_secret=AsyncMock(),
+        delete_collection_namespaced_persistent_volume_claim=AsyncMock(),
+    )
+
+    await api.delete_stateful_member("rudder-shop", "db")
+
+    selector = "rudder.service=db,rudder.release=stateful"
+    for call in (
+        api.apps.delete_collection_namespaced_stateful_set,
+        api.core.delete_collection_namespaced_service,
+        api.core.delete_collection_namespaced_secret,
+    ):
+        assert call.await_args.kwargs["label_selector"] == selector
+    api.core.delete_collection_namespaced_persistent_volume_claim.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_data_operations_reconcile_only_the_cloudnativepg_cluster_in_place() -> None:
+    """A backup must not render a workload, a Service alias or an Ingress."""
+    api = FakeKubernetesApi()
+    runtime = KubernetesRuntime(
+        api,
+        RuntimeSettings(
+            backup_s3_endpoint="http://minio:9000",
+            backup_s3_bucket="rudder-backups",
+            backup_s3_access_key="minio",
+            backup_s3_secret_key="not-in-logs",
+        ),
+    )
+    member = ComposeService(
+        name="postgres",
+        image="postgres:16-alpine",
+        port=5432,
+        stateful=True,
+        environment={"POSTGRES_PASSWORD": "secret"},
+        managed_database_engine="postgres",
+        operations={
+            "read_replicas": {"replicas": 1},
+            "backups": {"operation_id": "backup-1", "retention_days": 7},
+        },
+    )
+
+    observed = await runtime.reconcile_managed_postgres(
+        "rudder-shop", member, project_id="project", environment_id="environment"
+    )
+
+    kinds = [name for name, _ in api.calls]
+    assert "workload" not in kinds
+    assert "ingress" not in kinds
+    assert "namespace" not in kinds
+    cluster = next(spec for name, spec in api.calls if name == "cloudnative-postgres")
+    assert cluster.name == "postgres"
+    assert cluster.instances == 2
+    # The same stable labels a full release gives the member.
+    assert cluster.labels["rudder.release"] == "stateful"
+    assert cluster.labels["rudder.service"] == "postgres"
+    assert cluster.labels["rudder.workload"] == "postgres"
+    assert kinds.index("cloudnative-postgres-ready") > kinds.index("cloudnative-postgres")
+    assert observed["backup"]["status"] == "completed"
+    assert observed["read_replicas"]["replicas"] == 1
+
+
+@pytest.mark.asyncio
+async def test_in_place_reconcile_refuses_a_member_that_is_not_managed_postgres() -> None:
+    runtime = KubernetesRuntime(FakeKubernetesApi(), RuntimeSettings())
+    with pytest.raises(ValueError, match="not a catalog-managed PostgreSQL"):
+        await runtime.reconcile_managed_postgres(
+            "rudder-shop",
+            ComposeService(name="redis", image="redis:7", stateful=True),
+            project_id="project",
+            environment_id="environment",
+        )
