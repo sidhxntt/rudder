@@ -69,10 +69,12 @@ services:
       RUDDER_AGENT_URL: http://127.0.0.1:9000
       RUDDER_TRAEFIK_DYNAMIC_DIR: /traefik/dynamic
       RUDDER_BUILD_LOG_DIR: /var/log/rudder/builds
+      RUDDER_RUNTIME_LOG_DIR: /var/log/rudder/runtime
     ports:
       - "8000:8000"
     volumes:
       - build-logs:/var/log/rudder/builds
+      - runtime-logs:/var/log/rudder/runtime
       - traefik-dynamic:/traefik/dynamic
     command: >-
       sh -c "alembic upgrade head && exec uvicorn rudder_cp.main:app --host 0.0.0.0 --port 8000"
@@ -86,4 +88,5 @@ volumes:
   registry-data:
   buildkit-data:
   build-logs:
+  runtime-logs:
   traefik-dynamic:

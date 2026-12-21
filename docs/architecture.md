@@ -448,6 +448,17 @@ including the first tick after a control-plane start:
   `healthy` when scaled to zero, otherwise `unhealthy`;
 - no Pod and no workload → `stopped`.
 
+Instances of a release that is no longer live (`superseded` or `failed`) and
+not yet `stopped`, such as rows recorded `healthy` before superseded releases
+were stopped, are settled on the same tick: `healthy` or `unhealthy` only
+while Pods of that release's own `rudder.workload` exist, otherwise `stopped`.
+A retained rollback target has zero replicas, and a shared StatefulSet or
+CloudNativePG Pod belongs to the live release, so neither keeps an old row
+healthy. A `draining` or `starting` row of such a release only ever moves to
+`stopped`, and only the status of these history rows changes. Releases still
+queued, building or deploying are never read. The runtime-log collector
+(`services/runtime_logs.py`) reads only instances of the live release.
+
 Rows are updated, never deleted, so release history survives. An unreachable
 cluster or a failed listing changes nothing. The control plane no longer
 resets Kubernetes instances to healthy at start; a row stopped in error returns

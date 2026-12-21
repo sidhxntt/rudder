@@ -32,6 +32,7 @@ from rudder_cp.services.environments import (
     FORK_IGNORED_DETAIL,
     FORK_PR_COMMENT,
     LIMIT_IGNORED_DETAIL,
+    NO_TRACKING_PROJECT_DETAIL,
     handle_pull_request,
 )
 from rudder_cp.services.github_app import GitHubAppError
@@ -63,6 +64,7 @@ def _payload(
     number: int = 42,
     branch: str = "feature/login",
     head_repo: object = _SAME_REPO,
+    base_ref: str | None = "main",
 ) -> dict[str, object]:
     return {
         "action": action,
@@ -74,7 +76,9 @@ def _payload(
                 "sha": "a" * 40,
                 "repo": dict(BASE_REPO) if head_repo is _SAME_REPO else head_repo,
             },
-            "base": {"ref": "main", "repo": dict(BASE_REPO)},
+            "base": {"ref": base_ref, "repo": dict(BASE_REPO)}
+            if base_ref is not None
+            else {"repo": dict(BASE_REPO)},
         },
     }
 
@@ -827,3 +831,143 @@ async def test_pr_environment_routes_only_services_public_in_production(
     assert session.exec(select(Domain).where(Domain.service_id == cloned_postgres.id)).all() == []
     # The queued comment still points at the routed app.
     assert github.comments[-1][3].endswith(f"http://api.pr-42-{suffix}.localhost:8082")
+
+
+# --------------------------------------------------------------------------
+# A PR previews only projects whose production tracks the PR's base branch.
+# --------------------------------------------------------------------------
+
+
+def _develop_project(session: Session) -> uuid.UUID:
+    """A second project that imported the ``develop`` branch of the same repository."""
+    owner = session.exec(select(User)).first()
+    assert owner is not None
+    project = Project(name="shop-develop", owner_id=owner.id)
+    session.add(project)
+    session.commit()
+    production = Environment(project_id=project.id, name="production", is_production=True)
+    session.add(production)
+    session.commit()
+    service = Service(
+        environment_id=production.id,
+        name="api",
+        source_repo="acme/shop",
+        source_branch="develop",
+    )
+    session.add(service)
+    session.commit()
+    session.add(
+        Domain(
+            environment_id=production.id,
+            service_id=service.id,
+            hostname=f"api.production-{project.id.hex[:8]}.localhost",
+            is_system=True,
+        )
+    )
+    session.commit()
+    return project.id
+
+
+def _pr_projects(session: Session, number: int = 42) -> set[uuid.UUID]:
+    return set(
+        session.exec(
+            select(Environment.project_id).where(Environment.github_pr_number == number)
+        ).all()
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_pr_into_main_previews_only_projects_tracking_main(
+    session: Session, tmp_path
+) -> None:
+    main_project = session.exec(select(Project.id).where(Project.name == "shop")).one()
+    develop_project = _develop_project(session)
+    settings = Settings(traefik_dynamic_dir=str(tmp_path))
+
+    result = await handle_pull_request(
+        session,
+        payload=_payload("opened", base_ref="main"),
+        agent=object(),
+        settings=settings,
+        github=FakeGitHub(),  # type: ignore[arg-type]
+    )
+    assert result["detail"] == "created"
+    assert _pr_projects(session) == {main_project}
+
+    into_develop = await handle_pull_request(
+        session,
+        payload=_payload("opened", number=43, base_ref="develop"),
+        agent=object(),
+        settings=settings,
+        github=FakeGitHub(),  # type: ignore[arg-type]
+    )
+    assert into_develop["detail"] == "created"
+    assert _pr_projects(session, 43) == {develop_project}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("base_ref", ["release-2026", None])
+async def test_a_pr_into_an_untracked_branch_previews_nothing(
+    session: Session, tmp_path, base_ref: str | None
+) -> None:
+    result = await handle_pull_request(
+        session,
+        payload=_payload("opened", base_ref=base_ref),
+        agent=object(),
+        settings=Settings(traefik_dynamic_dir=str(tmp_path)),
+        github=FakeGitHub(),  # type: ignore[arg-type]
+    )
+    assert result == {"environments": [], "detail": NO_TRACKING_PROJECT_DETAIL}
+    assert _pr_projects(session) == set()
+    assert session.exec(select(Deployment)).all() == []
+
+
+@pytest.mark.asyncio
+async def test_an_existing_pr_environment_keeps_updating_whatever_the_base(
+    session: Session, tmp_path
+) -> None:
+    """Redelivery, pushes and a retargeted base keep matching the PR's environment."""
+    develop_project = _develop_project(session)
+    settings = Settings(traefik_dynamic_dir=str(tmp_path))
+    opened = await handle_pull_request(
+        session,
+        payload=_payload("opened", base_ref="develop"),
+        agent=object(),
+        settings=settings,
+        github=FakeGitHub(),  # type: ignore[arg-type]
+    )
+    assert opened["detail"] == "created"
+    [preview] = session.exec(select(Environment).where(Environment.github_pr_number == 42)).all()
+    assert preview.project_id == develop_project
+
+    # The PR's base was changed to main: main's project gets a new preview,
+    # and develop's existing preview keeps receiving the new head.
+    pushed = _payload("synchronize", base_ref="main")
+    pushed["pull_request"]["head"]["sha"] = "c" * 40  # type: ignore[index]
+    result = await handle_pull_request(
+        session,
+        payload=pushed,
+        agent=object(),
+        settings=settings,
+        github=FakeGitHub(),  # type: ignore[arg-type]
+    )
+    assert result["detail"] == "created"
+    assert develop_project in _pr_projects(session)
+    assert len(_pr_projects(session)) == 2
+    cloned = session.exec(select(Service).where(Service.environment_id == preview.id)).one()
+    shas = set(
+        session.exec(
+            select(Deployment.commit_sha).where(Deployment.service_id == cloned.id)
+        ).all()
+    )
+    assert shas == {"a" * 40, "c" * 40}
+
+    closed = await handle_pull_request(
+        session,
+        payload=_payload("closed", base_ref="main"),
+        agent=object(),
+        settings=settings,
+        github=FakeGitHub(),  # type: ignore[arg-type]
+    )
+    assert closed["detail"] == "destroyed"
+    assert _pr_projects(session) == set()
