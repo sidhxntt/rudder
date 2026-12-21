@@ -1,7 +1,7 @@
 # Local Kind end-to-end evidence: product path — 2026-12-21
 
-> **Evidence boundary:** this page consolidates three free, local runs on
-> 2026-12-21 that drove Rudder as a user would (API, Node CLI, web app, signed
+> **Evidence boundary:** this page consolidates three free, local runs and a
+> final pass on 2026-12-21 that drove Rudder as a user would (API, Node CLI, web app, signed
 > GitHub webhooks) against the local control plane on the Kind runtime, and
 > re-ran the Kind verifiers. It is **local evidence only**. It is not
 > production, capacity, durability or cloud evidence, and it proves nothing
@@ -10,37 +10,75 @@
 > [2026-12-21](kind-local-2026-12-21.md) and
 > [directly created services](kind-local-2026-12-21-standalone.md).
 
-**Headline.** Across the three runs Rudder went from "a product deploy on Kind
-fails for anything not imported from GitHub" (run 1) to a working product path:
-a private GitHub repository is imported, built with BuildKit, released on Kind
+**Headline (final state, `main` at `df945f2`).** On the final pass
+`make verify-kind` and `make verify-kind-standalone` pass first time, and the
+product path works end to end on Kind through the API, the CLI and the web
+app: a private GitHub repository is imported, built with BuildKit, released
 with a CloudNativePG database, redeployed by a signed push webhook, previewed
-per pull request with exactly one GitHub App comment, torn down on close,
-rolled back, and backed up in place, through the API, the CLI and the web app.
-Every run found genuine bugs; all of them have fix PRs. The final run, on
-`main` at `789db84`, found three more, two of them regressions from the
-release-lifecycle work (#171, #174):
+per pull request (only in projects that track the PR's base branch) with
+exactly one GitHub App comment, torn down on close, rolled back without
+dropping a request, and backed up in place. Runtime logs survive a
+control-plane recreate, and the August history rows are settled `stopped`.
 
-- `make verify-kind` **fails on `789db84`** (a portless worker gets a Kubernetes
-  Service on port 0). Fix: [#176](https://github.com/sidhxntt/rudder/pull/176).
-- **Every Kubernetes deploy and rollback drops traffic for 2–5 s** (502, then a
-  timeout), because the replaced release is scaled to zero before the ingress
-  controller has moved off it. Fix:
-  [#177](https://github.com/sidhxntt/rudder/pull/177). With #176 and #177,
-  `make verify-kind` passes and the same probes see 0 errors.
-- **Runtime logs and metrics stop for a rolled-back release** (its Instance
-  rows keep the UID of a Pod that scale-down deleted). Fix:
-  [#178](https://github.com/sidhxntt/rudder/pull/178).
+Getting there took four passes. Each found genuine bugs, and every bug has a
+fix PR. The fixes are merged except
+[#183](https://github.com/sidhxntt/rudder/pull/183) (found on the final
+pass). Without #183, a live instance whose recorded Pod was replaced keeps the
+dead UID, so its runtime logs stay empty and the collector warns on every tick.
+The headline regressions found on run 3 (`789db84`) were these:
 
-`make verify-kind-gcs` and `make verify-kind-standalone` pass on `789db84`
-first time.
+- `make verify-kind` failed because a portless worker got a Service on port 0
+  ([#176](https://github.com/sidhxntt/rudder/pull/176)).
+- Every Kubernetes deploy and rollback dropped traffic for 2-5 s, because the
+  replaced release was stopped with no drain
+  ([#177](https://github.com/sidhxntt/rudder/pull/177)).
+- A rolled-back release lost its runtime logs
+  ([#178](https://github.com/sidhxntt/rudder/pull/178)).
 
-## The three runs
+## Final pass (`df945f2`)
+
+`main` at `df945f2` includes #176, #177, #178,
+[#181](https://github.com/sidhxntt/rudder/pull/181) (CLI and web polish) and
+[#182](https://github.com/sidhxntt/rudder/pull/182) (stale rows, persistent
+runtime logs, base-branch PR previews). The coordinator also recorded a
+first-try `make verify-kind` pass on `ca18915`. UTC 08:29-08:45. Host load
+average was 12-18.
+
+| # | Step | Result | Command | Decisive output |
+| --- | --- | --- | --- | --- |
+| 1 | Stack | PASS | `make kind-control-plane` | exit 0; new named volume `rudder_runtimelogs` → `/var/log/rudder/runtime`; `/healthz` `runtime":"kubernetes"` |
+| 2 | Verifier | PASS (first try) | `RUDDER_VERIFY_KIND_TIMEOUT_SECONDS=600 make verify-kind` | 08:30:08-08:35:04Z: `ok: immutable rollback re-pointed the stable Ingress without a rebuild` … `kind end-to-end verification passed: http://web.production.localhost` |
+| 3 | Verifier | PASS (first try) | `make verify-kind-standalone` | 08:35:04-08:36:15Z: `kind standalone verification passed: rudder-0a71117a0173` |
+| 4 | Fleet | PASS | `GET /nodes`; dashboard | `current 4, healthy 4, historical 45`; card `4/4 Kubernetes instances healthy · 45 past not counted`; 4 live Pods on Kind (each app + its CNPG `postgres-1`) |
+| 5 | Stale rows | PASS | `instance` rows by status | August: `live/stopped 9`, `superseded/stopped 18` (the 3 `healthy` and 15 `unreachable` rows are now `stopped`); December: `live/healthy 4`, `superseded/stopped 14`, `failed/stopped 3` |
+| 6 | Private data domains | PASS | `domain` rows of Postgres deployments | `0`; the pre-#174 `d-8258ad930abd.localhost` and `d-8ace4ad05128.localhost` are gone |
+| 7 | Collector warnings | **FAIL (bug, fixed by #183)** | control-plane log | the August warnings are gone; one remains every ~2 s, for the **live** imported app instance `9855265a`, whose recorded Pod `338f708b` was deleted by a rollback before #178. The observer kept the dead UID. |
+| 8 | Runtime logs survive a recreate | PASS | `rudder logs whoami --runtime`, `make kind-control-plane`, read again | the same 2 lines before and after, including `08:02:14 Starting up on port 80` from a Pod deleted long before, which only the volume can still hold; unchanged after two more recreates |
+| 9 | Zero-downtime release on `main` | PASS | 0.1 s probe of the stable URL during `rudder operation request scale whoami --data '{"replicas":1}'` | new release `65980170` (`reason: operations`) live; **0 non-200 of 260** requests |
+| 10 | PR into an untracked base | PASS | real PR #3 (`compose-postgres` ← `e2e-pr-untracked`), signed `opened` | `202 {"environments":[],"detail":"ignored: no production service tracks the pull request's base branch"}`; no comment on PR #3 |
+| 11 | PR into `main` | PASS | real PR #4 (`main` ← `e2e-pr-main`), signed `opened` | `202 {"environments":["dc3be54e…"],"detail":"created"}`, only `pr-4-df3e398a` (the `compose-only` project got none); `http://rudder-e2e-sample.pr-4-df3e398a.localhost` → `200 release pr-main`; 1 App comment, edited to `Rudder PR environment ready for 351ef76`; Postgres has no domain |
+| 12 | Close both | PASS | `gh pr close`, signed `closed` | PR #3 `already absent`; PR #4 `202 destroyed`, redelivery `already absent`, namespace `rudder-dc3be54ead88` `NotFound`, no 500 |
+| 13 | Restore stack | PASS | `make kind-control-plane` | exit 0; unsigned ping `503 webhook_not_configured`; throwaway secret file deleted |
+| 14 | CLI `history` | PASS | `rudder history whoami` (pipe and TTY) | table `ID STATUS COMMIT LABEL CREATED`, `operations` labels, `*` marks the live release |
+| 15 | CLI `status` | PASS | `rudder status` | `whoami · live · 1/1 release containers healthy · (operations re-release)` |
+| 16 | CLI `service create NAME` | PASS | `service create named-by-arg --data '{…}'` and `--repo …` | both services created with the positional name |
+| 17 | Web canvas | PASS | Playwright, panel closed → open → closed | selected node at x=432-656 with the panel at x=865 (standalone and imported); visible again after closing |
+| 18 | Web Operations restore list | PASS | Operations tab | standalone lists 4 stopped releases, not live `65980170`; imported lists 5, not live `e9703f6` |
+| 19 | Web deploy history | PASS | Deploys tab | `operations` label on operation releases; live release first |
+
+The #183 fix: for a live row whose recorded Pod is gone, the observer records a
+ready Pod of the member's own workload (or the CNPG primary). Tests fail
+without it; gate 1547 passed, 2 skipped. It was not run live before this page
+was written.
+
+## The runs
 
 | Run | Code under test | UTC window | Focus |
 | --- | --- | --- | --- |
 | 1 | `main` at `d2bca69` | 05:00–06:30 | Product path with directly created services; verifier retries under host contention |
 | 2 | `main` at `af7ea94`, then `c81af9d` (#167), then `207e739` (#168) | 06:25–06:55 | GitHub App import of a private repository, PR previews, standalone services on `207e739` |
-| 3 (final) | `main` at `789db84` (#167–#174 merged) | 07:24–08:05 | Verifiers, phantom instances, release lifecycle (stop, retain, restore, in-place data operations), import path re-check, CLI, restyled web app |
+| 3 | `main` at `789db84` (#167–#174 merged) | 07:24–08:05 | Verifiers, phantom instances, release lifecycle (stop, retain, restore, in-place data operations), import path re-check, CLI, restyled web app |
+| Final pass | `main` at `df945f2` (#176–#182 merged) | 08:29–08:45 | Verifiers, stale rows, persistent runtime logs, base-branch PR targeting, CLI and web polish |
 
 ## Environment under test
 
@@ -76,7 +114,7 @@ never left it. The pushes, pull requests and App comments are real GitHub
 objects. Afterwards the stack was restored with plain `make kind-control-plane`
 (an unsigned ping then returns `503 webhook_not_configured`).
 
-## Run 3 (final, `789db84`)
+## Run 3 (`789db84`)
 
 ### 1. Control plane
 
@@ -225,48 +263,48 @@ on Kind once #168 landed.
 | 8 | 2 | Portless Compose child released on 8080 | `container_port or 8080` at import preferred over Compose port | [#171](https://github.com/sidhxntt/rudder/pull/171) |
 | 9 | 2 | Fleet counted phantom instances; installations not scoped per user | monitor reset rows to `healthy` without observing the cluster | [#172](https://github.com/sidhxntt/rudder/pull/172) |
 | 10 | 2 | Superseded releases never retired; a backup re-released the app; failed first release left a StatefulSet; private data got pinned domains | Kubernetes release lifecycle | [#174](https://github.com/sidhxntt/rudder/pull/174) |
-| 11 | 3 | `make verify-kind` fails: Service on port 0 for a portless worker (regression from #171) | `services/deploy.py` `_kubernetes_member_port` returned a recorded port of 0 | [#176](https://github.com/sidhxntt/rudder/pull/176) (open) |
-| 12 | 3 | 502 and timeouts for 2–5 s on every Kubernetes deploy and rollback (regression from #174) | `services/release_retention.py` `retire_superseded_releases` scales the replaced release to 0 right after the Ingress patch, with no drain | [#177](https://github.com/sidhxntt/rudder/pull/177) (open) |
-| 13 | 3 | No runtime logs or metrics for a rolled-back release (from #174) | `mark_release_running` kept the Pod UIDs recorded at deploy time; restart creates new Pods | [#178](https://github.com/sidhxntt/rudder/pull/178) (open) |
+| 11 | 3 | `make verify-kind` fails: Service on port 0 for a portless worker (regression from #171) | `services/deploy.py` `_kubernetes_member_port` returned a recorded port of 0 | [#176](https://github.com/sidhxntt/rudder/pull/176) |
+| 12 | 3 | 502 and timeouts for 2–5 s on every Kubernetes deploy and rollback (regression from #174) | `services/release_retention.py` `retire_superseded_releases` scales the replaced release to 0 right after the Ingress patch, with no drain | [#177](https://github.com/sidhxntt/rudder/pull/177) |
+| 13 | 3 | No runtime logs or metrics for a rolled-back release (from #174) | `mark_release_running` kept the Pod UIDs recorded at deploy time; restart creates new Pods | [#178](https://github.com/sidhxntt/rudder/pull/178) |
+| 14 | 3 | Superseded rows from before #174 stayed `healthy`; the collector warned on them every tick; pre-#174 private-data pinned domains remained; runtime logs lost on every recreate; PR into `main` previewed a project tracking another branch | observer read only live releases; no cleanup of existing rows; runtime logs in the container layer; `handle_pull_request` matched only the repository | [#182](https://github.com/sidhxntt/rudder/pull/182) |
+| 15 | 3 | CLI `history` raw JSON, `status` missing the `operations` label for image services, `service create NAME` ignored the name; web canvas hid the selected node behind the panel; Operations listed the live release as a restore target | CLI renderers; canvas fit; restore list filter | [#181](https://github.com/sidhxntt/rudder/pull/181) |
+| 16 | final | A live instance whose recorded Pod was replaced keeps the dead UID: no runtime logs or metrics, collector warns every tick | `services/monitor.py` treated the replacement Pod as healthy but never re-pointed `container_id` | [#183](https://github.com/sidhxntt/rudder/pull/183) (open) |
 
-## Gaps for other owners (not changed here)
+## Remaining gaps
 
-- **Legacy rows are not repaired.** Superseded releases from before #174 kept
-  `healthy` Instance rows; the observer reads only live releases, so three
-  August rows stay `healthy` and the runtime-log collector warns about them on
-  every tick. The imported app's live instance restored before #178 keeps a
-  stale Pod UID until its next deploy or rollback. Pinned `d-…` domains of
-  pre-#174 Postgres releases remain.
-- **Runtime logs live in the container** (`/var/log/rudder/runtime` is not a
-  volume), so every control-plane recreate empties them until the collector
-  catches up.
-- **PR previews ignore the tracked branch.** `handle_pull_request`
-  (`services/environments.py`) clones every production service whose
-  `source_repo` matches, so a PR into `main` also previews a project that
-  imported another branch of the same repository.
-- **CLI:** `history` prints raw JSON even on a terminal; `status` omits the
-  `operations` label for image services; `service create NAME --data …`
-  ignores the positional name (`body.name: Field required`).
-- **Web:** canvas does not re-fit when the panel opens; Operations lists the
-  live release under "Restore immutable release".
+- **#183 is open.** Until it merges, the live imported app keeps a dead Pod
+  UID (no runtime logs, one collector warning every ~2 s). Any later Pod
+  replacement (eviction, node drain, reschedule) leaves the same state.
+- **Runtime logs are ephemeral on managed clusters.** The Compose stacks now
+  use a named volume, but the GKE, EKS and AKS manifests keep runtime logs in
+  the Pod's writable layer, per replica (documented in
+  [configuration: log storage](../configuration.md#log-storage)).
+- **A rollback request returns after the drain** (`RUDDER_DRAIN_SECONDS`,
+  default 10 s) because the replaced release is stopped in the same request.
+- **Leftovers of a failed pre-#174 release:** the old `compose-only` import
+  project still has a never-ready `db-0` StatefulSet (`0/1`). It is not
+  counted in the fleet; deleting that project removes it.
+- **CLI `service create NAME --data '{"image": …}'`** creates the service, but
+  the image key is not shown as its source (`—`); the documented image path
+  was not re-checked.
 
 ## Not proven
 
 - **GKE, EKS and AKS.** Nothing here ran on a cloud cluster; the cloud labels
   in [multi-cloud](../multi-cloud.md) are unchanged.
-- **Real GitHub webhook delivery** to a public endpoint (no tunnel; deliveries
-  were signed locally from real GitHub objects).
-- **GitHub OAuth sign-in** in a browser (needs an interactive GitHub login).
+- **Real GitHub webhook delivery** to a public endpoint (no tunnel). Deliveries
+  were signed locally from real GitHub objects.
+- **GitHub OAuth sign-in** in a browser, headless or not (it needs an
+  interactive GitHub login; a session was minted inside the container instead).
 - **Product database restore** (refused with `422` by design).
-- The fixes in #176, #177 and #178 were verified live only from a local
-  combined branch, not from `main`.
+- **#183 live.** Only its unit tests have run.
 
 ## State left behind
 
-- Kind cluster and Compose stack running on `main` at `789db84`, recreated
+- Kind cluster and Compose stack running on `main` at `df945f2`, recreated
   with plain `make kind-control-plane` (no webhook secret). Web dev server on
   `http://localhost:3000` from the main checkout.
 - Projects `rudder-e2e-sample import` (live `243c79e5`, v4) and `e2e-web-1221`
-  (`whoami` live on `5ba1bf4e`, Postgres live, backups) remain for inspection.
-- Test repository: new commit `e9703f6` on `main`, branch `e2e-pr-final`, PR #2
-  closed with the App's comments.
+  (`whoami` live on `65980170`, Postgres live, backups) remain for inspection.
+- Test repository: commit `e9703f6` on `main`; branches `e2e-pr-final`,
+  `e2e-pr-untracked` and `e2e-pr-main`; PRs #2, #3 and #4 closed.
