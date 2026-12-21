@@ -94,7 +94,7 @@ function CpuDistribution({ samples }: { samples: RuntimeMetric[] }) {
                 }}
               />
             </div>
-            <p className="pt-xxs text-center font-mono text-[10px] leading-tight text-ink-faint">{bucket.label}</p>
+            <p className="pt-xxs text-center font-mono text-[11px] leading-tight text-ink-faint">{bucket.label}</p>
           </div>
         ))}
       </div>
