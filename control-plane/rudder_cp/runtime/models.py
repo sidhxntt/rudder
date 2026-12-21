@@ -47,6 +47,14 @@ class ComposeService:
     # to the release instead of read by this runtime so Kubernetes rendering
     # remains deterministic for an immutable deployment candidate.
     operations: Mapping[str, Any] = field(default_factory=dict)
+    # A stateless member's own Service is release-qualified (``web-1a2b3c4d``)
+    # so an old release keeps serving until the candidate is ready. When this
+    # is set, the runtime also renders a stable private Service named after the
+    # member (``web``) and moves its selector to the candidate only after
+    # readiness, exactly like a public route. Other services in the
+    # environment namespace then reach the member by its plain name. Stateful
+    # members already use their plain name and ignore this flag.
+    stable_alias: bool = False
 
 
 @dataclass(frozen=True, slots=True)

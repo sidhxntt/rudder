@@ -216,6 +216,9 @@ class ServiceSpec:
     # A managed database's stable Rudder service is an alias to the operator's
     # endpoint rather than a selector for a Rudder-owned Pod.
     external_name: str | None = None
+    # An explicit Pod selector replaces ``rudder.workload``: a CloudNativePG
+    # member's stable name selects the operator's primary (or replica) Pods.
+    selector: Mapping[str, str] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -275,6 +278,10 @@ class KubernetesReleaseResult:
     # the candidate as live.  Keeping the intent in the result lets callers
     # make that external handoff the last step of their persistence saga.
     public_routes: tuple[PublicRouteSpec, ...] = ()
+    # Stable private Services (``ComposeService.stable_alias``) follow the same
+    # rule: they are moved to the candidate only after readiness, by
+    # ``KubernetesRuntime.promote_stable_services``.
+    stable_services: tuple[ServiceSpec, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -386,6 +393,8 @@ class KubernetesApi(Protocol):
     async def promote_public_service(self, namespace: str, spec: PublicRouteSpec) -> None: ...
 
     async def delete_release(self, namespace: str, release_id: str) -> None: ...
+
+    async def delete_service_resources(self, namespace: str, member_name: str) -> None: ...
 
 
 class BackupIdentityBroker(Protocol):
@@ -548,14 +557,21 @@ class KubernetesRuntime:
                     await progress(
                         f"kubernetes: creating private primary endpoint for {member.name}\n"
                     )
+                    # The member's plain name selects the operator's primary
+                    # Pods directly. An ExternalName alias to ``<name>-rw``
+                    # does not work: cluster DNS answers it with a CNAME to the
+                    # bare, unqualified ``<name>-rw.``, which never resolves.
                     await self.api.apply_service(
                         release.namespace,
                         ServiceSpec(
                             name=resource_name,
                             workload_name=resource_name,
-                            port=member.port,
+                            port=member.port or 5432,
                             labels=member_labels,
-                            external_name=f"{resource_name}-rw",
+                            selector={
+                                "cnpg.io/cluster": resource_name,
+                                "cnpg.io/instanceRole": "primary",
+                            },
                         ),
                     )
                     await self.api.apply_service(
@@ -563,9 +579,12 @@ class KubernetesRuntime:
                         ServiceSpec(
                             name=dns_label(f"{resource_name}-read"),
                             workload_name=resource_name,
-                            port=member.port,
+                            port=member.port or 5432,
                             labels=member_labels,
-                            external_name=f"{resource_name}-ro",
+                            selector={
+                                "cnpg.io/cluster": resource_name,
+                                "cnpg.io/instanceRole": "replica",
+                            },
                         ),
                     )
                     member_observed["read_replicas"] = {
@@ -903,7 +922,29 @@ class KubernetesRuntime:
                         certificate_issuer=self.settings.certificate_issuer or None,
                     )
                     public_routes.append(permanent_route)
+            stable_services: list[ServiceSpec] = []
+            for member, workload in workloads:
+                if (
+                    not member.stable_alias
+                    or member.stateful
+                    or member.port is None
+                    or isinstance(workload, CloudNativePostgresSpec)
+                ):
+                    continue
+                stable_services.append(
+                    ServiceSpec(
+                        name=dns_label(member.name),
+                        workload_name=workload.name,
+                        port=member.port,
+                        labels={**workload.labels, "rudder.alias": dns_label(member.name)},
+                    )
+                )
             if promote_public_routes:
+                await self.promote_stable_services(
+                    release.namespace,
+                    tuple(stable_services),
+                    on_progress=on_progress,
+                )
                 await self.promote_public_routes(
                     release.namespace,
                     tuple(public_routes),
@@ -914,6 +955,7 @@ class KubernetesRuntime:
                 public_hosts=public_hosts,
                 operation_observed=operation_observed,
                 public_routes=tuple(public_routes),
+                stable_services=tuple(stable_services),
             )
         except Exception as original_error:
             # Candidate resources all carry a unique release label.  Removing
@@ -928,6 +970,21 @@ class KubernetesRuntime:
                     f"{cleanup_error}"
                 ) from original_error
             raise
+
+    async def promote_stable_services(
+        self,
+        namespace: str,
+        services: tuple[ServiceSpec, ...],
+        *,
+        on_progress: Callable[[str], Awaitable[None]] | None = None,
+    ) -> None:
+        """Point each member's plain private name at the already-ready candidate."""
+        for spec in services:
+            await self.api.apply_service(namespace, spec)
+            if on_progress is not None:
+                await on_progress(
+                    f"kubernetes: private name {spec.name} now selects {spec.workload_name}\n"
+                )
 
     async def promote_public_routes(
         self,
@@ -954,6 +1011,15 @@ class KubernetesRuntime:
 
 def _int(value: object, default: int) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) else default
+
+
+async def _ignore_not_found(call: Awaitable[object]) -> None:
+    """Await a delete; an object that is already gone is the desired state."""
+    try:
+        await call
+    except ApiException as exc:
+        if exc.status != 404:
+            raise
 
 
 def _static_backup_secret_name(cluster_name: str) -> str:
@@ -1553,6 +1619,8 @@ class AsyncKubernetesApi:
         )
         if spec.external_name:
             service_spec.external_name = spec.external_name
+        elif spec.selector:
+            service_spec.selector = dict(spec.selector)
         else:
             service_spec.selector = {"rudder.workload": spec.workload_name}
         body = client.V1Service(
@@ -2445,6 +2513,86 @@ class AsyncKubernetesApi:
         await self.networking.delete_collection_namespaced_ingress(
             namespace, label_selector=selector, body=delete_options
         )
+
+    async def delete_service_resources(self, namespace: str, member_name: str) -> None:
+        """Remove every release of one member when its Rudder service is deleted.
+
+        Every object Rudder renders for a member carries ``rudder.service``
+        (the member's DNS label), across all of its immutable releases and
+        its stable route and private name. The environment's namespace,
+        guardrails and other members are untouched. PersistentVolumeClaims
+        are retained exactly as in ``delete_release``: the control plane has
+        no PVC delete grant, and only namespace (environment) deletion or an
+        audited break-glass action removes stored data. A CloudNativePG
+        Cluster owns its own PVCs, so deleting the Cluster lets the operator
+        clean them up.
+        """
+        label = dns_label(member_name)
+        selector = f"rudder.service={label}"
+        delete_options = client.V1DeleteOptions(propagation_policy="Background")
+        for delete_collection in (
+            self.apps.delete_collection_namespaced_deployment,
+            self.apps.delete_collection_namespaced_stateful_set,
+            self.autoscaling.delete_collection_namespaced_horizontal_pod_autoscaler,
+            self.policy.delete_collection_namespaced_pod_disruption_budget,
+            self.batch.delete_collection_namespaced_job,
+            self.batch.delete_collection_namespaced_cron_job,
+            self.core.delete_collection_namespaced_service,
+            self.core.delete_collection_namespaced_secret,
+        ):
+            await delete_collection(namespace, label_selector=selector, body=delete_options)
+        # The reconciler role grants ``delete`` but not ``deletecollection``
+        # on these kinds, so list by label and delete by name.
+        ingresses = await self.networking.list_namespaced_ingress(
+            namespace, label_selector=selector
+        )
+        # The stable route is also removed by name: an older rollback could
+        # have re-labelled it.
+        ingress_names = {dns_label(f"route-{member_name}")} | {
+            ingress.metadata.name for ingress in ingresses.items or []
+        }
+        for ingress_name in sorted(ingress_names):
+            await _ignore_not_found(
+                self.networking.delete_namespaced_ingress(
+                    ingress_name, namespace, body=delete_options
+                )
+            )
+        policies = await self.networking.list_namespaced_network_policy(
+            namespace, label_selector=selector
+        )
+        for policy in policies.items or []:
+            await _ignore_not_found(
+                self.networking.delete_namespaced_network_policy(
+                    policy.metadata.name, namespace, body=delete_options
+                )
+            )
+        for plural in ("scheduledbackups", "clusters"):
+            try:
+                listed = await self.custom.list_namespaced_custom_object(
+                    group="postgresql.cnpg.io",
+                    version="v1",
+                    namespace=namespace,
+                    plural=plural,
+                    label_selector=selector,
+                )
+            except ApiException as exc:
+                # No CloudNativePG CRDs installed: nothing of this kind exists.
+                if exc.status == 404:
+                    continue
+                raise
+            for item in listed.get("items", []) if isinstance(listed, dict) else []:
+                name = (item.get("metadata") or {}).get("name")
+                if not name:
+                    continue
+                await _ignore_not_found(
+                    self.custom.delete_namespaced_custom_object(
+                        group="postgresql.cnpg.io",
+                        version="v1",
+                        namespace=namespace,
+                        plural=plural,
+                        name=name,
+                    )
+                )
 
     async def close(self) -> None:
         """Release the shared async client session opened from kubeconfig."""

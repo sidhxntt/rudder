@@ -125,13 +125,26 @@ export function renderCliError(error: unknown, json: boolean): void {
   if (json) console.error(JSON.stringify(toErrorEnvelope(error)));
   else fail(humanErrorMessage(error));
 }
+/** 422 codes for a service the Kubernetes runtime cannot release. */
+const KUBERNETES_RELEASE_REFUSALS: ReadonlySet<string> = new Set([
+  "kubernetes_managed_by_import",
+  "kubernetes_service_name_conflict",
+  "kubernetes_image_not_allowed",
+  "kubernetes_requires_import",
+]);
 /** A 401 means the saved session or RUDDER_TOKEN is missing, expired, or signed with a rotated key. */
 export function humanErrorMessage(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
   if (error instanceof ApiError && error.status === 401) return `${message} Run \`rudder login\`, or set a valid RUDDER_TOKEN for automation.`;
-  // The Kubernetes runtime releases GitHub-imported service graphs only; nothing was queued.
-  if (error instanceof ApiError && isRecord(error.detail) && error.detail.code === "kubernetes_requires_import") {
-    return `Not deployable on the Kubernetes runtime. ${message} In the terminal, run \`rudder\` and choose "Create new from GitHub" to import the repository.`;
+  // The Kubernetes runtime releases imported graphs and directly created
+  // services alike; these refusals are the cases it cannot release, and
+  // nothing was queued. The server message says what to change.
+  if (error instanceof ApiError && isRecord(error.detail) && typeof error.detail.code === "string" && KUBERNETES_RELEASE_REFUSALS.has(error.detail.code)) {
+    if (error.detail.code === "kubernetes_requires_import") {
+      // A control plane from before standalone Kubernetes services.
+      return `Not deployable on the Kubernetes runtime. ${message} Upgrade the control plane, or in the terminal run \`rudder\` and choose "Create new from GitHub" to import the repository.`;
+    }
+    return `Not deployable on the Kubernetes runtime. ${message}`;
   }
   return message;
 }

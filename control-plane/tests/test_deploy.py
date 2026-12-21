@@ -421,66 +421,6 @@ async def test_imported_kubernetes_uses_cnpg_only_for_catalog_managed_postgres(
     assert "postgres" not in {value for name, value in api.calls if name == "workload"}
 
 
-async def test_kubernetes_runtime_refuses_a_service_that_was_not_imported(
-    engine, service, settings
-):
-    """A directly created service must never fall back to the Docker agent.
-
-    On Kind the fallback reached a node agent that is not part of the cluster,
-    so the service would have run outside its namespace and NetworkPolicy.
-    """
-    from rudder_cp.logs.store import BuildLogStore
-    from rudder_cp.services.deploy import KUBERNETES_REQUIRES_IMPORT_MESSAGE
-
-    settings.runtime = "kubernetes"
-    agent = FakeAgent()
-    builds: list[object] = []
-
-    async def recording_builder(request, store, settings):
-        builds.append(request)
-        return await _ok_builder(request, store, settings)
-
-    store = BuildLogStore(settings.build_log_dir)
-    outcome = await _run(
-        engine, _queue(engine, service.id), agent, settings, recording_builder, store=store
-    )
-
-    assert outcome.status is DeploymentStatus.FAILED
-    assert outcome.detail == KUBERNETES_REQUIRES_IMPORT_MESSAGE
-    assert builds == []
-    assert agent.created == []
-    with Session(engine) as session:
-        failed = session.get(Deployment, outcome.deployment_id)
-        assert failed is not None
-        assert failed.error_message == KUBERNETES_REQUIRES_IMPORT_MESSAGE
-        assert failed.image_tag is None
-        assert session.exec(select(Instance)).all() == []
-    assert KUBERNETES_REQUIRES_IMPORT_MESSAGE in store.path_for(outcome.deployment_id).read_text()
-
-
-async def test_kubernetes_runtime_refuses_a_managed_template_that_was_not_imported(
-    engine, service, settings
-):
-    """A database template created with ``service template`` is refused too."""
-    with Session(engine) as session:
-        managed = session.get(Service, service.id)
-        assert managed is not None
-        managed.name = "postgres"
-        managed.source_repo = None
-        managed.build_config = {"managed_image": "postgres:16-alpine"}
-        session.add(managed)
-        session.commit()
-    settings.runtime = "kubernetes"
-    agent = FakeAgent()
-
-    outcome = await _run(engine, _queue(engine, service.id), agent, settings, _ok_builder)
-
-    assert outcome.status is DeploymentStatus.FAILED
-    assert outcome.detail is not None
-    assert "GitHub-imported service graphs only" in outcome.detail
-    assert agent.created == []
-
-
 def _use_kubernetes_api(monkeypatch, *apis: FakeKubernetesApi) -> None:
     pending = list(apis)
 

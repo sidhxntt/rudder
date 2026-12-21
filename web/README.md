@@ -81,10 +81,15 @@ rather than "Following".
   built), or a reviewed database (`POST
   /environments/{id}/database-templates/postgres|redis|mysql`). These are the
   CLI's `service create` and `service template`. Adding never deploys.
-- **Kubernetes runtime.** That runtime releases GitHub-imported service graphs
-  only. When `GET /platform/runtime` reports `runtime: "kubernetes"`, the add
-  panel says so before anything is created, and a refused deploy (`422
-  kubernetes_requires_import`) is shown under the Deploy button with the
+- **Kubernetes runtime.** That runtime releases directly created services as
+  well as GitHub-imported graphs. When `GET /platform/runtime` reports
+  `runtime: "kubernetes"`, the add panel (`KubernetesRuntimeNotice`) says the
+  service will run in the environment's namespace, reachable by name from the
+  other services there, and on GKE, EKS or AKS that a Docker image must be an
+  immutable registry digest. A deploy the runtime cannot release (`422
+  kubernetes_managed_by_import`, `kubernetes_service_name_conflict`,
+  `kubernetes_image_not_allowed`, or an older control plane's
+  `kubernetes_requires_import`) is shown under the Deploy button with the
   server's reason instead of a generic "deploy request failed".
 
 ## Environment names

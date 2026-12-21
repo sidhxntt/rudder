@@ -27,6 +27,7 @@ from rudder_cp.models import (
     ServiceOperationsState,
 )
 from rudder_cp.models.base import utc_now
+from rudder_cp.services.kubernetes_releases import is_standalone
 from rudder_cp.services.operation_capabilities import reconcile_blocker
 from rudder_cp.services.rollbacks import restore_immutable_deployment
 
@@ -157,12 +158,16 @@ async def reconcile_pending_rollbacks(session: Session, *, settings: Settings) -
     return completed
 
 
-def queue_pending_operation_reconciliations(session: Session) -> list[UUID]:
-    """Queue one immutable-image release per imported application.
+def queue_pending_operation_reconciliations(
+    session: Session, *, settings: Settings | None = None
+) -> list[UUID]:
+    """Queue one immutable-image release per release owner with pending intent.
 
-    Child services share their import's app deployment.  Coalescing pending
-    intent by app prevents three edits (for example scale + resources + HPA)
-    from producing three source builds or competing candidate releases.
+    Imported graph members share their import's app deployment.  Coalescing
+    pending intent by owner prevents three edits (for example scale +
+    resources + HPA) from producing three source builds or competing
+    candidate releases. On the Kubernetes runtime a standalone service is its
+    own release owner; the Docker runtime does not apply operations to it.
     """
     states = session.exec(
         select(ServiceOperationsState).where(ServiceOperationsState.pending_reconciliation.is_(True))
@@ -170,15 +175,10 @@ def queue_pending_operation_reconciliations(session: Session) -> list[UUID]:
     queued: list[UUID] = []
     seen_apps: set[UUID] = set()
     for state in states:
-        mapping = session.exec(
-            select(GitHubImportService).where(GitHubImportService.service_id == state.service_id)
-        ).first()
-        if mapping is None:
+        owner_id = _release_owner(session, state.service_id, settings=settings)
+        if owner_id is None or owner_id in seen_apps:
             continue
-        imported = session.get(GitHubImport, mapping.github_import_id)
-        if imported is None or imported.app_service_id in seen_apps:
-            continue
-        seen_apps.add(imported.app_service_id)
+        seen_apps.add(owner_id)
 
         # Rollbacks move the existing live pointer and are handled above. They
         # must never become a new candidate deployment.
@@ -196,7 +196,7 @@ def queue_pending_operation_reconciliations(session: Session) -> list[UUID]:
 
         in_flight = session.exec(
             select(Deployment).where(
-                Deployment.service_id == imported.app_service_id,
+                Deployment.service_id == owner_id,
                 Deployment.status.in_(  # type: ignore[attr-defined]
                     [DeploymentStatus.QUEUED, DeploymentStatus.BUILDING, DeploymentStatus.DEPLOYING]
                 ),
@@ -207,7 +207,7 @@ def queue_pending_operation_reconciliations(session: Session) -> list[UUID]:
         source = session.exec(
             select(Deployment)
             .where(
-                Deployment.service_id == imported.app_service_id,
+                Deployment.service_id == owner_id,
                 Deployment.status == DeploymentStatus.LIVE,
                 Deployment.image_tag.is_not(None),  # type: ignore[union-attr]
             )
@@ -218,7 +218,7 @@ def queue_pending_operation_reconciliations(session: Session) -> list[UUID]:
             # the user performs the first source deployment.
             continue
         candidate = Deployment(
-            service_id=imported.app_service_id,
+            service_id=owner_id,
             status=DeploymentStatus.QUEUED,
             image_tag=source.image_tag,
             commit_sha=source.commit_sha,
@@ -229,3 +229,21 @@ def queue_pending_operation_reconciliations(session: Session) -> list[UUID]:
     if queued:
         session.commit()
     return queued
+
+
+def _release_owner(
+    session: Session, service_id: UUID, *, settings: Settings | None
+) -> UUID | None:
+    """The service whose deployment releases ``service_id``'s pending intent."""
+    mapping = session.exec(
+        select(GitHubImportService).where(GitHubImportService.service_id == service_id)
+    ).first()
+    if mapping is not None:
+        imported = session.get(GitHubImport, mapping.github_import_id)
+        return imported.app_service_id if imported is not None else None
+    if settings is None or settings.runtime != "kubernetes":
+        return None
+    service = session.get(Service, service_id)
+    if service is None or not is_standalone(session, service):
+        return None
+    return service.id
