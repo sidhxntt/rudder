@@ -18,6 +18,7 @@ import { Operations } from "./operations";
 import { Analytics } from "./analytics";
 import { ServiceSettings } from "./service-settings";
 import { AdvisorSurface } from "./advisor-surface";
+import { CloseIcon } from "@/components/ui/close-icon";
 
 export type ServiceTab = "logs" | "runtime-logs" | "variables" | "deploys" | "operations" | "analytics" | "service-settings" | "advisor";
 
@@ -57,7 +58,7 @@ export function ServiceTabs({
           aria-controls={`${entry.id}-panel`}
           onClick={() => onTabChange(entry.id)}
           className={[
-            "-mb-px shrink-0 border-b py-sm text-micro transition-colors outline-none focus-visible:border-accent focus-visible:text-ink",
+            "-mb-px shrink-0 border-b-2 py-sm text-micro transition-colors duration-150 ease-out focus-visible:text-ink",
             tab === entry.id
               ? "border-ink text-ink"
               : "border-transparent text-ink-mute hover:text-ink-secondary",
@@ -177,12 +178,12 @@ export function DetailPanel({
                 className="h-8 min-w-0 font-sans text-heading-md"
               />
             ) : (
-              <h2 className="min-w-0 truncate text-heading-md text-ink">
+              <h2 className="rd-serif-sm min-w-0 truncate text-heading-lg text-ink">
                 <button
                   type="button"
                   onDoubleClick={() => setEditingName(true)}
                   title="Double-click to rename service"
-                  className="truncate text-left outline-none hover:text-accent focus-visible:text-accent"
+                  className="truncate rounded-xs text-left transition-colors duration-150 ease-out hover:text-ink-secondary"
                 >
                   {service.name}
                 </button>
@@ -227,9 +228,9 @@ export function DetailPanel({
           type="button"
           onClick={onClose}
           aria-label="Close panel"
-          className="shrink-0 rounded-xs px-xs py-xxs text-micro text-ink-faint hover:text-ink"
+          className="grid h-7 w-7 shrink-0 place-items-center rounded-full text-ink-mute transition-colors duration-150 ease-out hover:bg-surface-raised hover:text-ink"
         >
-          ✕
+          <CloseIcon />
         </button>
       </div>
 

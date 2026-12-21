@@ -122,8 +122,7 @@ export default function WorkspacePage() {
       <div className="mx-auto w-full max-w-6xl px-xl py-xxl sm:px-xxl sm:py-xxl lg:py-huge">
         <header className="grid gap-xxl border-b border-hairline pb-xxl lg:grid-cols-12 lg:items-end">
           <div className="lg:col-span-7">
-            <p className="font-mono text-micro uppercase tracking-widest text-accent">Rudder workspace</p>
-            <h1 id="workspace-title" className="mt-md max-w-2xl text-display-lg text-ink">
+            <h1 id="workspace-title" className="rd-serif max-w-2xl text-display-lg text-ink">
               {isReturning ? `Good to have you back, ${userName}.` : "Your deployment control plane starts here."}
             </h1>
             <p className="mt-lg max-w-2xl text-body text-ink-secondary">
@@ -137,19 +136,19 @@ export default function WorkspacePage() {
             <h2 id="workspace-overview-title" className="text-heading-md text-ink">Workspace overview</h2>
             <dl className="mt-lg grid grid-cols-2 gap-x-xl border-t border-hairline pt-lg">
               <div>
-                <dt className="font-mono text-micro uppercase tracking-wide text-ink-faint">Projects</dt>
+                <dt className="rd-label text-ink-faint">Projects</dt>
                 <dd className="mt-xs text-heading-lg text-ink">
                   {projects.isPending ? "—" : `${projectList.length} project${projectList.length === 1 ? "" : "s"}`}
                 </dd>
               </div>
               <div>
-                <dt className="font-mono text-micro uppercase tracking-wide text-ink-faint">Runtime fleet</dt>
+                <dt className="rd-label text-ink-faint">Runtime fleet</dt>
                 <dd className="mt-xs flex items-center gap-sm text-heading-lg text-ink">
                   {nodes.isPending ? "—" : <><SignalDot healthy={healthyNodeCount > 0} />{`${healthyNodeCount} healthy node${healthyNodeCount === 1 ? "" : "s"}`}</>}
                 </dd>
               </div>
               <div className="col-span-2 mt-lg border-t border-hairline pt-lg">
-                <dt className="font-mono text-micro uppercase tracking-wide text-ink-faint">Runtime target</dt>
+                <dt className="rd-label text-ink-faint">Runtime target</dt>
                 <dd className="mt-xs">
                   <RuntimeBadge detailed />
                 </dd>
@@ -165,7 +164,7 @@ export default function WorkspacePage() {
                 <GitHubMark />
               </div>
               <div>
-                <h2 id="import-title" className="text-heading-lg text-ink">Bring in a repository</h2>
+                <h2 id="import-title" className="rd-serif-sm text-heading-lg text-ink">Bring in a repository</h2>
                 <p className="mt-xs max-w-2xl text-caption text-ink-mute">
                   Choose a branch, inspect its release, then deploy the application and any private Compose dependencies from one place.
                 </p>
@@ -174,14 +173,13 @@ export default function WorkspacePage() {
             <div className="lg:col-span-4 lg:justify-self-end">
               <GitHubImportDialog
                 triggerLabel="Import from GitHub"
-                triggerClassName="inline-flex min-h-11 items-center justify-center gap-sm rounded-sm bg-accent px-lg py-md text-button font-medium text-on-accent transition-colors hover:bg-accent-deep"
               />
             </div>
           </div>
           <div className="grid border-t border-hairline sm:grid-cols-3">
             {["Choose source", "Review release", "Deploy with evidence"].map((step, index) => (
               <div key={step} className="flex items-baseline gap-sm px-xl py-md sm:border-r sm:border-hairline last:sm:border-r-0">
-                <span className="font-mono text-micro text-accent">0{index + 1}</span>
+                <span className="font-mono text-micro text-ink-faint">0{index + 1}</span>
                 <p className="text-caption text-ink-secondary">{step}</p>
               </div>
             ))}
@@ -192,7 +190,7 @@ export default function WorkspacePage() {
           <section aria-labelledby="projects-title" className="lg:col-span-8 lg:pr-xxl">
             <div className="flex items-end justify-between gap-lg border-b border-hairline pb-md">
               <div>
-                <h2 id="projects-title" className="text-heading-lg text-ink">Project inventory</h2>
+                <h2 id="projects-title" className="rd-serif-sm text-heading-lg text-ink">Project inventory</h2>
                 <p className="mt-xxs text-caption text-ink-mute">Open a project to inspect its environments and service topology.</p>
               </div>
               <div className="flex shrink-0 items-center gap-md">
@@ -205,7 +203,7 @@ export default function WorkspacePage() {
             {projects.isError ? (
               <div className="flex flex-col gap-md py-xxl sm:flex-row sm:items-center sm:justify-between">
                 <p className="text-caption text-status-failed">Could not load projects. Check the control plane, then try again.</p>
-                <button type="button" onClick={() => void projects.refetch()} className="w-fit rounded-sm border border-hairline-strong px-md py-sm text-caption text-ink hover:border-accent hover:text-accent">Try again</button>
+                <button type="button" onClick={() => void projects.refetch()} className="rd-btn rd-btn-secondary h-8 w-fit px-md">Try again</button>
               </div>
             ) : null}
             {projects.isSuccess && projectList.length === 0 ? (
@@ -218,7 +216,7 @@ export default function WorkspacePage() {
               <ul className="divide-y divide-hairline">
                 {projectList.map((project, index) => (
                   <li key={project.id}>
-                    <Link href={`/projects/${project.id}`} aria-label={`Open ${project.name} project`} className="group grid grid-cols-[auto_1fr_auto] items-center gap-lg py-lg text-ink transition-colors hover:text-accent">
+                    <Link href={`/projects/${project.id}`} aria-label={`Open ${project.name} project`} className="group -mx-sm grid grid-cols-[auto_1fr_auto] items-center gap-lg rounded-sm px-sm py-lg text-ink transition-colors duration-150 ease-out hover:bg-surface-raised">
                       <span className="font-mono text-micro text-ink-faint">{String(index + 1).padStart(2, "0")}</span>
                       <span className="min-w-0">
                         <span className="block truncate text-button">{project.name}</span>
@@ -235,7 +233,7 @@ export default function WorkspacePage() {
           <section aria-labelledby="activity-title" className="border-t border-hairline pt-xl lg:col-span-4 lg:border-l lg:border-t-0 lg:pl-xxl lg:pt-0">
             <div className="flex items-end justify-between gap-lg border-b border-hairline pb-md">
               <div>
-                <h2 id="activity-title" className="text-heading-lg text-ink">Recent activity</h2>
+                <h2 id="activity-title" className="rd-serif-sm text-heading-lg text-ink">Recent activity</h2>
                 <p className="mt-xxs text-caption text-ink-mute">Recorded by this workspace.</p>
               </div>
               {recentEvents.length ? <span className="font-mono text-micro text-ink-faint">{recentEvents.length} latest</span> : null}
@@ -259,7 +257,7 @@ export default function WorkspacePage() {
         <section aria-labelledby="fleet-title" className="mt-xxl border-t border-hairline pt-xl">
           <div className="flex items-end justify-between gap-lg border-b border-hairline pb-md">
             <div>
-              <h2 id="fleet-title" className="text-heading-lg text-ink">Fleet</h2>
+              <h2 id="fleet-title" className="rd-serif-sm text-heading-lg text-ink">Fleet</h2>
               <p className="mt-xxs text-caption text-ink-mute">
                 {kubernetesFleet
                   ? "Agents registered with this control plane. Workloads run as Pods in the Kubernetes cluster."
@@ -272,7 +270,7 @@ export default function WorkspacePage() {
           {nodes.isError ? (
             <div className="flex flex-col gap-md py-xxl sm:flex-row sm:items-center sm:justify-between">
               <p className="text-caption text-status-failed">Could not load nodes. Check the control plane, then try again.</p>
-              <button type="button" onClick={() => void nodes.refetch()} className="w-fit rounded-sm border border-hairline-strong px-md py-sm text-caption text-ink hover:border-accent hover:text-accent">Try again</button>
+              <button type="button" onClick={() => void nodes.refetch()} className="rd-btn rd-btn-secondary h-8 w-fit px-md">Try again</button>
             </div>
           ) : null}
           {nodes.isSuccess && nodeList.length === 0 ? <p className="py-xxl text-caption text-ink-mute">No nodes yet. Once an agent registers, it will appear here.</p> : null}

@@ -35,8 +35,8 @@ export function AdvisorSurface({ environmentId }: { environmentId: string }) {
   }
 
   return <div className="rd-scroll min-h-0 flex-1 overflow-auto p-lg">
-    <section className="border border-dashed border-accent/50 bg-accent/5 p-md">
-      <p className="font-mono text-micro uppercase tracking-wide text-accent">Advisor · propose only</p>
+    <section className="rounded-md border border-dashed border-accent/50 bg-accent/5 p-md">
+      <p className="rd-label text-accent">Advisor · propose only</p>
       <p className="mt-xs text-caption text-ink-secondary">Ghost nodes are suggestions, not deployed resources. Each acceptance is separate.</p>
       <div className="mt-md flex gap-sm">
         <Input
@@ -58,7 +58,7 @@ export function AdvisorSurface({ environmentId }: { environmentId: string }) {
     </section>
     {message ? <p className="mt-md text-micro text-ink-mute">{message}</p> : null}
     <div className="mt-md grid gap-sm sm:grid-cols-2">
-      {proposal?.items.map((item) => <article key={item.id} className="border border-dashed border-ink-faint/50 bg-surface-soft p-md opacity-80"><p className="font-mono text-micro text-ink-faint">ghost · {item.kind}</p><p className="mt-xs text-caption text-ink">{item.id.replace(/^[^:]+:/, "")}</p><pre className="mt-xs overflow-auto text-micro text-ink-mute">{JSON.stringify(item.payload, null, 2)}</pre>{item.kind === "variable" ? <label className="mt-sm block text-micro text-ink-secondary">Target service for {String(item.payload.key ?? item.id)}<select aria-label={`Target service for ${String(item.payload.key ?? item.id)}`} value={variableTargets[item.id] ?? ""} onChange={(event) => setVariableTargets((current) => ({ ...current, [item.id]: event.target.value }))} className="mt-xxs block w-full border border-hairline-strong bg-surface-inset px-sm py-xs font-mono text-micro text-ink"><option value="">Choose service</option>{(services.data ?? []).map((service) => <option key={service.id} value={service.id}>{service.name}</option>)}</select></label> : null}<button type="button" onClick={() => void accept(item)} className="mt-sm text-micro text-accent underline">Accept this item</button></article>)}
+      {proposal?.items.map((item) => <article key={item.id} className="rounded-md border border-dashed border-ink-faint/50 bg-surface-soft p-md"><p className="font-mono text-micro text-ink-faint">ghost · {item.kind}</p><p className="mt-xs text-caption text-ink">{item.id.replace(/^[^:]+:/, "")}</p><pre className="mt-xs overflow-auto text-micro text-ink-mute">{JSON.stringify(item.payload, null, 2)}</pre>{item.kind === "variable" ? <label className="mt-sm block text-micro text-ink-secondary">Target service for {String(item.payload.key ?? item.id)}<select aria-label={`Target service for ${String(item.payload.key ?? item.id)}`} value={variableTargets[item.id] ?? ""} onChange={(event) => setVariableTargets((current) => ({ ...current, [item.id]: event.target.value }))} className="mt-xxs block w-full border border-hairline-strong bg-surface-inset px-sm py-xs font-mono text-micro text-ink"><option value="">Choose service</option>{(services.data ?? []).map((service) => <option key={service.id} value={service.id}>{service.name}</option>)}</select></label> : null}<button type="button" onClick={() => void accept(item)} className="mt-sm text-micro text-accent underline">Accept this item</button></article>)}
     </div>
   </div>;
 }

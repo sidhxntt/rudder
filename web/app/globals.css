@@ -1,6 +1,6 @@
 /* `styles/tokens.css` is imported ahead of this file in app/layout.tsx, so the
    custom properties below are already declared by the time Tailwind's output
-   references them. */
+   references them. DESIGN.md documents every token and component here. */
 
 @tailwind base;
 @tailwind components;
@@ -12,23 +12,28 @@
     height: 100%;
   }
 
+  html {
+    color-scheme: dark;
+  }
+
   body {
     background-color: var(--rd-surface);
     color: var(--rd-text);
     font-family: var(--rd-font-sans);
-    /* Console density: 13px base, not the 16px marketing body. */
+    /* Console density: 13px base, not the 15-17px homepage body. */
     font-size: var(--rd-text-caption);
     line-height: 1.45;
+    letter-spacing: 0.004em;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
 
-  /* Weight never above 500 for display (D5). */
   h1,
   h2,
   h3,
   h4 {
     font-weight: var(--rd-weight-display);
+    text-wrap: balance;
   }
 
   ::selection {
@@ -36,14 +41,31 @@
     color: var(--rd-on-accent);
   }
 
+  input,
+  textarea {
+    caret-color: var(--rd-accent);
+  }
+
+  /* The homepage's focus: a white ring, clear of the control. */
   *:focus-visible {
-    outline: 1px solid var(--rd-accent);
-    outline-offset: 1px;
+    outline: 2px solid var(--rd-focus);
+    outline-offset: 2px;
+  }
+
+  /* Numerals in data line up. */
+  table,
+  time,
+  dd {
+    font-variant-numeric: tabular-nums;
+  }
+
+  a {
+    text-underline-offset: 3px;
   }
 }
 
 @layer components {
-  /* Scrollbars, dark shell. */
+  /* Scrollbars, dusk shell. */
   .rd-scroll {
     scrollbar-width: thin;
     scrollbar-color: var(--rd-hairline-strong) transparent;
@@ -59,28 +81,124 @@
   .rd-scroll::-webkit-scrollbar-track {
     background: transparent;
   }
+
+  /* Page and dialog headlines share the homepage's face: Fraunces, upright.
+     Light at display sizes; regular at dialog sizes, where 300 gets thin. */
+  .rd-serif {
+    font-family: var(--rd-font-serif);
+    font-weight: 300;
+    font-optical-sizing: auto;
+    letter-spacing: -0.02em;
+  }
+  .rd-serif-sm {
+    font-family: var(--rd-font-serif);
+    font-weight: 400;
+    font-optical-sizing: auto;
+    letter-spacing: -0.012em;
+  }
+
+  /* Small uppercase labels, as the hero window's sidebar headings. */
+  .rd-label {
+    font-size: var(--rd-text-micro);
+    line-height: 1.45;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+  }
+
+  /* Buttons: the homepage's pills, sized for a dense console.
+     Primary is the white pill; secondary is the smoked pill. */
+  .rd-btn {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    gap: var(--rd-space-xs);
+    border: 1px solid transparent;
+    border-radius: var(--rd-radius-full);
+    font-weight: 500;
+    font-size: var(--rd-text-button);
+    line-height: 1;
+    letter-spacing: -0.005em;
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+      background-color var(--rd-duration-fast) var(--rd-ease-out),
+      border-color var(--rd-duration-fast) var(--rd-ease-out),
+      color var(--rd-duration-fast) var(--rd-ease-out),
+      transform var(--rd-duration) var(--rd-ease-out);
+  }
+  .rd-btn:active:not(:disabled) {
+    transform: scale(0.97);
+  }
+  .rd-btn:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+  }
+  .rd-btn-primary {
+    background-color: var(--rd-action);
+    color: var(--rd-on-action);
+    box-shadow: var(--rd-elev-1);
+  }
+  .rd-btn-primary:hover:not(:disabled) {
+    background-color: var(--rd-action-hover);
+  }
+  .rd-btn-secondary {
+    background-color: color-mix(in srgb, var(--rd-surface-raised) 72%, transparent);
+    border-color: var(--rd-hairline-strong);
+    color: var(--rd-text);
+  }
+  .rd-btn-secondary:hover:not(:disabled) {
+    background-color: var(--rd-surface-raised);
+    border-color: var(--rd-text-faint);
+  }
+
+  /* Form fields: an inset well with a 3:1 edge. */
+  .rd-field {
+    display: block;
+    width: 100%;
+    border: 1px solid var(--rd-field-line);
+    border-radius: var(--rd-radius-sm);
+    background-color: var(--rd-surface-inset);
+    color: var(--rd-text);
+    outline: none;
+    transition:
+      border-color var(--rd-duration-fast) var(--rd-ease-out),
+      box-shadow var(--rd-duration-fast) var(--rd-ease-out);
+  }
+  .rd-field::placeholder {
+    color: var(--rd-text-faint);
+  }
+  .rd-field:hover:not(:disabled) {
+    border-color: var(--rd-text-mute);
+  }
+  .rd-field:focus {
+    border-color: var(--rd-text-secondary);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--rd-focus) 16%, transparent);
+  }
+  .rd-field:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+  }
 }
 
-/* React Flow chrome, retuned for the dark shell. The library ships light
-   defaults; these are the only overrides needed. */
-.react-flow__attribution {
-  background: transparent;
-  color: var(--rd-text-faint);
-  font-size: 10px;
-}
-
+/* React Flow chrome, retuned for the dusk shell. The library ships light
+   defaults; these are the only overrides needed. Attribution is hidden in
+   canvas.tsx (proOptions.hideAttribution), so it needs no styling here. */
 .react-flow__controls-button {
   width: 32px;
   height: 32px;
   background: transparent !important;
   border-bottom: 0 !important;
   fill: var(--rd-text-secondary) !important;
-  transition: background-color 140ms ease, fill 140ms ease, transform 140ms ease;
+  transition:
+    background-color var(--rd-duration-fast) var(--rd-ease-out),
+    fill var(--rd-duration-fast) var(--rd-ease-out),
+    transform var(--rd-duration) var(--rd-ease-out);
 }
 
 .react-flow__controls-button:hover {
   background: color-mix(in srgb, var(--rd-surface-soft) 58%, transparent) !important;
-  fill: var(--rd-accent) !important;
+  fill: var(--rd-text) !important;
 }
 
 .react-flow__controls-button:active {
@@ -92,17 +210,15 @@
 }
 
 .react-flow__controls-button:hover svg {
-  fill: var(--rd-accent) !important;
+  fill: var(--rd-text) !important;
 }
 
 .react-flow__controls {
   overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--rd-hairline-strong) 74%, transparent) !important;
-  border-radius: var(--rd-radius-md);
-  background: color-mix(in srgb, var(--rd-surface-raised) 36%, transparent) !important;
-  box-shadow: 0 8px 20px color-mix(in srgb, var(--rd-surface) 58%, transparent) !important;
-  backdrop-filter: blur(14px) saturate(125%) !important;
-  -webkit-backdrop-filter: blur(14px) saturate(125%) !important;
+  border: 1px solid var(--rd-hairline-strong) !important;
+  border-radius: var(--rd-radius-full);
+  background: color-mix(in srgb, var(--rd-surface-raised) 88%, transparent) !important;
+  box-shadow: var(--rd-elev-2) !important;
 }
 
 .react-flow__controls-button + .react-flow__controls-button {
@@ -119,7 +235,7 @@
 
 /* Compose topology: quiet at rest, but discoverable by mouse and keyboard. */
 .react-flow__edge-path {
-  transition: stroke 140ms ease;
+  transition: stroke var(--rd-duration-fast) var(--rd-ease-out);
 }
 
 .react-flow__edge:hover .react-flow__edge-path,
@@ -129,6 +245,22 @@
 }
 
 .react-flow__edge-textbg {
+  fill: var(--rd-surface-raised);
   stroke: var(--rd-hairline);
   stroke-width: 0.5;
+}
+
+.react-flow__edge-text {
+  fill: var(--rd-text-mute);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rd-btn,
+  .react-flow__controls-button {
+    transition: none;
+  }
+  .rd-btn:active:not(:disabled),
+  .react-flow__controls-button:active {
+    transform: none;
+  }
 }

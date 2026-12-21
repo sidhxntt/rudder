@@ -33,7 +33,7 @@ export function BackToWorkspaceButton() {
       href="/dashboard"
       aria-label="Back to workspace"
       title="Back to workspace"
-      className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-xs text-ink-mute outline-none transition-colors hover:bg-surface-raised hover:text-ink focus-visible:bg-surface-raised focus-visible:text-accent"
+      className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-ink-mute transition-colors duration-150 ease-out hover:bg-surface-raised hover:text-ink"
     >
       <ArrowLeftIcon />
     </Link>
@@ -169,7 +169,7 @@ export function TopBar() {
                 type="button"
                 onDoubleClick={() => setEditingProject(true)}
                 title="Double-click to rename project"
-                className="truncate text-caption text-ink-mute outline-none transition-colors hover:text-ink focus-visible:text-accent"
+                className="truncate rounded-xs text-caption text-ink-mute transition-colors duration-150 ease-out hover:text-ink"
               >
                 {project?.name ?? "—"}
               </button>
@@ -185,7 +185,7 @@ export function TopBar() {
         {environment?.is_production ? (
           <span
             title="The project's production environment. The runtime badge shows where it runs, for example a local Kind cluster."
-            className="rounded-xs border border-hairline-strong px-xs py-xxs text-micro uppercase tracking-wide text-ink-mute"
+            className="rounded-full border border-hairline-strong px-sm py-xxs text-micro text-ink-mute"
           >
             production
           </span>
@@ -193,7 +193,7 @@ export function TopBar() {
         {environment?.github_pr_number ? (
           <span
             title="A preview for a pull request from a branch of the connected repository. Rudder ignores pull requests from forks, and removes the preview when the pull request closes."
-            className="rounded-xs border border-hairline-strong px-xs py-xxs font-mono text-micro text-ink-mute"
+            className="rounded-full border border-hairline-strong px-sm py-xxs font-mono text-micro text-ink-mute"
           >
             PR #{environment.github_pr_number}
           </span>

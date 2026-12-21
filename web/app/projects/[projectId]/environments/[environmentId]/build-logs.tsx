@@ -157,7 +157,7 @@ export function BuildLogs({ deployment }: { deployment: Deployment | null }) {
           {header.label ? (
             <span
               data-testid="build-log-status"
-              className={`inline-flex shrink-0 items-center gap-xxs rounded-xs border border-hairline bg-surface-inset px-xs py-xxs text-micro ${TONE_CLASS[header.tone]}`}
+              className={`inline-flex shrink-0 items-center gap-xs rounded-full border border-hairline bg-surface-inset px-sm py-xxs text-micro ${TONE_CLASS[header.tone]}`}
             >
               <span className="h-1.5 w-1.5 rounded-full bg-current" aria-hidden />
               {header.label}
@@ -208,7 +208,7 @@ export function BuildLogs({ deployment }: { deployment: Deployment | null }) {
         ) : null}
 
         {deployment.status === "failed" && deployment.error_message ? (
-          <div className="mx-lg mt-md border border-status-failed/30 bg-status-failed/5 px-md py-sm">
+          <div className="mx-lg mt-md rounded-md border border-status-failed/30 bg-status-failed/5 px-md py-sm">
             <p className="text-micro font-medium text-status-failed">
               {stage === "deploy" ? "Deploy failed" : "Build failed"}
             </p>
@@ -217,14 +217,14 @@ export function BuildLogs({ deployment }: { deployment: Deployment | null }) {
         ) : null}
 
         {deployment.status !== "failed" && deployment.error_message ? (
-          <div className="mx-lg mt-md border border-hairline px-md py-sm">
+          <div className="mx-lg mt-md rounded-md border border-hairline px-md py-sm">
             <p className="font-mono text-micro leading-5 text-ink-mute">{deployment.error_message}</p>
           </div>
         ) : null}
 
         {diagnosis?.enabled && diagnosis.diagnosis ? (
-          <section className="mx-lg mt-md border border-accent/30 bg-accent/5 px-md py-sm" aria-label="Model-generated failure diagnosis">
-            <p className="font-mono text-micro uppercase tracking-wide text-accent">Model-generated diagnosis</p>
+          <section className="mx-lg mt-md rounded-md border border-hairline-strong bg-surface-raised px-md py-sm" aria-label="Model-generated failure diagnosis">
+            <p className="rd-label text-ink-mute">Model-generated diagnosis</p>
             <p className="pt-xxs text-micro text-ink-secondary">{diagnosis.diagnosis}</p>
             <p className="pt-xs text-micro text-ink-faint">This is a suggestion. The raw build log above is the source of truth.</p>
           </section>
@@ -278,7 +278,7 @@ export function LogNotice({
   return (
     <div className="px-lg py-lg">
       <div className="flex items-center gap-sm">
-        {live ? <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-accent" aria-hidden /> : null}
+        {live ? <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-status-live" aria-hidden /> : null}
         <p className={`text-caption font-medium ${tone === "failed" ? "text-status-failed" : "text-ink-secondary"}`}>
           {title}
         </p>
@@ -303,7 +303,7 @@ function logLevel(line: string): LogLevel {
   if (/\[(?:success|done)\]|\b(done|success|completed|built|ready)\b/i.test(line)) {
     return { label: "SUCCESS", className: "text-status-live" };
   }
-  return { label: "INFO", className: "text-blue-400" };
+  return { label: "INFO", className: "text-ink-secondary" };
 }
 
 function cleanLogMessage(line: string): string {

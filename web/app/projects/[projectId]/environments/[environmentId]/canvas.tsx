@@ -25,6 +25,7 @@ import {
   useUpdateServicePosition,
 } from "@/lib/queries";
 import { Button } from "@/components/ui/button";
+import { CloseIcon } from "@/components/ui/close-icon";
 import { serviceUrl } from "@/lib/status";
 import type { Service } from "@/lib/types";
 import type { AdvisorProposal } from "@/lib/types";
@@ -303,10 +304,10 @@ export function EnvironmentCanvas({ environmentId }: { environmentId: string }) 
         <section
           aria-label="Deployment canvas context"
           aria-live="polite"
-          className="absolute left-5 top-5 z-10 w-[20rem] overflow-hidden rounded-md border border-hairline-strong bg-surface-soft/95 shadow-elev-2 backdrop-blur-sm"
+          className="absolute left-5 top-5 z-10 w-[20rem] overflow-hidden rounded-lg border border-hairline-strong bg-surface-raised/95 shadow-elev-2"
         >
           <div className="flex items-center justify-between gap-md border-b border-hairline px-md py-sm">
-            <span className="font-mono text-micro font-medium uppercase tracking-[0.12em] text-ink-mute">
+            <span className="rd-label text-ink-faint">
               {operatorContext.eyebrow}
             </span>
             <div className="flex items-center gap-xs" aria-label="Canvas actions">
@@ -351,15 +352,15 @@ export function EnvironmentCanvas({ environmentId }: { environmentId: string }) 
             </div>
           </div>
           <div className="px-md py-md">
-            <p className="text-heading-md text-ink">{operatorContext.title}</p>
+            <p className="rd-serif-sm text-heading-lg text-ink">{operatorContext.title}</p>
             <p className="mt-xxs max-w-[31ch] text-caption leading-relaxed text-ink-mute">
               {operatorContext.description}
             </p>
           </div>
           <div className="border-t border-hairline px-md py-sm">
-            <p className="font-mono text-micro uppercase tracking-wide text-accent">Advisor · ghost proposals</p>
-            <div className="mt-xs flex gap-xs"><input value={advisorPath} onChange={(event) => setAdvisorPath(event.target.value)} placeholder="checkout path" aria-label="Advisor checkout path" className="min-w-0 flex-1 rounded-sm border border-hairline bg-surface px-xs py-xxs text-micro" /><button type="button" onClick={() => void scanAdvisorProposal()} disabled={!advisorPath} className="text-micro text-accent disabled:opacity-50">Scan</button></div>
-            {advisorProposal?.items.some((item) => item.kind === "variable") ? <select value={advisorVariableTarget} onChange={(event) => setAdvisorVariableTarget(event.target.value)} aria-label="Variable target service" className="mt-xs w-full rounded-sm border border-hairline bg-surface px-xs py-xxs text-micro"><option value="">Select target service for variables</option>{serviceList.map((service) => <option key={service.id} value={service.id}>{service.name}</option>)}</select> : null}
+            <p className="rd-label text-accent">Advisor · ghost proposals</p>
+            <div className="mt-xs flex gap-xs"><input value={advisorPath} onChange={(event) => setAdvisorPath(event.target.value)} placeholder="checkout path" aria-label="Advisor checkout path" className="rd-field h-7 min-w-0 flex-1 px-sm font-mono text-micro" /><button type="button" onClick={() => void scanAdvisorProposal()} disabled={!advisorPath} className="rd-btn rd-btn-secondary h-7 px-md text-micro">Scan</button></div>
+            {advisorProposal?.items.some((item) => item.kind === "variable") ? <select value={advisorVariableTarget} onChange={(event) => setAdvisorVariableTarget(event.target.value)} aria-label="Variable target service" className="rd-field mt-xs h-7 px-xs text-micro"><option value="">Select target service for variables</option>{serviceList.map((service) => <option key={service.id} value={service.id}>{service.name}</option>)}</select> : null}
             {advisorProposal?.items.filter((item) => item.kind === "variable").map((item) => <div key={item.id} className="mt-xs flex items-center justify-between text-micro text-ink-mute"><span>ghost · {String(item.payload.key)}</span><button type="button" onClick={() => void acceptProposal(item.id)} className="text-accent underline">Accept</button></div>)}
             {advisorMessage ? <p className="mt-xxs text-micro text-status-failed">{advisorMessage}</p> : null}
           </div>
@@ -399,7 +400,7 @@ export function EnvironmentCanvas({ environmentId }: { environmentId: string }) 
                 <circle cx="126" cy="54" r="10" stroke="var(--rd-hairline-strong)" strokeWidth="1.5" />
                 <circle cx="42" cy="36" r="3" fill="var(--rd-accent)" />
               </svg>
-              <h2 id="empty-topology-title" className="mt-lg text-heading-lg text-ink">Start with a service</h2>
+              <h2 id="empty-topology-title" className="rd-serif mt-lg text-display-md text-ink">Start with a service</h2>
               <p className="mx-auto mt-xs max-w-[34ch] text-caption leading-relaxed text-ink-mute">
                 Your release path and private dependencies will appear here as services are added.
               </p>
@@ -408,7 +409,7 @@ export function EnvironmentCanvas({ environmentId }: { environmentId: string }) 
                   Add a service
                 </Button>
               </div>
-              <p className="mt-md font-mono text-micro text-accent">{operatorContext.command}</p>
+              <p className="mt-md font-mono text-micro text-ink-mute">{operatorContext.command}</p>
             </section>
           </div>
         ) : null}
@@ -425,14 +426,14 @@ export function EnvironmentCanvas({ environmentId }: { environmentId: string }) 
       {projectSettingsOpen ? (
         <aside className="flex w-[36rem] shrink-0 flex-col border-l border-hairline bg-surface-soft">
           <div className="flex items-center justify-between gap-md border-b border-hairline px-lg py-md">
-            <h2 className="text-heading-md text-ink">Project settings</h2>
+            <h2 className="text-heading-md font-medium text-ink">Project settings</h2>
             <button
               type="button"
               onClick={() => setProjectSettingsOpen(false)}
               aria-label="Close project settings"
-              className="rounded-xs px-xs py-xxs text-micro text-ink-faint hover:text-ink"
+              className="grid h-7 w-7 shrink-0 place-items-center rounded-full text-ink-mute transition-colors duration-150 ease-out hover:bg-surface-raised hover:text-ink"
             >
-              ✕
+              <CloseIcon />
             </button>
           </div>
           <ProjectSettings />
@@ -440,14 +441,14 @@ export function EnvironmentCanvas({ environmentId }: { environmentId: string }) 
       ) : addServiceOpen ? (
         <aside className="flex w-[36rem] shrink-0 flex-col border-l border-hairline bg-surface-soft">
           <div className="flex items-center justify-between gap-md border-b border-hairline px-lg py-md">
-            <h2 className="text-heading-md text-ink">Add service</h2>
+            <h2 className="text-heading-md font-medium text-ink">Add service</h2>
             <button
               type="button"
               onClick={() => setAddServiceOpen(false)}
               aria-label="Close add service"
-              className="rounded-xs px-xs py-xxs text-micro text-ink-faint hover:text-ink"
+              className="grid h-7 w-7 shrink-0 place-items-center rounded-full text-ink-mute transition-colors duration-150 ease-out hover:bg-surface-raised hover:text-ink"
             >
-              ✕
+              <CloseIcon />
             </button>
           </div>
           <AddServicePanel

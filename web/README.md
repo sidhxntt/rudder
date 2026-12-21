@@ -1,7 +1,7 @@
 # web
 
 Next.js 15 App Router + React Flow canvas. Scaffolded in Phase 1 step 10.
-Design tokens already live in `styles/tokens.css` (D5).
+The design system is [`../DESIGN.md`](../DESIGN.md); its values live in `styles/tokens.css`.
 
 ---
 
@@ -179,9 +179,17 @@ old to send `url` answers.
 
 ## Tokens
 
-`styles/tokens.css` is the source of truth. `tailwind.config.ts` maps every
-token into the Tailwind theme by `var()` reference — there is not one hex
-literal anywhere in this tree outside `styles/tokens.css`.
+[`../DESIGN.md`](../DESIGN.md) documents the system and `styles/tokens.css`
+holds its values. The homepage is the brand source of truth (owner decision,
+2026-12-21): the console uses the same dusk palette, Fraunces headlines, Inter
+Tight interface text, white pill actions, and green only for live state and the
+release path. `tailwind.config.ts` maps every token into the Tailwind theme
+through `color-mix(… var(--rd-…) …)`, so opacity modifiers such as
+`bg-accent/5` work — there is not one hex literal anywhere in this tree outside
+`styles/tokens.css`. Shared component classes (`rd-btn`, `rd-btn-primary`,
+`rd-btn-secondary`, `rd-field`, `rd-serif`, `rd-serif-sm`, `rd-label`) live in
+`app/globals.css`, and `app/layout.tsx` self-hosts both typefaces through
+`next/font`.
 
 The one exception is `components/rudder-hero.tsx`, the homepage's first screen
 (adapted from the Construct Design "Tessel" hero). It is a self-contained
@@ -192,4 +200,5 @@ in its window is the control plane's release logic: push → resolve the Compose
 graph and build → health-check the new instance → shift traffic (live) or mark
 the deployment failed; a failed build keeps the current release, and every run
 is recorded. The rest of the homepage continues the hero's evening through the
-`--rd-dusk-*` and `--rd-petal-*` tokens, while the console keeps the dark shell.
+`--rd-dusk-*` and `--rd-petal-*` tokens, and the console is drawn from the same
+dusk ramp.

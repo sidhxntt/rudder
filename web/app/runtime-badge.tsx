@@ -24,7 +24,7 @@ export function RuntimeBadge({ detailed = false }: { detailed?: boolean }) {
   if (detailed) {
     return (
       <span className="flex min-w-0 flex-col gap-xxs">
-        <span className="flex items-center gap-sm text-heading-lg text-ink">
+        <span className="rd-serif-sm flex items-center gap-sm text-heading-lg text-ink">
           <span aria-hidden className={`h-2 w-2 shrink-0 rounded-full ${STATUS_DOT[status]}`} />
           {label}
         </span>
@@ -37,7 +37,7 @@ export function RuntimeBadge({ detailed = false }: { detailed?: boolean }) {
     <span
       title={statusLabel}
       aria-label={`Runtime target: ${label}. ${statusLabel}`}
-      className="inline-flex shrink-0 items-center gap-xs rounded-xs border border-hairline-strong px-xs py-xxs font-mono text-micro text-ink-mute"
+      className="inline-flex shrink-0 items-center gap-xs rounded-full border border-hairline-strong px-sm py-xxs font-mono text-micro text-ink-mute"
     >
       <span aria-hidden className={`h-1.5 w-1.5 rounded-full ${STATUS_DOT[status]}`} />
       <span aria-hidden>runtime · {label}</span>

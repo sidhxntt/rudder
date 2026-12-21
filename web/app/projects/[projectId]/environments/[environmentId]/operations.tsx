@@ -77,9 +77,9 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 }
 
 const selectClass =
-  "h-8 w-full rounded-sm border border-hairline-strong bg-surface-inset px-sm py-xs font-mono text-micro text-ink outline-none transition-[border-color,box-shadow] duration-150 hover:border-ink-faint focus:border-accent focus:ring-1 focus:ring-accent/30";
+  "rd-field h-8 px-sm py-xs font-mono text-micro";
 const buttonClass =
-  "rounded-sm border border-hairline-strong px-sm py-xs text-micro text-ink hover:border-ink-faint disabled:cursor-not-allowed disabled:opacity-50";
+  "rd-btn rd-btn-secondary h-8 px-md text-micro";
 
 function OperationHistory({ history }: { history: ServiceOperation[] }) {
   if (history.length === 0) return <p className="text-micro text-ink-faint">No operations requested.</p>;

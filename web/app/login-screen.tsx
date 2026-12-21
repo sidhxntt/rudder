@@ -5,6 +5,8 @@
  * There is no signup (Phase 1 step 3: the single user is seeded from `.env`)
  * and no "remember me": the cookie's own `Max-Age` is the session length.
  */
+import { RudderMark } from "@/components/ui/rudder-mark";
+
 function GitHubMark() {
   return (
     <svg
@@ -24,32 +26,25 @@ function GitHubMark() {
 
 export function LoginScreen() {
   return (
-    <div className="flex min-h-screen w-full items-center justify-center bg-surface px-lg py-2xl">
-      <main className="w-full max-w-sm rounded-lg border border-hairline bg-surface-raised p-xl shadow-elev-2 sm:p-2xl">
-        <header className="border-b border-hairline pb-xl">
-          <div className="flex items-center gap-md">
-            <span
-              className="flex h-9 w-9 items-center justify-center rounded-md border border-hairline bg-surface"
-              aria-hidden
-            >
-              <span className="h-2 w-2 rounded-full bg-accent" />
-            </span>
-            <div>
-              <p className="text-heading-md text-ink">rudder</p>
-              <p className="pt-2xs text-micro text-ink-faint">Deployment workspace</p>
-            </div>
+    <div className="flex min-h-screen w-full items-center justify-center bg-surface px-lg py-xxl">
+      <main className="w-full max-w-sm rounded-lg border border-hairline-strong bg-surface-raised p-xl shadow-elev-3 sm:p-xxl">
+        <header className="flex items-center gap-sm border-b border-hairline pb-xl">
+          <RudderMark className="h-5 w-5 text-ink" />
+          <div>
+            <p className="text-heading-md font-semibold leading-none tracking-[-0.02em] text-ink">rudder</p>
+            <p className="pt-xxs text-micro text-ink-faint">Deployment workspace</p>
           </div>
         </header>
 
         <section className="pt-xl">
-          <h1 className="text-heading-md text-ink">Sign in to your workspace</h1>
-          <p className="pt-xs text-body-sm text-ink-faint">
+          <h1 className="rd-serif text-display-md text-ink">Sign in to your workspace</h1>
+          <p className="pt-sm text-caption text-ink-mute">
             Connect GitHub to access your repositories and deploy services.
           </p>
 
           <a
             href="/api/auth/github/start"
-            className="mt-xl flex w-full items-center justify-center gap-sm rounded-sm bg-accent px-lg py-md text-button font-medium text-on-accent transition-colors hover:bg-accent-deep"
+            className="rd-btn rd-btn-primary mt-xl h-11 w-full gap-sm px-lg"
           >
             <GitHubMark />
             Continue with GitHub
