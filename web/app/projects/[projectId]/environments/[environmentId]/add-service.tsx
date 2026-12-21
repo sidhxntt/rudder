@@ -168,9 +168,9 @@ export function AddServicePanel({
                 aria-checked={form.source === source.id}
                 onClick={() => update({ source: source.id })}
                 className={[
-                  "rounded-sm border px-md py-sm text-left outline-none transition-colors focus-visible:border-accent",
+                  "rounded-sm border px-md py-sm text-left transition-colors duration-150 ease-out",
                   form.source === source.id
-                    ? "border-accent bg-surface-raised"
+                    ? "border-ink-mute bg-surface-raised"
                     : "border-hairline hover:border-hairline-strong",
                 ].join(" ")}
               >

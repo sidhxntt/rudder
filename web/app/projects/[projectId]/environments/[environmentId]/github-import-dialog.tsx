@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { CloseIcon } from "@/components/ui/close-icon";
 import {
   useConfirmGitHubImport,
   useGitHubBranches,
@@ -33,7 +34,7 @@ function Step({ step }: { step: GitHubImportStep }) {
     step.status === "failed"
       ? "text-status-failed"
       : step.status === "live"
-        ? "text-accent"
+        ? "text-status-live"
         : "text-ink-mute";
   return (
     <li className="border-b border-hairline py-3 last:border-0">
@@ -59,22 +60,21 @@ function StageMeter({ stage }: { stage: Stage }) {
         const active = index === activeIndex;
         const complete = index < activeIndex;
         return (
-          <li key={entry.id} className="min-w-0 py-3 text-center">
+          <li key={entry.id} className="min-w-0 py-md text-center">
+            {/* The homepage's release trail: a ringed green dot per reached step. */}
             <span
               className={[
-                "mx-auto flex h-5 w-5 items-center justify-center rounded-full border text-[10px] font-medium",
-                active || complete
-                  ? "border-accent bg-accent text-on-accent"
-                  : "border-hairline text-ink-faint",
+                "mx-auto grid h-[15px] w-[15px] place-items-center rounded-full ring-1",
+                active ? "bg-accent/15 ring-accent" : complete ? "ring-accent/60" : "ring-hairline-strong",
               ].join(" ")}
               aria-hidden
             >
-              {complete ? "✓" : index + 1}
+              <span className={["h-[5px] w-[5px] rounded-full", active || complete ? "bg-accent" : "bg-transparent"].join(" ")} />
             </span>
             <span className={[
-              "mt-1 block truncate text-[10px]",
-              active ? "text-ink" : "text-ink-faint",
-            ].join(" ")}>{entry.label}</span>
+              "mt-xs block truncate text-micro",
+              active ? "text-ink" : complete ? "text-ink-secondary" : "text-ink-faint",
+            ].join(" ")}><span className="font-mono text-ink-faint" aria-hidden>0{index + 1} </span>{entry.label}</span>
           </li>
         );
       })}
@@ -99,7 +99,7 @@ function FormSelect({
       <select
         value={value}
         onChange={(event) => onChange(event.target.value)}
-        className="mt-1 w-full rounded-sm border border-hairline bg-surface-raised px-3 py-2.5 text-caption text-ink outline-none transition-colors focus:border-accent"
+        className="rd-field mt-1 h-9 px-3 text-caption"
       >
         {children}
       </select>
@@ -301,35 +301,35 @@ export function GitHubImportDialog({
         {triggerLabel}
       </Button>
       {open ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-surface/80 p-4 backdrop-blur-sm sm:p-6">
+        <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-surface-inset/80 p-4 sm:p-6">
           <section
             aria-modal="true"
             aria-label="Import from GitHub"
             role="dialog"
-            className="w-full min-w-0 max-w-2xl rounded-lg border border-hairline bg-surface-raised shadow-2xl"
+            className="w-full min-w-0 max-w-2xl rounded-lg border border-hairline-strong bg-surface-raised shadow-elev-3"
           >
             <div className="flex items-start justify-between gap-4 px-5 pb-0 pt-5 sm:px-7 sm:pt-7">
               <div>
-                <p className="text-heading">Import from GitHub</p>
+                <p className="rd-serif-sm text-heading-lg text-ink">Import from GitHub</p>
                 <p className="mt-1 max-w-xl text-caption text-ink-mute">
                   Review the exact Compose release before Rudder creates any infrastructure.
                 </p>
               </div>
               <button
-                className="rounded-xs px-xs py-xxs text-ink-faint transition-colors hover:text-ink"
+                className="grid h-7 w-7 shrink-0 place-items-center rounded-full text-ink-mute transition-colors duration-150 ease-out hover:bg-surface-soft hover:text-ink"
                 onClick={() => {
                   reset();
                   setOpen(false);
                 }}
                 aria-label="Close"
               >
-                ×
+                <CloseIcon />
               </button>
             </div>
 
             {importId ? (
               <div className="px-5 pb-5 pt-6 sm:px-7 sm:pb-7">
-                <div className="border border-hairline bg-surface px-4 py-4">
+                <div className="rounded-md border border-hairline bg-surface px-4 py-4">
                   <p className="text-caption text-ink">
                     Provisioning {imported.data?.repository ?? repository}.
                   </p>
@@ -346,7 +346,7 @@ export function GitHubImportDialog({
                   ) : null}
                   {imported.data ? (
                     <button
-                      className="mt-4 rounded-sm bg-accent px-lg py-sm text-button font-medium text-on-accent transition-colors hover:bg-accent-deep"
+                      className="rd-btn rd-btn-primary mt-4 h-9 px-lg"
                       onClick={() =>
                         router.push(
                           `/projects/${imported.data.project_id}/environments/${imported.data.environment_id}`,
@@ -371,7 +371,7 @@ export function GitHubImportDialog({
                     </p>
                   ) : null}
                   {status.data && !status.data.configured ? (
-                    <div className="max-w-lg border border-status-failed/30 bg-status-failed/5 px-4 py-4 text-caption text-ink-mute">
+                    <div className="max-w-lg rounded-md border border-status-failed/30 bg-status-failed/5 px-4 py-4 text-caption text-ink-mute">
                       <p className="font-medium text-ink">GitHub import is not enabled here.</p>
                       <p className="mt-1">
                         A workspace operator must configure the Rudder GitHub App before repositories can be imported.
@@ -382,17 +382,17 @@ export function GitHubImportDialog({
                   {status.data?.configured && stage === "source" ? (
                     <div>
                       <p className="text-micro text-ink-faint">Step 1 of 4</p>
-                      <h2 className="mt-2 text-heading-md text-ink">Choose a source</h2>
+                      <h2 className="mt-2 text-heading-md font-medium text-ink">Choose a source</h2>
                       <p className="mt-1 max-w-lg text-caption text-ink-mute">
                         Rudder always prefers a repository Compose file. Choose a reviewed starter only when the repository has no Compose definition.
                       </p>
-                      <div className="mt-6 grid gap-px overflow-hidden border border-hairline bg-hairline sm:grid-cols-2">
+                      <div className="mt-6 grid gap-px overflow-hidden rounded-md border border-hairline bg-hairline sm:grid-cols-2">
                         <button
                           type="button"
                           onClick={() => setTemplateId(null)}
                           className={[
-                            "bg-surface px-4 py-4 text-left transition-colors hover:bg-surface-soft",
-                            templateId === null ? "bg-accent/10" : "",
+                            "px-4 py-4 text-left transition-colors duration-150 ease-out",
+                            templateId === null ? "bg-surface-raised shadow-[inset_0_0_0_1px_var(--rd-text-mute)]" : "bg-surface hover:bg-surface-soft",
                           ].join(" ")}
                         >
                           <span className="text-caption font-medium text-ink">Repository Compose</span>
@@ -406,8 +406,8 @@ export function GitHubImportDialog({
                             type="button"
                             onClick={() => setTemplateId(template.id)}
                             className={[
-                              "bg-surface px-4 py-4 text-left transition-colors hover:bg-surface-soft",
-                              templateId === template.id ? "bg-accent/10" : "",
+                              "px-4 py-4 text-left transition-colors duration-150 ease-out",
+                              templateId === template.id ? "bg-surface-raised shadow-[inset_0_0_0_1px_var(--rd-text-mute)]" : "bg-surface hover:bg-surface-soft",
                             ].join(" ")}
                           >
                             <span className="text-caption font-medium text-ink">{template.name}</span>
@@ -419,7 +419,7 @@ export function GitHubImportDialog({
                         <button
                           type="button"
                           onClick={() => setStage("repository")}
-                          className="rounded-sm bg-accent px-lg py-sm text-button font-medium text-on-accent transition-colors hover:bg-accent-deep"
+                          className="rd-btn rd-btn-primary h-9 px-lg"
                         >
                           Next: repository
                         </button>
@@ -430,7 +430,7 @@ export function GitHubImportDialog({
                   {status.data?.configured && stage === "repository" ? (
                     <div>
                       <p className="text-micro text-ink-faint">Step 2 of 4</p>
-                      <h2 className="mt-2 text-heading-md text-ink">Select repository</h2>
+                      <h2 className="mt-2 text-heading-md font-medium text-ink">Select repository</h2>
                       <p className="mt-1 max-w-lg text-caption text-ink-mute">
                         Choose the installation, repository, and branch whose manifest Rudder should inspect.
                       </p>
@@ -481,8 +481,8 @@ export function GitHubImportDialog({
                         ) : null}
                       </div>
                       <div className="mt-6 flex items-center justify-between gap-3">
-                        <button type="button" onClick={() => setStage("source")} className="rounded-sm border border-hairline px-lg py-sm text-button text-ink hover:border-hairline-strong">Back</button>
-                        <button type="button" disabled={!canContinueRepository} onClick={() => setStage("services")} className="rounded-sm bg-accent px-lg py-sm text-button font-medium text-on-accent transition-colors hover:bg-accent-deep disabled:cursor-not-allowed disabled:opacity-40">Next: review services</button>
+                        <button type="button" onClick={() => setStage("source")} className="rd-btn rd-btn-secondary h-9 px-lg">Back</button>
+                        <button type="button" disabled={!canContinueRepository} onClick={() => setStage("services")} className="rd-btn rd-btn-primary h-9 px-lg">Next: review services</button>
                       </div>
                     </div>
                   ) : null}
@@ -490,13 +490,13 @@ export function GitHubImportDialog({
                   {status.data?.configured && stage === "services" ? (
                     <div>
                       <p className="text-micro text-ink-faint">Step 3 of 4</p>
-                      <h2 className="mt-2 text-heading-md text-ink">Review detected services</h2>
+                      <h2 className="mt-2 text-heading-md font-medium text-ink">Review detected services</h2>
                       <p className="mt-1 max-w-lg text-caption text-ink-mute">Detection is evidence, not infrastructure. Confirm the roles and private dependencies before a release is created.</p>
                       {preview.isLoading ? <p className="mt-6 text-caption text-ink-mute">Inspecting the selected branch…</p> : null}
                       {preview.isError ? <p className="mt-6 text-caption text-status-failed">Could not inspect this repository. Check the branch and try again.</p> : null}
                       {preview.data ? (
                         <div className="mt-6 space-y-5">
-                          <div className="border border-hairline bg-surface px-4 py-4">
+                          <div className="rounded-md border border-hairline bg-surface px-4 py-4">
                             <p className="text-caption font-medium text-ink">{preview.data.compose_source === "repository" ? "Repository Compose detected" : "Generated Compose proposal"}</p>
                             <p className="mt-1 text-micro text-ink-mute">{preview.data.compose_source === "repository" ? "The repository manifest remains authoritative." : `${sourceTitle} supplies a reviewable starting point for this Node application.`}</p>
                           </div>
@@ -519,21 +519,21 @@ export function GitHubImportDialog({
                           ) : null}
                         </div>
                       ) : null}
-                      <div className="mt-6 flex items-center justify-between gap-3"><button type="button" onClick={() => setStage("repository")} className="rounded-sm border border-hairline px-lg py-sm text-button text-ink hover:border-hairline-strong">Back</button><button type="button" disabled={!preview.data} onClick={() => setStage("release")} className="rounded-sm bg-accent px-lg py-sm text-button font-medium text-on-accent transition-colors hover:bg-accent-deep disabled:cursor-not-allowed disabled:opacity-40">Next: release summary</button></div>
+                      <div className="mt-6 flex items-center justify-between gap-3"><button type="button" onClick={() => setStage("repository")} className="rd-btn rd-btn-secondary h-9 px-lg">Back</button><button type="button" disabled={!preview.data} onClick={() => setStage("release")} className="rd-btn rd-btn-primary h-9 px-lg">Next: release summary</button></div>
                     </div>
                   ) : null}
 
                   {status.data?.configured && stage === "release" ? (
                     <div>
                       <p className="text-micro text-ink-faint">Step 4 of 4</p>
-                      <h2 className="mt-2 text-heading-md text-ink">Confirm the release</h2>
+                      <h2 className="mt-2 text-heading-md font-medium text-ink">Confirm the release</h2>
                       <p className="mt-1 max-w-lg text-caption text-ink-mute">Only checked services receive a public URL. All others stay on Rudder&apos;s private network.</p>
                       {preview.data ? (
                         <div className="mt-6 space-y-5">
                           <div>
                             <p className="text-caption font-medium text-ink">Public URLs</p>
                             <ul className="mt-2 divide-y divide-hairline border-y border-hairline">
-                              {preview.data.services.map((service) => <li key={service.name} className="flex items-center justify-between gap-3 py-2 text-caption"><div><p className="font-medium text-ink">{service.name}</p><p className="text-micro text-ink-mute">{service.role}{service.container_port ? ` · :${service.container_port}` : ""}</p></div>{service.is_public ? <label className="flex shrink-0 items-center gap-2 text-accent"><Checkbox checked={selectedPublicServices.includes(service.name)} onChange={() => togglePublicService(service.name)} />Public</label> : <span className="text-micro text-ink-faint">Private</span>}</li>)}
+                              {preview.data.services.map((service) => <li key={service.name} className="flex items-center justify-between gap-3 py-2 text-caption"><div><p className="font-medium text-ink">{service.name}</p><p className="text-micro text-ink-mute">{service.role}{service.container_port ? ` · :${service.container_port}` : ""}</p></div>{service.is_public ? <label className="flex shrink-0 items-center gap-2 text-ink"><Checkbox checked={selectedPublicServices.includes(service.name)} onChange={() => togglePublicService(service.name)} />Public</label> : <span className="text-micro text-ink-faint">Private</span>}</li>)}
                             </ul>
                             {appServiceName && appComposeService ? (
                               <p className="mt-2 text-micro text-ink-mute" data-testid="import-naming-rule">
@@ -541,13 +541,13 @@ export function GitHubImportDialog({
                               </p>
                             ) : null}
                           </div>
-                          <details className="border border-hairline bg-surface px-3 py-2">
+                          <details className="rounded-md border border-hairline bg-surface px-3 py-2">
                             <summary className="cursor-pointer text-caption text-ink">View resolved Compose manifest</summary>
-                            <pre className="mt-3 max-h-44 overflow-auto whitespace-pre-wrap break-words border-t border-hairline pt-3 font-mono text-[11px] leading-5 text-ink-mute">{preview.data.compose_manifest}</pre>
+                            <pre className="mt-3 max-h-44 overflow-auto whitespace-pre-wrap break-words border-t border-hairline pt-3 font-mono text-micro leading-5 text-ink-mute">{preview.data.compose_manifest}</pre>
                           </details>
                         </div>
                       ) : <p className="mt-6 text-caption text-status-failed">The release preview is unavailable. Return to services and try again.</p>}
-                      <div className="mt-6 flex items-center justify-between gap-3"><button type="button" onClick={() => setStage("services")} className="rounded-sm border border-hairline px-lg py-sm text-button text-ink hover:border-hairline-strong">Back</button><button type="button" disabled={!canConfirm} onClick={() => void startImport()} className="rounded-sm bg-accent px-lg py-sm text-button font-medium text-on-accent transition-colors hover:bg-accent-deep disabled:cursor-not-allowed disabled:opacity-40">{isPreparingRuntime ? "Preparing local Kubernetes…" : confirm.isPending ? "Creating release…" : "Confirm and deploy"}</button></div>
+                      <div className="mt-6 flex items-center justify-between gap-3"><button type="button" onClick={() => setStage("services")} className="rd-btn rd-btn-secondary h-9 px-lg">Back</button><button type="button" disabled={!canConfirm} onClick={() => void startImport()} className="rd-btn rd-btn-primary h-9 px-lg">{isPreparingRuntime ? "Preparing local Kubernetes…" : confirm.isPending ? "Creating release…" : "Confirm and deploy"}</button></div>
                       {bootstrapError ? <p className="mt-3 text-caption text-status-failed">{bootstrapError}</p> : null}
                       {confirm.isError ? <p className="mt-3 text-caption text-status-failed">{confirm.error.message}</p> : null}
                     </div>

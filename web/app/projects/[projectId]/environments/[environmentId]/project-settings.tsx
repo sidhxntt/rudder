@@ -67,7 +67,7 @@ export function ProjectSettings() {
               <dt className="text-micro text-ink-secondary">Default environment</dt>
               <dd className="pt-xxs text-micro text-ink-mute">Every project starts with a production environment.</dd>
             </div>
-            <span className="shrink-0 rounded-xs border border-hairline-strong px-xs py-xxs text-micro uppercase tracking-wide text-ink-mute">production</span>
+            <span className="shrink-0 rounded-full border border-hairline-strong px-sm py-xxs text-micro text-ink-mute">production</span>
           </div>
           <div className="flex items-center justify-between gap-lg py-sm">
             <div className="min-w-0">

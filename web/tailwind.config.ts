@@ -2,62 +2,75 @@ import type { Config } from "tailwindcss";
 
 /**
  * The theme is a *mapping*, not a copy. Every value below points at a custom
- * property declared in `styles/tokens.css`, which is the resolved form of D5.
- * There is deliberately not a single hex literal in this file — if a token
- * changes, it changes in one place.
+ * property declared in `styles/tokens.css`, which DESIGN.md documents. There is
+ * deliberately not a single hex literal in this file — if a token changes, it
+ * changes in one place.
+ *
+ * Colours go through `tone()` so opacity modifiers work: `bg-accent/5` or
+ * `bg-surface/80` mix the token with transparent. A bare `var()` colour cannot
+ * take Tailwind's alpha channel, and the modifier would silently emit nothing.
  */
+const tone = (token: string) => `color-mix(in srgb, var(${token}) calc(<alpha-value> * 100%), transparent)`;
+
 const config: Config = {
   content: ["./app/**/*.{ts,tsx}", "./components/**/*.{ts,tsx}", "./lib/**/*.{ts,tsx}"],
   theme: {
     extend: {
       colors: {
         accent: {
-          DEFAULT: "var(--rd-accent)",
-          deep: "var(--rd-accent-deep)",
-          soft: "var(--rd-accent-soft)",
+          DEFAULT: tone("--rd-accent"),
+          deep: tone("--rd-accent-deep"),
+          soft: tone("--rd-accent-soft"),
         },
-        "on-accent": "var(--rd-on-accent)",
-        "accent-ink": "var(--rd-accent-ink)",
+        "on-accent": tone("--rd-on-accent"),
+        "accent-ink": tone("--rd-accent-ink"),
+        action: {
+          DEFAULT: tone("--rd-action"),
+          hover: tone("--rd-action-hover"),
+        },
+        "on-action": tone("--rd-on-action"),
+        focus: tone("--rd-focus"),
+        field: tone("--rd-field-line"),
         dusk: {
-          DEFAULT: "var(--rd-dusk)",
-          raised: "var(--rd-dusk-raised)",
-          ink: "var(--rd-dusk-ink)",
-          secondary: "var(--rd-dusk-ink-secondary)",
-          mute: "var(--rd-dusk-ink-mute)",
-          faint: "var(--rd-dusk-ink-faint)",
-          line: "var(--rd-dusk-line)",
-          "line-strong": "var(--rd-dusk-line-strong)",
+          DEFAULT: tone("--rd-dusk"),
+          raised: tone("--rd-dusk-raised"),
+          ink: tone("--rd-dusk-ink"),
+          secondary: tone("--rd-dusk-ink-secondary"),
+          mute: tone("--rd-dusk-ink-mute"),
+          faint: tone("--rd-dusk-ink-faint"),
+          line: tone("--rd-dusk-line"),
+          "line-strong": tone("--rd-dusk-line-strong"),
         },
         petal: {
-          DEFAULT: "var(--rd-petal)",
-          ink: "var(--rd-petal-ink)",
-          secondary: "var(--rd-petal-ink-secondary)",
-          mute: "var(--rd-petal-ink-mute)",
-          line: "var(--rd-petal-line)",
+          DEFAULT: tone("--rd-petal"),
+          ink: tone("--rd-petal-ink"),
+          secondary: tone("--rd-petal-ink-secondary"),
+          mute: tone("--rd-petal-ink-mute"),
+          line: tone("--rd-petal-line"),
         },
         surface: {
-          DEFAULT: "var(--rd-surface)",
-          soft: "var(--rd-surface-soft)",
-          raised: "var(--rd-surface-raised)",
-          inset: "var(--rd-surface-inset)",
+          DEFAULT: tone("--rd-surface"),
+          soft: tone("--rd-surface-soft"),
+          raised: tone("--rd-surface-raised"),
+          inset: tone("--rd-surface-inset"),
         },
         hairline: {
-          DEFAULT: "var(--rd-hairline)",
-          strong: "var(--rd-hairline-strong)",
-          faint: "var(--rd-hairline-faint)",
+          DEFAULT: tone("--rd-hairline"),
+          strong: tone("--rd-hairline-strong"),
+          faint: tone("--rd-hairline-faint"),
         },
         ink: {
-          DEFAULT: "var(--rd-text)",
-          secondary: "var(--rd-text-secondary)",
-          mute: "var(--rd-text-mute)",
-          faint: "var(--rd-text-faint)",
+          DEFAULT: tone("--rd-text"),
+          secondary: tone("--rd-text-secondary"),
+          mute: tone("--rd-text-mute"),
+          faint: tone("--rd-text-faint"),
         },
         status: {
-          live: "var(--rd-status-live)",
-          building: "var(--rd-status-building)",
-          failed: "var(--rd-status-failed)",
-          draining: "var(--rd-status-draining)",
-          unknown: "var(--rd-status-unknown)",
+          live: tone("--rd-status-live"),
+          building: tone("--rd-status-building"),
+          failed: tone("--rd-status-failed"),
+          draining: tone("--rd-status-draining"),
+          unknown: tone("--rd-status-unknown"),
         },
       },
       borderRadius: {
@@ -85,13 +98,13 @@ const config: Config = {
         serif: ["var(--rd-font-serif)"],
       },
       fontSize: {
-        "display-lg": ["var(--rd-text-display-lg)", { lineHeight: "1.15", letterSpacing: "-0.72px" }],
-        "display-md": ["var(--rd-text-display-md)", { lineHeight: "1.2", letterSpacing: "-0.42px" }],
-        "heading-lg": ["var(--rd-text-heading-lg)", { lineHeight: "1.2" }],
-        "heading-md": ["var(--rd-text-heading-md)", { lineHeight: "1.4" }],
-        body: ["var(--rd-text-body)", { lineHeight: "1.5" }],
-        button: ["var(--rd-text-button)", { lineHeight: "1" }],
-        code: ["var(--rd-text-code)", { lineHeight: "1.5" }],
+        "display-lg": ["var(--rd-text-display-lg)", { lineHeight: "1.08", letterSpacing: "-0.025em" }],
+        "display-md": ["var(--rd-text-display-md)", { lineHeight: "1.12", letterSpacing: "-0.02em" }],
+        "heading-lg": ["var(--rd-text-heading-lg)", { lineHeight: "1.2", letterSpacing: "-0.012em" }],
+        "heading-md": ["var(--rd-text-heading-md)", { lineHeight: "1.35", letterSpacing: "-0.01em" }],
+        body: ["var(--rd-text-body)", { lineHeight: "1.55" }],
+        button: ["var(--rd-text-button)", { lineHeight: "1", letterSpacing: "-0.005em" }],
+        code: ["var(--rd-text-code)", { lineHeight: "1.55" }],
         caption: ["var(--rd-text-caption)", { lineHeight: "1.45" }],
         micro: ["var(--rd-text-micro)", { lineHeight: "1.45" }],
       },
@@ -99,6 +112,9 @@ const config: Config = {
         "elev-1": "var(--rd-elev-1)",
         "elev-2": "var(--rd-elev-2)",
         "elev-3": "var(--rd-elev-3)",
+      },
+      transitionTimingFunction: {
+        out: "var(--rd-ease-out)",
       },
     },
   },

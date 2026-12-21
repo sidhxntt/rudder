@@ -590,7 +590,7 @@ const css = `
 .tsl-links a { color: rgba(255,255,255,.86); text-decoration: none; font-size: ${U(14)}; font-weight: 500; letter-spacing: -.005em; border-radius: 4px; transition: color .2s; }
 .tsl-links a:hover { color: #fff; }
 .tsl-acts { justify-self: end; display: flex; gap: ${U(8)}; align-items: center; }
-.tsl-login, .tsl-get { display: inline-flex; align-items: center; height: ${U(38)}; padding: 0 ${U(19)}; border-radius: 999px; font-size: ${U(13.5)}; font-weight: 500; text-decoration: none; letter-spacing: -.005em; transition: transform .2s cubic-bezier(.3,1.4,.5,1), background .2s; }
+.tsl-login, .tsl-get { display: inline-flex; align-items: center; height: ${U(38)}; padding: 0 ${U(19)}; border-radius: 999px; font-size: ${U(13.5)}; font-weight: 500; text-decoration: none; letter-spacing: -.005em; transition: transform .2s cubic-bezier(.16,1,.3,1), background .2s; }
 .tsl-login { background: #fff; color: #141014; }
 .tsl-get { background: rgba(22,15,20,.72); color: #fff; box-shadow: inset 0 0 0 1px rgba(255,255,255,.12); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
 .tsl-login:active, .tsl-get:active, .tsl-cta:active { transform: scale(.97); }
@@ -608,7 +608,7 @@ const css = `
 .tsl-sub { margin-top: ${U(14)}; max-width: ${U(520)}; font-size: ${U(16)}; line-height: 1.42; color: rgba(236,226,236,.64); letter-spacing: -.004em; }
 .tsl-row { margin-top: ${U(22)}; display: flex; align-items: center; gap: ${U(26)}; }
 .tsl-cta { display: inline-flex; align-items: center; gap: ${U(9)}; text-decoration: none; height: ${U(48)}; padding: 0 ${U(26)}; border: 0; border-radius: 999px; background: #fff; color: #141014 !important; font-size: ${U(15)} !important; font-weight: 500; letter-spacing: -.008em; cursor: pointer;
-  box-shadow: 0 10px 30px -12px rgba(0,0,0,.5); transition: transform .22s cubic-bezier(.3,1.4,.5,1); }
+  box-shadow: 0 10px 30px -12px rgba(0,0,0,.5); transition: transform .22s cubic-bezier(.16,1,.3,1); }
 .tsl-cta:hover { transform: translateY(-1px); }
 .tsl-cta svg { width: ${U(17)}; height: ${U(17)}; fill: currentColor; }
 .tsl-rate { display: grid; text-align: left; gap: ${U(3)}; }
@@ -665,7 +665,7 @@ const css = `
 .tsl-div { width: 1px; height: ${U(18)}; background: rgba(0,0,0,.1); }
 .tsl-draft, .tsl-pub { height: ${U(26)}; padding: 0 ${U(11)}; border: 0; border-radius: ${U(7)}; font-size: ${U(11)} !important; font-weight: 500; cursor: pointer; display: inline-flex; align-items: center; gap: ${U(5)}; }
 .tsl-draft { background: #fff; color: #19171b !important; box-shadow: inset 0 0 0 1px rgba(0,0,0,.12); }
-.tsl-pub { background: #18161a; color: #fff !important; min-width: ${U(70)}; justify-content: center; transition: background .3s, transform .2s cubic-bezier(.3,1.4,.5,1); }
+.tsl-pub { background: #18161a; color: #fff !important; min-width: ${U(70)}; justify-content: center; transition: background .3s, transform .2s cubic-bezier(.16,1,.3,1); }
 .tsl-pub:active, .tsl-draft:active { transform: scale(.96); }
 .tsl-pub-done { background: #1f9256; }
 .tsl-pub svg { width: ${U(11)}; stroke-width: 2; }
@@ -690,7 +690,7 @@ const css = `
 .tsl-token .tsl-halo { opacity: .28; }
 
 .tsl-node { position: absolute; z-index: 1; display: flex; flex-direction: column; align-items: stretch; gap: ${W(5)}; padding: ${W(9)} ${W(10)} ${W(10)}; border: 0; border-radius: ${W(9)}; background: #fff; text-align: left; cursor: pointer;
-  box-shadow: 0 0 0 1px rgba(0,0,0,.07), 0 1px 3px rgba(0,0,0,.05); transition: box-shadow .3s ease, transform .3s cubic-bezier(.3,1.4,.5,1); }
+  box-shadow: 0 0 0 1px rgba(0,0,0,.07), 0 1px 3px rgba(0,0,0,.05); transition: box-shadow .3s ease, transform .3s cubic-bezier(.16,1,.3,1); }
 .tsl-node:hover { transform: translateY(-1px); }
 .tsl-node:active { transform: scale(.98); }
 .tsl-nh { display: flex; align-items: center; gap: ${W(7)}; font-size: ${W(11.5)}; color: #18161a; }
@@ -710,7 +710,7 @@ const css = `
 .tsl-k-stop .tsl-nh { font-size: ${W(10.5)}; }
 .tsl-k-stop .tsl-nh b { font-weight: 500; }
 .tsl-k-log { opacity: .9; }
-.tsl-st { margin-left: auto; width: ${W(14)}; height: ${W(14)}; border-radius: 50%; display: grid; place-items: center; background: #1f9256; transform: scale(0); transition: transform .38s cubic-bezier(.3,1.6,.5,1); }
+.tsl-st { margin-left: auto; width: ${W(14)}; height: ${W(14)}; border-radius: 50%; display: grid; place-items: center; background: #1f9256; transform: scale(0); transition: transform .38s cubic-bezier(.16,1,.3,1); }
 .tsl-st svg { width: 80%; fill: none; stroke: #fff; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
 .tsl-done .tsl-st { transform: scale(1); }
 .tsl-sel { box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--acc) 70%, #fff), 0 4px 14px -6px color-mix(in srgb, var(--acc) 50%, transparent); background: color-mix(in srgb, var(--acc) 5%, #fff); }

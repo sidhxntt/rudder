@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 
 import { Button } from "@/components/ui/button";
+import { CloseIcon } from "@/components/ui/close-icon";
 import { Input } from "@/components/ui/input";
 import { errorText } from "@/lib/api";
 import { useCreateProject } from "@/lib/queries";
@@ -52,17 +53,17 @@ export function CreateProjectDialog({
         {triggerLabel}
       </Button>
       {open ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-surface/80 p-4 backdrop-blur-sm sm:p-6">
+        <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-surface-inset/80 p-4 sm:p-6">
           <section
             aria-modal="true"
             aria-labelledby="create-project-title"
             role="dialog"
-            className="w-full min-w-0 max-w-md rounded-lg border border-hairline bg-surface-raised shadow-2xl"
+            className="w-full min-w-0 max-w-md rounded-lg border border-hairline-strong bg-surface-raised shadow-elev-3"
           >
             <form onSubmit={(event) => void submit(event)}>
               <div className="flex items-start justify-between gap-md px-xl pt-xl">
                 <div>
-                  <h2 id="create-project-title" className="text-heading-md text-ink">New project</h2>
+                  <h2 id="create-project-title" className="rd-serif-sm text-heading-lg text-ink">New project</h2>
                   <p className="mt-xxs text-caption text-ink-mute">
                     An empty project with a production environment. Add services on its canvas, or use
                     Import from GitHub to start from a repository.
@@ -70,11 +71,11 @@ export function CreateProjectDialog({
                 </div>
                 <button
                   type="button"
-                  className="rounded-xs px-xs py-xxs text-ink-faint transition-colors hover:text-ink"
+                  className="grid h-7 w-7 shrink-0 place-items-center rounded-full text-ink-mute transition-colors duration-150 ease-out hover:bg-surface-soft hover:text-ink"
                   onClick={close}
                   aria-label="Close"
                 >
-                  ×
+                  <CloseIcon />
                 </button>
               </div>
               <label className="mt-lg block px-xl">

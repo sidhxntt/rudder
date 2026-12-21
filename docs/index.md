@@ -42,9 +42,6 @@ are not built.
 
 These are recorded, not decided:
 
-- Whether `DESIGN.md` (a dark console design system) or the warm-paper/Tessel
-  homepage in `web/components/rudder-hero.tsx` is the source of truth for the
-  public site's design.
 - What to do with the uncommitted local deletion of `PRODUCT.md`.
 - Which Helm chart versions to pin for the next GKE resume; they are not
   recorded in the repository.
@@ -53,6 +50,12 @@ These are recorded, not decided:
 - Running `scripts/gcp-leftovers.sh`, `scripts/aws-leftovers.sh`, and
   `scripts/azure-leftovers.sh` (read-only, owner credentials) to confirm that
   no cloud resource still bills.
+
+Decided on 2026-12-21: the homepage (`web/app/landing-page.tsx` and
+`web/components/rudder-hero.tsx`) is the brand source of truth, not the older
+dark grey and green console system. [`DESIGN.md`](../DESIGN.md) now documents
+the homepage's system (dusk and petal palette, Fraunces and Inter Tight, pill
+actions), and the signed-in console uses it too.
 
 ## GitHub Wiki publication
 

@@ -63,8 +63,10 @@ export function ServiceNode(props: NodeProps) {
   return (
     <div
       className={[
-        "w-56 rounded-md border bg-surface-raised shadow-elev-1 transition-colors",
-        props.selected ? "border-accent" : "border-hairline hover:border-hairline-strong",
+        "w-56 rounded-md border bg-surface-raised shadow-elev-1 transition-[border-color,box-shadow] duration-200 ease-out",
+        props.selected
+          ? "border-accent"
+          : "border-hairline hover:border-hairline-strong",
       ].join(" ")}
     >
       <Handle
@@ -98,12 +100,12 @@ export function ServiceNode(props: NodeProps) {
               setEditingName(true);
             }}
             title="Double-click to rename service"
-            className="nodrag min-w-0 truncate text-left text-caption font-medium text-ink outline-none hover:text-accent focus-visible:text-accent"
+            className="nodrag min-w-0 truncate rounded-xs text-left text-caption font-medium text-ink transition-colors duration-150 ease-out hover:text-ink-secondary"
           >
             {data.name}
           </button>
         )}
-        <span className="shrink-0 rounded-xs border border-hairline px-xs py-xxs text-micro text-ink-mute">
+        <span className="shrink-0 rounded-full border border-hairline px-sm py-xxs text-micro text-ink-mute">
           {data.role ?? KIND_LABEL[data.kind]}
         </span>
       </div>

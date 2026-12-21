@@ -263,7 +263,7 @@ function statusClass(stream: Stream): string {
       : stream.phase === "following"
         ? "text-status-live"
         : "text-ink-mute";
-  return `inline-flex shrink-0 items-center gap-xxs rounded-xs border border-hairline bg-surface-inset px-xs py-xxs text-micro ${tone}`;
+  return `inline-flex shrink-0 items-center gap-xs rounded-full border border-hairline bg-surface-inset px-sm py-xxs text-micro ${tone}`;
 }
 
 function statusLine(stream: Stream): string {

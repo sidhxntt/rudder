@@ -15,7 +15,7 @@ export function MetricSparkline({ metrics }: { metrics: RuntimeMetric[] }) {
     const height = element.height;
     context.clearRect(0, 0, width, height);
     const max = Math.max(1, ...metrics.map((metric) => metric.cpu_percent));
-    context.strokeStyle = "#4f8cff";
+    context.strokeStyle = getComputedStyle(element).getPropertyValue("--rd-accent").trim() || "currentColor";
     context.lineWidth = 1.5;
     context.beginPath();
     metrics.forEach((metric, index) => {

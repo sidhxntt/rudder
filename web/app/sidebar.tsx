@@ -5,6 +5,7 @@ import { useParams } from "next/navigation";
 import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
+import { RudderMark } from "@/components/ui/rudder-mark";
 import { useEnvironments, useProjects } from "@/lib/queries";
 import { useSession } from "@/lib/session";
 
@@ -30,13 +31,13 @@ export function Sidebar() {
   return (
     <nav className="flex w-56 shrink-0 flex-col overflow-hidden border-r border-hairline bg-surface-soft">
       <div className="flex h-11 shrink-0 items-center gap-sm border-b border-hairline px-md">
-        <span className="h-2 w-2 rounded-full bg-accent" aria-hidden />
-        <span className="text-caption font-medium tracking-tight text-ink">rudder</span>
+        <RudderMark className="h-4 w-4 text-ink" />
+        <span className="text-heading-md font-semibold leading-none tracking-[-0.02em] text-ink">rudder</span>
       </div>
 
       <div className="rd-scroll min-h-0 flex-1 overflow-y-auto">
         <div className="px-md pt-lg">
-          <p className="text-micro uppercase tracking-wider text-ink-faint">Projects</p>
+          <p className="rd-label text-ink-faint">Projects</p>
         </div>
 
         {projects.isPending ? (
@@ -57,8 +58,8 @@ export function Sidebar() {
               <Link
                 href={`/projects/${project.id}`}
                 className={[
-                  "block rounded-xs px-sm py-xs text-caption",
-                  isActive ? "bg-surface-raised text-ink" : "text-ink-secondary hover:text-ink",
+                  "block rounded-sm px-sm py-xs text-caption transition-colors duration-150 ease-out",
+                  isActive ? "bg-surface-raised text-ink" : "text-ink-secondary hover:bg-surface-raised/60 hover:text-ink",
                 ].join(" ")}
               >
                 {project.name}
@@ -73,10 +74,10 @@ export function Sidebar() {
                         <Link
                           href={`/projects/${project.id}/environments/${environment.id}`}
                           className={[
-                            "flex items-center justify-between rounded-xs px-sm py-xs text-micro",
+                            "flex items-center justify-between rounded-sm px-sm py-xs text-micro transition-colors duration-150 ease-out",
                             isCurrent
                               ? "bg-surface-raised text-ink"
-                              : "text-ink-mute hover:text-ink-secondary",
+                              : "text-ink-mute hover:bg-surface-raised/60 hover:text-ink-secondary",
                           ].join(" ")}
                         >
                           <span>{environment.name}</span>
