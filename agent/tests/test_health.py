@@ -13,6 +13,11 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
+from rudder_agent.config import AgentSettings
+from rudder_agent.docker_ops import DockerOps
+from rudder_agent.main import create_app
+from rudder_agent.schemas import HealthProbeRequest, HealthProbeResult
+
 from .fakes import FakeContainer, FakeDockerClient, make_attrs
 
 
@@ -140,3 +145,37 @@ async def test_probe_requires_a_port(client: TestClient, docker_client: FakeDock
     resp = await client.post("/containers/abc/health", json={"path": "/healthz"})
     assert resp.status == 400
     assert (await resp.json())["code"] == "invalid_request"
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        pytest.param({"port": 8080}, 2.5, id="omitted-uses-agent-setting"),
+        pytest.param({"port": 8080, "timeout_seconds": 7.0}, 7.0, id="explicit-wins"),
+    ],
+)
+async def test_probe_timeout_defaults_to_the_agent_setting(
+    ops: DockerOps, body: dict[str, object], expected: float, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """RUDDER_AGENT_PROBE_TIMEOUT_SECONDS covers a request that sends no timeout."""
+    seen: list[HealthProbeRequest] = []
+
+    async def fake_probe(container_id: str, req: HealthProbeRequest) -> HealthProbeResult:
+        seen.append(req)
+        return HealthProbeResult(ok=True, latency_ms=1.0)
+
+    monkeypatch.setattr(ops, "probe", fake_probe)
+    settings = AgentSettings(
+        drain_seconds=0.0, control_plane_url="http://127.0.0.1:9", probe_timeout_seconds=2.5
+    )
+    test_client = TestClient(
+        TestServer(create_app(ops, settings)),
+        headers={"X-Rudder-Agent-Secret": settings.shared_secret},
+    )
+    await test_client.start_server()
+    try:
+        resp = await test_client.post("/containers/abc/health", json=body)
+    finally:
+        await test_client.close()
+    assert resp.status == 200
+    assert [req.timeout_seconds for req in seen] == [expected]

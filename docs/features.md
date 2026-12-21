@@ -38,9 +38,11 @@ without a person reviewing it.
 
 Signed GitHub webhooks queue the same deployment workflow used by the manual
 flow. Pull-request events can create a full, capped preview environment from a
-source graph. Close/merge events remove the preview. A durable notification
-record lets Rudder retry its ready comment instead of losing it during a brief
-GitHub outage.
+source graph. Close/merge events remove the preview. Rudder keeps one
+PR-environment comment per project on the pull request and edits it as each
+push is queued and goes live, rather than adding a comment per push. A durable
+notification record lets Rudder retry its ready update instead of losing it
+during a brief GitHub outage, and a GitHub failure never fails the webhook.
 
 **Operator dependency:** this feature needs a configured GitHub App, webhook
 secret, reachable callback/webhook URL, and the appropriate repository

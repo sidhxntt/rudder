@@ -130,7 +130,7 @@ requires the four marked values through `${...:?}`.
 | `RUDDER_AGENT_DRAIN_SECONDS` | `10` | Fallback drain window when a delete request carries no `drain_seconds`. |
 | `RUDDER_AGENT_STOP_TIMEOUT_SECONDS` | `10` | Seconds Docker waits after `SIGTERM` before `SIGKILL`. |
 | `RUDDER_AGENT_COMPOSE_STATE_DIR` | `/var/lib/rudder-agent/compose` | The only directory the agent writes Compose manifests to. |
-| `RUDDER_AGENT_PROBE_TIMEOUT_SECONDS` | `5` | Accepted but currently unused: each health-probe request carries its own timeout. |
+| `RUDDER_AGENT_PROBE_TIMEOUT_SECONDS` | `5` | Timeout for one health probe when the probe request carries no `timeout_seconds`. The control plane always sends its own, so this only applies to other callers. |
 
 **Startup and failure behaviour.** The agent starts its HTTP server, then
 registers with `POST /nodes/register` and sends `POST /nodes/heartbeat` every
@@ -143,11 +143,17 @@ shipped `secret`.
 | Registration gets `401` or `403` | Logs that the control plane rejected the shared secret and to set `RUDDER_AGENT_SHARED_SECRET` to the control plane's value, then exits with status `1`. A retry cannot fix a wrong secret. |
 | Registration gets `404` | Logs that `RUDDER_AGENT_CONTROL_PLANE_URL` does not point at the Rudder API, then exits with status `1`. |
 | Registration gets another `4xx` (for example `422` for an empty advertise address) | Logs the response and to check `RUDDER_AGENT_NODE_HOSTNAME` and `RUDDER_AGENT_ADVERTISE_ADDRESS`, then exits with status `1`. |
-| A heartbeat fails | Logs the reason and keeps the heartbeat loop running. |
+| A heartbeat gets `404` (the control plane has no record of this node, for example after its database was reset) | Logs that the node is unknown and registers again through the same retry-with-backoff path, then keeps heartbeating. If that registration is rejected (`401`, `403`, `404`, other `4xx`), the agent exits as it would at startup. |
+| Any other heartbeat failure | Logs the reason and keeps the heartbeat loop running. |
 
-The control plane accepts a heartbeat from a hostname that never registered
-with `204` and ignores it, so a node only appears after a successful
-registration.
+Registration carries the node's address and CPU/memory capacity; a heartbeat
+carries only the hostname and the observed containers. The control plane
+answers a heartbeat from a hostname with no node record with `404` and a detail
+that says to register again, because a heartbeat cannot create a node without
+its capacity. The shared-secret check runs first, so a caller without the
+secret gets the usual `401` and cannot learn which hostnames are registered.
+An agent from before this change logs the `404` as a failed heartbeat and keeps
+going; restart it to bring the node back.
 
 ## GitHub authentication and delivery
 
@@ -235,7 +241,8 @@ docker compose -f docker-compose.dev.yml up -d --force-recreate control-plane
 In the App's **Permissions & events**, subscribe to **Push** and **Pull
 request**. Posting the PR-environment comment also needs write access to
 pull requests (or issues), because the comment goes through the issues
-comments API.
+comments API. Rudder lists the PR's comments to find the one it posted before
+and edits it, which the same permission covers.
 
 ### Signature verification always runs
 
@@ -349,9 +356,18 @@ This is what the code does for each step. You can use either relay.
 3. **Find the URL.** System hostnames are
    `{service}.{environment}.{RUDDER_BASE_DOMAIN}`, so with the local default
    `RUDDER_BASE_DOMAIN=localhost` the address is
-   `http://<service>.pr-<number>-<project-id-prefix>.localhost`. Rudder posts a
-   "deployment queued" comment on the PR. Once the health-gated release is
-   live, the reconciler posts a "ready" comment through a retrying outbox.
+   `http://<service>.pr-<number>-<project-id-prefix>.localhost`. Rudder keeps
+   one PR-environment comment per project on the PR and edits it in place:
+   each delivery that queues a new deployment sets it to "deployment queued
+   for `<sha>`", and once the health-gated release is live the reconciler sets
+   it to "ready for `<sha>`" through a retrying outbox. The comment starts with
+   a hidden marker (`<!-- rudder:pr-environment:<project-id> -->`) that Rudder
+   uses to find it again; only a bot comment with that marker is edited, and if
+   it was deleted Rudder posts a new one. A redelivered event for a commit that
+   is already queued does not touch the comment. A failed GitHub call is
+   logged and never fails the webhook delivery, because the environment and
+   deployment rows are already committed; the ready notice is retried by the
+   outbox.
    - **Kind runtime:** the ingress is on host port 80, so the commented URL
      works as written.
    - **Docker runtime:** Traefik is published on

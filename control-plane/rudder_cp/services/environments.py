@@ -39,7 +39,7 @@ from rudder_cp.schemas.environment import (
     EnvironmentReplace,
     EnvironmentUpdate,
 )
-from rudder_cp.services import domains, services, traefik
+from rudder_cp.services import domains, pr_notifications, services, traefik
 from rudder_cp.services.agent_client import AgentClient
 from rudder_cp.services.github_app import GitHubAppClient, GitHubAppError
 from rudder_cp.services.kubernetes_namespace import environment_namespace
@@ -549,6 +549,7 @@ async def handle_pull_request(
                 )
             ).all()
         )
+        queued_any = False
         for target in targets:
             if isinstance(target.build_config.get("managed_by_service_id"), str):
                 continue
@@ -564,7 +565,13 @@ async def handle_pull_request(
                 session.add(
                     Deployment(service_id=target.id, commit_sha=sha, status=DeploymentStatus.QUEUED)
                 )
+                queued_any = True
         session.commit()
+        if not queued_any:
+            # A redelivery of a commit that is already queued or live: the PR
+            # comment already says so, and rewriting it to "queued" could hide
+            # a "ready" status that is still true.
+            continue
 
         # A Compose import can carry databases alongside its public app.  The
         # PR comment must point to the imported app, never whichever system
@@ -586,14 +593,21 @@ async def handle_pull_request(
         if hostname and imported is not None:
             # Deployment runs asynchronously.  Do not present the URL as
             # ready before its health-gated release has actually gone live.
-            # The environment/deployment rows are idempotent by project/PR
-            # and commit SHA, so retrying the queued notification is safe.
-            await github.comment_on_pull_request(
+            # The rows above are already committed, so a GitHub failure is
+            # logged, never turned into a failed (and retried) delivery.  The
+            # one Rudder comment per project and PR is edited in place, so
+            # each push updates it rather than adding another comment.
+            await _try_comment(
+                github,
                 imported.installation_id,
                 repo,
                 number,
-                "Rudder PR environment deployment queued: "
-                f"{domains.public_url(hostname, settings)}",
+                pr_notifications.pr_environment_comment(
+                    existing.project_id,
+                    f"Rudder PR environment deployment queued{pr_notifications.for_commit(sha)}: "
+                    f"{domains.public_url(hostname, settings)}",
+                ),
+                upsert=True,
             )
     if created:
         return {"environments": created, "detail": "created"}
@@ -686,11 +700,21 @@ async def _comment_pr_environment_limit_reached(
 
 
 async def _try_comment(
-    github: GitHubAppClient, installation_id: int, repo: str, number: int, body: str
+    github: GitHubAppClient,
+    installation_id: int,
+    repo: str,
+    number: int,
+    body: str,
+    *,
+    upsert: bool = False,
 ) -> None:
-    """Post a PR comment, logging rather than failing the webhook on error."""
+    """Post (or, with ``upsert``, update) a PR comment, logging rather than
+    failing the webhook on error."""
     try:
-        await github.comment_on_pull_request(installation_id, repo, number, body)
+        if upsert:
+            await github.upsert_pull_request_comment(installation_id, repo, number, body)
+        else:
+            await github.comment_on_pull_request(installation_id, repo, number, body)
     except GitHubAppError as exc:
         log.warning("could not comment on pull request %s#%s: %s", repo, number, exc)
 
