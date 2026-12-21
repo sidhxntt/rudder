@@ -167,6 +167,44 @@ describe("Operations", () => {
     expect(hooks.mutation.mutate).toHaveBeenCalledWith("old");
   });
 
+  it("never lists the live release or a pruned release as a restore target", () => {
+    const original = hooks.deployments.data;
+    const release = { service_id: "service-1", image_tag: "registry/app:x", error_message: null, created_at: "2026-07-27T00:00:00Z", became_live_at: "2026-07-27T00:00:01Z" };
+    hooks.deployments.data = [
+      { ...release, id: "live", status: "live", commit_sha: "1111111aaaa", reason: "operations" },
+      { ...release, id: "previous", status: "superseded", commit_sha: "2222222bbbb", reason: "operations" },
+      { ...release, id: "pruned", status: "superseded", commit_sha: "3333333cccc", pruned_at: "2026-07-28T00:00:00Z" },
+    ] as unknown as typeof hooks.deployments.data;
+    try {
+      render(<Operations service={app} />);
+
+      expect(screen.getAllByRole("button", { name: "Restore" })).toHaveLength(1);
+      expect(screen.getByText("2222222")).toBeTruthy();
+      expect(screen.getByText("operations")).toBeTruthy();
+      expect(screen.queryByText(/^1111111/)).toBeNull();
+      expect(screen.queryByText(/^3333333/)).toBeNull();
+    } finally {
+      hooks.deployments.data = original;
+    }
+  });
+
+  it("says why there is nothing to restore when only the live and pruned releases exist", () => {
+    const original = hooks.deployments.data;
+    const release = { service_id: "service-1", image_tag: "registry/app:x", error_message: null, created_at: "2026-07-27T00:00:00Z", became_live_at: "2026-07-27T00:00:01Z" };
+    hooks.deployments.data = [
+      { ...release, id: "live", status: "live", commit_sha: "1111111aaaa" },
+      { ...release, id: "pruned", status: "superseded", commit_sha: "3333333cccc", pruned_at: "2026-07-28T00:00:00Z" },
+    ] as unknown as typeof hooks.deployments.data;
+    try {
+      render(<Operations service={app} />);
+
+      expect(screen.queryByRole("button", { name: "Restore" })).toBeNull();
+      expect(screen.getByText(/No earlier release to restore\. The live release is already serving, and pruned releases cannot be restored/)).toBeTruthy();
+    } finally {
+      hooks.deployments.data = original;
+    }
+  });
+
   it("does not expose database write controls for an application", () => {
     render(<Operations service={app} />);
     expect(screen.getByText("Data controls are unavailable until Rudder confirms managed database capability for this service.")).toBeTruthy();

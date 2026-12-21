@@ -1,6 +1,6 @@
 "use client";
 
-import { deploymentStatusLabel, shortAgo } from "@/lib/status";
+import { deploymentReasonTitle, deploymentStatusLabel, isRestorable, shortAgo } from "@/lib/status";
 import type { Deployment, DeploymentStatus } from "@/lib/types";
 import { Button } from "@/components/ui/button";
 
@@ -56,10 +56,7 @@ export function DeployHistory({
         <tbody>
           {deployments.map((deployment) => {
             const pruned = Boolean(deployment.pruned_at);
-            const canRollback =
-              Boolean(deployment.image_tag) &&
-              deployment.status === "superseded" &&
-              !pruned;
+            const canRollback = isRestorable(deployment);
             const permanentUrl = deploymentUrls[deployment.id];
             return (
             <tr
@@ -76,12 +73,12 @@ export function DeployHistory({
                 <span className="font-mono text-micro text-ink">
                   {deployment.commit_sha ? deployment.commit_sha.slice(0, 7) : "—"}
                 </span>
-                {deployment.reason === "operations" ? (
+                {deployment.reason ? (
                   <span
                     className="ml-sm text-micro text-ink-mute"
-                    title="The live image re-released to apply service operations (scale, resources, …)"
+                    title={deploymentReasonTitle(deployment.reason)}
                   >
-                    operations
+                    {deployment.reason}
                   </span>
                 ) : null}
               </td>
@@ -104,7 +101,10 @@ export function DeployHistory({
               <td className="px-lg py-sm text-right">
                 <div className="flex items-center justify-end gap-sm">
                   <span className="text-micro text-ink-faint">
-                    {deployment.became_live_at ? `live ${shortAgo(deployment.became_live_at)}` : "—"}
+                    {/* When it went live, not that it is live: a superseded
+                        row keeps its timestamp. The status column says which
+                        release is serving. */}
+                    {deployment.became_live_at ? `went live ${shortAgo(deployment.became_live_at)}` : "—"}
                   </span>
                   {permanentUrl ? (
                     <a

@@ -147,3 +147,29 @@ it("labels an operations re-release and never offers to restore a pruned release
   expect(screen.getByText("pruned")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Restore" })).toBeNull();
 });
+
+it("says when a release went live rather than calling a superseded one live", () => {
+  render(
+    <DeployHistory
+      selectedId={null}
+      onSelect={vi.fn()}
+      deployments={[
+        {
+          id: "previous",
+          service_id: "service",
+          status: "superseded",
+          image_tag: "registry/app:old",
+          commit_sha: "oldcommit",
+          error_message: null,
+          reason: "import",
+          created_at: "2026-07-20T00:00:00Z",
+          became_live_at: "2026-07-20T00:01:00Z",
+        },
+      ]}
+    />,
+  );
+
+  expect(screen.getByText(/^went live /)).toBeTruthy();
+  expect(screen.queryByText(/^live /)).toBeNull();
+  expect(screen.getByText("import").getAttribute("title")).toBe("Release reason: import");
+});

@@ -79,6 +79,31 @@ export function failedStage(deployment: Pick<Deployment, "image_tag">): ReleaseS
   return deployment.image_tag ? "deploy" : "build";
 }
 
+/**
+ * Whether a release can be restored (`POST /deployments/{id}/rollback`): a
+ * superseded release that still has its immutable image and was not pruned
+ * by Kubernetes release retention. The live release is already serving, so it
+ * is never a candidate. The CLI's `rudder history` applies the same rule.
+ */
+export function isRestorable(
+  deployment: Pick<Deployment, "status" | "image_tag" | "pruned_at">,
+): boolean {
+  return deployment.status === "superseded" && Boolean(deployment.image_tag) && !deployment.pruned_at;
+}
+
+export function restoreCandidates<T extends Pick<Deployment, "status" | "image_tag" | "pruned_at">>(
+  deployments: readonly T[],
+): T[] {
+  return deployments.filter(isRestorable);
+}
+
+/** Tooltip for a release's `reason` label; `rudder history` prints the same label. */
+export function deploymentReasonTitle(reason: string): string {
+  return reason === "operations"
+    ? "The live image re-released to apply service operations (scale, resources, …)"
+    : `Release reason: ${reason}`;
+}
+
 /** One short word-pair per deployment row: a failure names its stage. */
 export function deploymentStatusLabel(deployment: Pick<Deployment, "status" | "image_tag">): string {
   if (deployment.status === "failed") return `${failedStage(deployment)} failed`;

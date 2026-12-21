@@ -2,7 +2,7 @@ import { ApiError, type ApiClient } from "./client.js";
 
 export type StatusRow = {
   service: { id: string; name: string; kind?: string | null; build_config?: { managed_by_service_id?: string } | null };
-  deployments: Array<{ id?: string; status?: string | null; commit_sha?: string | null; error_message?: string | null; reason?: string | null }>;
+  deployments: Array<{ id?: string; status?: string | null; commit_sha?: string | null; error_message?: string | null; reason?: string | null; pruned_at?: string | null }>;
   instances: Array<{ deployment_id?: string; status?: string | null }>;
 };
 
@@ -61,7 +61,8 @@ export function formatCompactStatus(rows: StatusRow[], runtime?: RuntimeTarget |
     const state = current?.status ?? "not deployed";
     const management = managedBy(service, namesById);
     const health = management ?? (current ? releaseHealth(current.id, instances) : undefined);
-    const commit = current?.commit_sha ? ` · ${shortSha(current.commit_sha)}${reasonLabel(current)}` : "";
+    const release = current ? releaseSummary(current) : undefined;
+    const commit = release ? ` · ${release}` : "";
     const newer = latest ? ` · latest ${describe(latest)}` : "";
     const message = latest?.error_message ?? current?.error_message;
     const error = message ? `\n  ↳ ${shortError(message)}` : "";
@@ -79,7 +80,7 @@ export function toStatusAdvisorInput(rows: StatusRow[]): StatusAdvisorInput {
     logs: rows.map(({ service, deployments, instances }) => {
       const { current, latest } = currentDeployments(deployments);
       const health = managedBy(service, namesById) ?? releaseHealth(current?.id, instances);
-      const commit = current?.commit_sha ? `, commit ${shortSha(current.commit_sha)}${reasonLabel(current)}` : "";
+      const commit = current ? advisorRelease(current) : "";
       const newer = latest ? `, latest ${describe(latest)}` : "";
       const message = latest?.error_message ?? current?.error_message;
       const failure = message ? `, last error: ${shortError(message)}` : "";
@@ -94,16 +95,48 @@ function shortSha(sha: string): string {
 
 function describe(deployment: StatusDeployment): string {
   const status = deployment.status ?? "unknown";
-  return deployment.commit_sha ? `${shortSha(deployment.commit_sha)}${reasonLabel(deployment)} ${status}` : status;
+  const release = releaseSummary(deployment);
+  return release ? `${release} ${status}` : status;
 }
 
 /**
- * A release that re-runs the live image to apply service operations (scale,
- * resources, ...) has the same commit as the deploy before it; say so instead
- * of showing what looks like a duplicate deploy.
+ * The commit and release notes of one deployment, `ffe1150 (operations
+ * re-release)`. An image service has no commit, so its notes stand alone
+ * rather than being dropped with the missing SHA.
  */
-export function reasonLabel(deployment: Pick<StatusDeployment, "reason">): string {
-  return deployment.reason === "operations" ? " (operations re-release)" : "";
+export function releaseSummary(deployment: Pick<StatusDeployment, "commit_sha" | "reason" | "pruned_at">): string | undefined {
+  const notes = releaseNotes(deployment);
+  const parts = [deployment.commit_sha ? shortSha(deployment.commit_sha) : undefined, notes.length ? `(${notes.join(", ")})` : undefined];
+  const summary = parts.filter(Boolean).join(" ");
+  return summary || undefined;
+}
+
+function advisorRelease(deployment: StatusDeployment): string {
+  const notes = releaseNotes(deployment);
+  const label = notes.length ? ` (${notes.join(", ")})` : "";
+  if (deployment.commit_sha) return `, commit ${shortSha(deployment.commit_sha)}${label}`;
+  return notes.length ? `, ${notes.join(", ")}` : "";
+}
+
+/**
+ * Why a release reads differently from an ordinary deploy of source. A
+ * release that re-runs the live image to apply service operations (scale,
+ * resources, ...) has the same commit or image as the deploy before it; say
+ * so instead of showing what looks like a duplicate deploy. A release removed
+ * by Kubernetes release retention can no longer be restored.
+ */
+export function releaseNotes(deployment: Pick<StatusDeployment, "reason" | "pruned_at">): string[] {
+  const notes: string[] = [];
+  if (deployment.reason === "operations") notes.push("operations re-release");
+  else if (deployment.reason) notes.push(deployment.reason);
+  if (deployment.pruned_at) notes.push("pruned");
+  return notes;
+}
+
+/** ` (operations re-release)`, or an empty string for an ordinary release. */
+export function reasonLabel(deployment: Pick<StatusDeployment, "reason" | "pruned_at">): string {
+  const notes = releaseNotes(deployment);
+  return notes.length ? ` (${notes.join(", ")})` : "";
 }
 
 function managedBy(service: StatusRow["service"], namesById: Map<string, string>): string | undefined {

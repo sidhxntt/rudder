@@ -16,7 +16,7 @@ import {
   type OnNodeDrag,
 } from "@xyflow/react";
 import { useParams, useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState, type MouseEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 
 import {
   useDomains,
@@ -33,6 +33,7 @@ import { acceptAdvisorItem, scanAdvisor } from "@/lib/api";
 
 import { AddServicePanel } from "./add-service";
 import { DetailPanel } from "./detail-panel";
+import { KeepSelectionInView } from "./canvas-viewport";
 import { composeManagedByServiceId, composeReleaseOwnerId } from "./compose-lifecycle";
 import { ServiceNode, type ServiceNodeData } from "./service-node";
 import { AdvisorNode } from "./advisor-node";
@@ -293,6 +294,8 @@ export function EnvironmentCanvas({ environmentId }: { environmentId: string }) 
   }, []);
 
   const selectedService = serviceList.find((service) => service.id === selectedServiceId) ?? null;
+  const panelOpen = projectSettingsOpen || addServiceOpen || selectedService !== null;
+  const paneRef = useRef<HTMLDivElement>(null);
   const operatorContext = canvasOperatorContext({
     serviceCount: serviceList.length,
     selectedServiceName: selectedService?.name ?? null,
@@ -300,7 +303,7 @@ export function EnvironmentCanvas({ environmentId }: { environmentId: string }) 
 
   return (
     <div className="flex h-full min-h-0 w-full">
-      <div className="relative min-w-0 flex-1">
+      <div ref={paneRef} className="relative min-w-0 flex-1">
         <section
           aria-label="Deployment canvas context"
           aria-live="polite"
@@ -388,6 +391,11 @@ export function EnvironmentCanvas({ environmentId }: { environmentId: string }) 
             color="var(--rd-hairline)"
           />
           <Controls showInteractive={false} position="bottom-right" />
+          <KeepSelectionInView
+            selectedId={selectedService?.id ?? null}
+            panelOpen={panelOpen}
+            paneRef={paneRef}
+          />
         </ReactFlow>
 
         {services.isSuccess && serviceList.length === 0 ? (
