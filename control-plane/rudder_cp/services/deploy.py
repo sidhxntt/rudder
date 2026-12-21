@@ -72,6 +72,7 @@ from rudder_cp.services.kubernetes_namespace import environment_namespace
 from rudder_cp.services.kubernetes_releases import (
     DATA_ROLES,
     is_catalog_template,
+    is_private_data_service,
     kubernetes_release_refusal,
     standalone_is_public,
 )
@@ -82,6 +83,7 @@ from rudder_cp.services.operation_reconciler import (
     reconcile_runtime_operations,
 )
 from rudder_cp.services.pr_notifications import enqueue_ready_notification
+from rudder_cp.services.release_retention import retire_superseded_releases
 
 log = logging.getLogger("rudder_cp.deploy")
 
@@ -433,11 +435,16 @@ async def _deploy_locked(
     # A permanent deployment URL is part of a successful release contract.
     # Create it before the one promotion commit so a routing artifact failure
     # cannot leave a live deployment without its immutable URL.
-    try:
-        await domains.create_deployment_domain(session, deployment=deployment)
-    except RudderError as exc:
-        await _discard_replicas(agent, session, placement_intents, service)
-        return _fail(session, deployment, f"Could not create permanent deployment URL. {exc}")
+    # A private data service (database, cache, ...) is never routed, so it
+    # gets no pinned URL that would only answer 404.
+    if not is_private_data_service(service):
+        try:
+            await domains.create_deployment_domain(session, deployment=deployment)
+        except RudderError as exc:
+            await _discard_replicas(agent, session, placement_intents, service)
+            return _fail(
+                session, deployment, f"Could not create permanent deployment URL. {exc}"
+            )
 
     # ------------------------------------------------------------- shift
     for instance in placement_intents:
@@ -753,6 +760,41 @@ async def _deploy_imported_kubernetes(
     settings: Settings,
 ) -> DeployOutcome:
     """Release an imported Compose graph through the Kubernetes runtime."""
+    app_mapping = session.exec(
+        select(GitHubImportService).where(
+            GitHubImportService.github_import_id == imported.id,
+            GitHubImportService.service_id == service.id,
+        )
+    ).first()
+    return await _release_on_kubernetes(
+        deployment,
+        service,
+        project_id=imported.project_id,
+        build_members=imported_members_builder(
+            deployment, service, imported, session=session, settings=settings
+        ),
+        # Only a publicly routed application gets a deployment-pinned URL; a
+        # private graph has no Ingress the pinned host could resolve through.
+        routes_permanent_url=app_mapping is not None and app_mapping.is_public,
+        session=session,
+        store=store,
+        settings=settings,
+    )
+
+
+def imported_members_builder(
+    deployment: Deployment,
+    service: Service,
+    imported: GitHubImport,
+    *,
+    session: Session,
+    settings: Settings,
+) -> MemberBuilder:
+    """Describe every member of an imported graph for ``deployment``'s image.
+
+    Used by a release and by the in-place data-operation path
+    (``services.data_operations``), so both render a member identically.
+    """
 
     async def build_members(
         permanent_domain: Domain | None,
@@ -846,15 +888,7 @@ async def _deploy_imported_kubernetes(
             )
         return members
 
-    return await _release_on_kubernetes(
-        deployment,
-        service,
-        project_id=imported.project_id,
-        build_members=build_members,
-        session=session,
-        store=store,
-        settings=settings,
-    )
+    return build_members
 
 
 async def _deploy_standalone_kubernetes(
@@ -878,6 +912,24 @@ async def _deploy_standalone_kubernetes(
     environment = session.get(Environment, service.environment_id)
     if environment is None:
         return _fail(session, deployment, "The service's environment no longer exists.")
+    return await _release_on_kubernetes(
+        deployment,
+        service,
+        project_id=environment.project_id,
+        build_members=standalone_members_builder(deployment, service, session=session),
+        # A private data service (database, cache, ...) or a portless worker
+        # has no Ingress, so it never gets a deployment-pinned URL either.
+        routes_permanent_url=standalone_is_public(service),
+        session=session,
+        store=store,
+        settings=settings,
+    )
+
+
+def standalone_members_builder(
+    deployment: Deployment, service: Service, *, session: Session
+) -> MemberBuilder:
+    """Describe a standalone service as a one-member release of ``deployment``."""
 
     async def build_members(
         permanent_domain: Domain | None,
@@ -925,15 +977,7 @@ async def _deploy_standalone_kubernetes(
             )
         ]
 
-    return await _release_on_kubernetes(
-        deployment,
-        service,
-        project_id=environment.project_id,
-        build_members=build_members,
-        session=session,
-        store=store,
-        settings=settings,
-    )
+    return build_members
 
 
 def _public_domain(session: Session, service_id: UUID) -> Domain | None:
@@ -991,6 +1035,7 @@ async def _release_on_kubernetes(
     *,
     project_id: UUID,
     build_members: MemberBuilder,
+    routes_permanent_url: bool,
     session: Session,
     store: BuildLogStore,
     settings: Settings,
@@ -1001,6 +1046,14 @@ async def _release_on_kubernetes(
     placement and readiness. The ``Instance`` schema still requires a node
     reference, so a managed cluster uses an accounting-only virtual node;
     neither it nor any legacy Rudder agent schedules individual pods.
+
+    ``routes_permanent_url`` is False for a release with no public route (a
+    private database, cache or worker): it gets no deployment-pinned domain,
+    because nothing would route that hostname.
+
+    After promotion, superseded releases of the same service are stopped
+    (scaled to zero) and those beyond the retention count are pruned; see
+    :func:`services.release_retention.retire_superseded_releases`.
     """
     deployment.status = DeploymentStatus.DEPLOYING
     session.add(deployment)
@@ -1027,17 +1080,23 @@ async def _release_on_kubernetes(
     api: AsyncKubernetesApi | None = None
     runtime: KubernetesRuntime | None = None
     members: list[_ReleaseMember] = []
+    new_stateful: list[str] = []
     namespace = ""
     permanent_domain: Domain | None = None
     try:
         # Reserve the immutable hostname before Kubernetes can update the
         # stable route.  The host is then rendered as its own release-scoped
         # Ingress below, rather than merely being a database artifact.
-        permanent_domain = await domains.create_deployment_domain(
-            session, deployment=deployment
-        )
+        if routes_permanent_url:
+            permanent_domain = await domains.create_deployment_domain(
+                session, deployment=deployment
+            )
         built = await build_members(permanent_domain)
         members = [member for member, _ in built]
+        # Stateful members this release creates for the first time. They are
+        # shared across releases, so candidate cleanup never selects them;
+        # failure compensation removes them explicitly below.
+        new_stateful = _new_stateful_members(session, service.id, built)
         namespace = dns_label(environment_namespace(settings, service.environment_id))
         runtime_settings = runtime_settings_from(settings)
         api = await load_kubernetes_client(settings)
@@ -1082,6 +1141,9 @@ async def _release_on_kubernetes(
                     deployment.id,
                     cleanup_exc,
                 )
+            await _remove_new_stateful_members(
+                api, namespace, new_stateful, store=store, deployment_id=deployment.id
+            )
         if permanent_domain is not None:
             session.delete(permanent_domain)
         if members:
@@ -1131,6 +1193,9 @@ async def _release_on_kubernetes(
         if api is not None and namespace:
             with suppress(ApiException, OSError):
                 await api.delete_release(namespace, str(deployment.id))
+            await _remove_new_stateful_members(
+                api, namespace, new_stateful, store=store, deployment_id=deployment.id
+            )
         if permanent_domain is not None:
             persisted_domain = session.get(Domain, permanent_domain.id)
             if persisted_domain is not None:
@@ -1197,6 +1262,10 @@ async def _release_on_kubernetes(
                 await api.delete_release(namespace, str(deployment.id))
             except Exception as cleanup_exc:
                 restore_error = cleanup_exc
+            else:
+                await _remove_new_stateful_members(
+                    api, namespace, new_stateful, store=store, deployment_id=deployment.id
+                )
 
         if restore_error is None:
             # Revert the durable pointer only after Kubernetes is back on the
@@ -1242,6 +1311,19 @@ async def _release_on_kubernetes(
             f"Could not promote Kubernetes public routes: {exc}; "
             f"rollback was not completed: {restore_error}"
         ) from exc
+    else:
+        # The new release serves all traffic. Stop the releases it replaced
+        # and prune the ones beyond retention. Best effort: a failure here is
+        # logged and never fails the release that just went live.
+        assert api is not None
+        await retire_superseded_releases(
+            session,
+            api,
+            service_id=service.id,
+            namespace=namespace,
+            settings=settings,
+            on_progress=lambda text: _append_release_log(store, deployment.id, text),
+        )
     finally:
         if api is not None:
             with suppress(Exception):
@@ -1256,6 +1338,69 @@ async def _release_on_kubernetes(
 
 
 # --------------------------------------------------------------------- helpers
+
+
+def _new_stateful_members(
+    session: Session,
+    owner_id: UUID,
+    built: list[tuple[_ReleaseMember, KubernetesComposeService]],
+) -> list[str]:
+    """StatefulSet members no successful release of ``owner_id`` has run yet.
+
+    A stateful member's StatefulSet is shared by every release, so it exists
+    before this candidate only if an earlier release went live with it (every
+    live release records one ``Instance`` per member). A CloudNativePG member
+    is excluded: its operator owns the Cluster's storage, so failure
+    compensation never deletes it.
+    """
+    released = set(
+        session.exec(
+            select(Instance.compose_service)
+            .join(Deployment, Deployment.id == Instance.deployment_id)  # type: ignore[arg-type]
+            .where(
+                Deployment.service_id == owner_id,
+                Deployment.status.in_(  # type: ignore[attr-defined]
+                    [DeploymentStatus.LIVE, DeploymentStatus.SUPERSEDED]
+                ),
+            )
+        ).all()
+    )
+    return [
+        member.name
+        for member, spec in built
+        if member.stateful
+        and spec.managed_database_engine is None
+        and member.name not in released
+    ]
+
+
+async def _remove_new_stateful_members(
+    api: AsyncKubernetesApi,
+    namespace: str,
+    names: list[str],
+    *,
+    store: BuildLogStore,
+    deployment_id: UUID,
+) -> None:
+    """Failure compensation for StatefulSets the failed release created.
+
+    ``delete_release`` selects only release-labelled objects, so a never-ready
+    StatefulSet created by a failed first release would otherwise keep
+    restarting in the namespace. Its PersistentVolumeClaim is retained, as
+    for every failed candidate.
+    """
+    for name in names:
+        try:
+            await api.delete_stateful_member(namespace, name)
+        except Exception as exc:  # noqa: BLE001 - compensation is best effort
+            log.warning("could not remove new stateful member %s: %s", name, exc)
+            continue
+        await _append_release_log(
+            store,
+            deployment_id,
+            f"kubernetes: removed {name}, which this failed release created "
+            "(its data volume claim is kept)\n",
+        )
 
 
 def _kubernetes_accounting_anchor(session: Session, settings: Settings) -> Node | None:

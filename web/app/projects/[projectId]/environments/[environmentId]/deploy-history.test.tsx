@@ -109,3 +109,41 @@ it("names the stage a failed release stopped at, in the failure colour", () => {
   expect(screen.getByText("deploy failed").className).toContain("text-status-failed");
   expect(screen.getByText("build failed").className).toContain("text-status-failed");
 });
+
+it("labels an operations re-release and never offers to restore a pruned release", () => {
+  render(
+    <DeployHistory
+      selectedId="ops"
+      onSelect={vi.fn()}
+      onRollback={vi.fn()}
+      deployments={[
+        {
+          id: "ops",
+          service_id: "service",
+          status: "live",
+          image_tag: "registry/app:known-good",
+          commit_sha: "samecommit",
+          error_message: null,
+          reason: "operations",
+          created_at: "2026-07-28T00:00:00Z",
+          became_live_at: "2026-07-28T00:01:00Z",
+        },
+        {
+          id: "pruned",
+          service_id: "service",
+          status: "superseded",
+          image_tag: "registry/app:old",
+          commit_sha: "oldcommit",
+          error_message: null,
+          created_at: "2026-07-20T00:00:00Z",
+          became_live_at: "2026-07-20T00:01:00Z",
+          pruned_at: "2026-07-28T00:02:00Z",
+        },
+      ]}
+    />,
+  );
+
+  expect(screen.getByText("operations")).toBeTruthy();
+  expect(screen.getByText("pruned")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Restore" })).toBeNull();
+});

@@ -1,0 +1,209 @@
+"""Superseded Kubernetes releases: stopped rollback targets, bounded history.
+
+A Kubernetes release is immutable: every deployment of a stateless member runs
+under a release-qualified name (``api-1a2b3c4d``), so the previous release can
+keep serving until the candidate is ready. Once the candidate is live the old
+release has no traffic left, but its Pods would still hold CPU, memory and Pod
+quota in the environment namespace. Left running, every release adds Pods
+until the namespace ResourceQuota refuses the next one.
+
+So, on the Kubernetes runtime:
+
+* **Stop.** As soon as a release is promoted, every superseded release of the
+  same service is scaled to zero and its CronJobs are suspended
+  (:meth:`AsyncKubernetesApi.scale_release`). Its objects stay, so it remains
+  a rollback target. Its Instance rows become ``stopped``.
+* **Restart on rollback.** Restoring a stopped release scales it back to the
+  replica count it was stopped at and waits for readiness *before* the stable
+  route moves (``services.rollbacks``). The release it replaced is then
+  stopped in turn.
+* **Prune.** Only ``RUDDER_KUBERNETES_RELEASE_RETENTION`` (default 5) stopped
+  releases are kept per service, most recently live first. Older ones are
+  deleted (``delete_release``), their deployment-pinned domain is removed and
+  the Deployment row records ``pruned_at``; a pruned release can no longer be
+  restored, only redeployed from its commit. A release that a user's own
+  domain is pinned to is never pruned.
+
+Stateful members (StatefulSets and CloudNativePG clusters) are shared by every
+release and are never stopped or pruned here. Members of an imported graph and
+standalone services follow the same rules, on every Kubernetes provider.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
+from typing import Protocol
+from uuid import UUID
+
+from sqlmodel import Session, select
+
+from rudder_cp.config import Settings
+from rudder_cp.models import (
+    Deployment,
+    DeploymentStatus,
+    Domain,
+    DomainTargetType,
+    Instance,
+    InstanceStatus,
+)
+
+log = logging.getLogger("rudder_cp.release_retention")
+
+ProgressCallback = Callable[[str], Awaitable[None]]
+
+
+class ReleaseScaler(Protocol):
+    async def scale_release(self, namespace: str, release_id: str, *, running: bool) -> int: ...
+
+    async def delete_release(self, namespace: str, release_id: str) -> None: ...
+
+
+def platform_deployment_hostname_prefix(deployment_id: UUID) -> str:
+    """The prefix of the ``d-<id>`` host ``domains.create_deployment_domain`` gives."""
+    return f"d-{deployment_id.hex[:12]}."
+
+
+def stopped_release_targets(session: Session, service_id: UUID) -> list[Deployment]:
+    """Superseded, successfully released, not yet pruned; most recently live first."""
+    rows = session.exec(
+        select(Deployment).where(
+            Deployment.service_id == service_id,
+            Deployment.status == DeploymentStatus.SUPERSEDED,
+            Deployment.pruned_at.is_(None),  # type: ignore[union-attr]
+        )
+    ).all()
+    released = [
+        deployment
+        for deployment in rows
+        if session.exec(
+            select(Instance.id).where(Instance.deployment_id == deployment.id)
+        ).first()
+        is not None
+    ]
+    return sorted(released, key=_recency, reverse=True)
+
+
+async def retire_superseded_releases(
+    session: Session,
+    api: ReleaseScaler,
+    *,
+    service_id: UUID,
+    namespace: str,
+    settings: Settings,
+    on_progress: ProgressCallback | None = None,
+) -> None:
+    """Stop every superseded release of ``service_id`` and prune beyond retention.
+
+    Never raises: the release that just went live must not fail because an
+    old one could not be stopped. A failure is logged and retried by the next
+    release or rollback, which recomputes the same set.
+    """
+    try:
+        targets = stopped_release_targets(session, service_id)
+        keep = settings.kubernetes_release_retention
+        for index, deployment in enumerate(targets):
+            release_id = str(deployment.id)
+            if index >= keep and not _user_domain_pinned(session, deployment.id):
+                await api.delete_release(namespace, release_id)
+                _mark_pruned(session, deployment)
+                session.commit()
+                await _progress(
+                    on_progress,
+                    f"kubernetes: pruned superseded release {release_id[:8]} "
+                    f"(keeping {keep} stopped releases)\n",
+                )
+                continue
+            if not _has_running_instances(session, deployment.id):
+                continue
+            await api.scale_release(namespace, release_id, running=False)
+            mark_release_stopped(session, deployment.id)
+            session.commit()
+            await _progress(
+                on_progress,
+                f"kubernetes: stopped superseded release {release_id[:8]}; "
+                "it is kept as a rollback target\n",
+            )
+    except Exception as exc:  # noqa: BLE001 - best effort by design
+        session.rollback()
+        log.warning("could not retire superseded releases of %s: %s", service_id, exc)
+        await _progress(
+            on_progress,
+            f"kubernetes: could not stop superseded releases yet ({exc}); "
+            "the next release retries\n",
+        )
+
+
+def mark_release_stopped(session: Session, deployment_id: UUID) -> None:
+    now = datetime.now(UTC)
+    for instance in session.exec(
+        select(Instance).where(
+            Instance.deployment_id == deployment_id,
+            Instance.status != InstanceStatus.STOPPED,
+        )
+    ).all():
+        instance.status = InstanceStatus.STOPPED
+        instance.stopped_at = now
+        session.add(instance)
+
+
+def mark_release_running(session: Session, deployment_id: UUID) -> None:
+    for instance in session.exec(
+        select(Instance).where(Instance.deployment_id == deployment_id)
+    ).all():
+        instance.status = InstanceStatus.HEALTHY
+        instance.stopped_at = None
+        session.add(instance)
+
+
+def _mark_pruned(session: Session, deployment: Deployment) -> None:
+    deployment.pruned_at = datetime.now(UTC)
+    session.add(deployment)
+    mark_release_stopped(session, deployment.id)
+    prefix = platform_deployment_hostname_prefix(deployment.id)
+    for domain in session.exec(
+        select(Domain).where(Domain.deployment_id == deployment.id)
+    ).all():
+        if domain.hostname.startswith(prefix):
+            session.delete(domain)
+
+
+def _user_domain_pinned(session: Session, deployment_id: UUID) -> bool:
+    prefix = platform_deployment_hostname_prefix(deployment_id)
+    return any(
+        not domain.hostname.startswith(prefix)
+        for domain in session.exec(
+            select(Domain).where(
+                Domain.deployment_id == deployment_id,
+                Domain.target_type == DomainTargetType.DEPLOYMENT,
+            )
+        ).all()
+    )
+
+
+def _has_running_instances(session: Session, deployment_id: UUID) -> bool:
+    return (
+        session.exec(
+            select(Instance.id).where(
+                Instance.deployment_id == deployment_id,
+                Instance.status != InstanceStatus.STOPPED,
+            )
+        ).first()
+        is not None
+    )
+
+
+def _recency(deployment: Deployment) -> tuple[datetime, datetime]:
+    def aware(value: datetime | None) -> datetime:
+        if value is None:
+            return datetime.min.replace(tzinfo=UTC)
+        # SQLite hands back naive datetimes; Postgres does not.
+        return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+
+    return aware(deployment.became_live_at), aware(deployment.created_at)
+
+
+async def _progress(on_progress: ProgressCallback | None, text: str) -> None:
+    if on_progress is not None:
+        await on_progress(text)

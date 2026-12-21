@@ -13,7 +13,8 @@ Kubernetes adapter and proves:
 * a Pod in the namespace reaches both services by service name;
 * a scale operation reconciles through the service's own release, without a
   build;
-* with the local MinIO target configured, a backup of the template completes;
+* with the local MinIO target configured, a backup of the template completes
+  in place on its CloudNativePG cluster, without any new release;
 * deleting the image service removes its Kubernetes objects.
 
 The Docker node agent is passed as ``object()``: any use of it fails the run.
@@ -67,7 +68,7 @@ from rudder_cp.runtime.kubernetes import AsyncKubernetesApi
 from rudder_cp.runtime.models import dns_label
 from rudder_cp.runtime.targets import runtime_settings_from
 from rudder_cp.schemas.service import ServiceCreate
-from rudder_cp.services import operation_dispatch, variables
+from rudder_cp.services import data_operations, operation_dispatch, variables
 from rudder_cp.services import operations as operation_ops
 from rudder_cp.services import services as service_ops
 from rudder_cp.services.deploy import run_deployment
@@ -474,12 +475,20 @@ async def _backup_postgres(engine, settings, store, created: Standalone) -> None
             owner_id=created.owner_id,
         )
         operation_id = operation.id
+        deployments_before = len(session.exec(select(Deployment)).all())
+        reconciled = await data_operations.reconcile_pending_data_operations(
+            session, engine=engine, settings=settings
+        )
         queued = operation_dispatch.queue_pending_operation_reconciliations(
             session, settings=settings
         )
-    if len(queued) != 1:
-        raise RuntimeError(f"expected one backup release, got {queued}")
-    await run(engine, settings, store, queued[0])
+        deployments_after = len(session.exec(select(Deployment)).all())
+    if reconciled != 1 or queued or deployments_after != deployments_before:
+        raise RuntimeError(
+            "a backup must be reconciled in place without a release: "
+            f"reconciled={reconciled}, queued={queued}, "
+            f"deployments {deployments_before} -> {deployments_after}"
+        )
     with Session(engine) as session:
         operation = session.get(ServiceOperation, operation_id)
         if operation is None or operation.status is not OperationStatus.HEALTHY:

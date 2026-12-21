@@ -55,9 +55,11 @@ export function DeployHistory({
       <table className="w-full border-collapse">
         <tbody>
           {deployments.map((deployment) => {
+            const pruned = Boolean(deployment.pruned_at);
             const canRollback =
               Boolean(deployment.image_tag) &&
-              deployment.status === "superseded";
+              deployment.status === "superseded" &&
+              !pruned;
             const permanentUrl = deploymentUrls[deployment.id];
             return (
             <tr
@@ -74,11 +76,27 @@ export function DeployHistory({
                 <span className="font-mono text-micro text-ink">
                   {deployment.commit_sha ? deployment.commit_sha.slice(0, 7) : "—"}
                 </span>
+                {deployment.reason === "operations" ? (
+                  <span
+                    className="ml-sm text-micro text-ink-mute"
+                    title="The live image re-released to apply service operations (scale, resources, …)"
+                  >
+                    operations
+                  </span>
+                ) : null}
               </td>
               <td className="py-sm">
                 <span className={`text-micro ${STATUS_COLOR[deployment.status]}`}>
                   {deploymentStatusLabel(deployment)}
                 </span>
+                {pruned ? (
+                  <span
+                    className="ml-sm text-micro text-ink-faint"
+                    title="Removed by release retention; redeploy its commit to run it again"
+                  >
+                    pruned
+                  </span>
+                ) : null}
               </td>
               <td className="py-sm">
                 <span className="text-micro text-ink-mute">{shortAgo(deployment.created_at)}</span>
@@ -120,7 +138,9 @@ export function DeployHistory({
         </tbody>
       </table>
       <p className="px-lg py-md text-micro text-ink-faint">
-        Every deployment is an immutable artifact — image tags are never reused.
+        Every deployment is an immutable artifact — image tags are never reused. On
+        Kubernetes, earlier releases are stopped and kept as restore targets; the
+        oldest are pruned.
       </p>
     </div>
   );

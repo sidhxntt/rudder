@@ -124,6 +124,18 @@ def standalone_role(service: Service) -> str:
     return "database" if service.kind is ServiceKind.DATABASE else "web"
 
 
+def is_private_data_service(service: Service) -> bool:
+    """A database, cache, broker, search or storage service: never routed.
+
+    Such a service gets no system domain when it is created, no public
+    Ingress, and no deployment-pinned URL, on every runtime. Because it has no
+    system domain, a PR-environment clone (``environments.clone_environment``,
+    which routes only services that have one in the source) leaves it
+    unrouted too.
+    """
+    return service.kind is ServiceKind.DATABASE or standalone_role(service) in DATA_ROLES
+
+
 def standalone_is_public(service: Service) -> bool:
     """Applications with a port get their system domain as a public Ingress.
 
@@ -132,7 +144,7 @@ def standalone_is_public(service: Service) -> bool:
     """
     return (
         service.kind is ServiceKind.APP
-        and standalone_role(service) not in DATA_ROLES
+        and not is_private_data_service(service)
         and service.container_port > 0
     )
 

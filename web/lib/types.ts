@@ -219,8 +219,15 @@ export interface Deployment {
   image_tag: string | null;
   commit_sha: string | null;
   error_message: string | null;
+  /**
+   * Why the release exists when it is not a deploy of source. `"operations"`:
+   * the live image re-released to apply service operations (same commit).
+   */
+  reason?: string | null;
   created_at: string;
   became_live_at: string | null;
+  /** Kubernetes: retention removed this superseded release; it cannot be restored. */
+  pruned_at?: string | null;
 }
 
 export interface AdvisorDiagnosis {

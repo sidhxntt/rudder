@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { ApiError } from "./client.js";
-import { currentDeployments, formatCompactStatus, loadRuntimeTarget, toStatusAdvisorInput, type RuntimeTarget, type StatusRow } from "./status.js";
+import { currentDeployments, formatCompactStatus, loadRuntimeTarget, reasonLabel, toStatusAdvisorInput, type RuntimeTarget, type StatusRow } from "./status.js";
 
 const rows: StatusRow[] = [
   {
@@ -145,5 +145,18 @@ describe("runtime target", () => {
     const request = vi.fn().mockRejectedValue(new ApiError(401, "Invalid or expired token"));
 
     await expect(loadRuntimeTarget({ request })).rejects.toThrow("Invalid or expired token");
+  });
+});
+
+describe("an operations re-release", () => {
+  it("is labelled, so it does not read as a duplicate deploy of the same commit", () => {
+    const operations = { id: "op-1", status: "live", commit_sha: "ffe1150a1b2c3d4e5f60718293a4b5c6d7e8f901", error_message: null, reason: "operations" };
+    const rows: StatusRow[] = [
+      { service: { id: "app-1", name: "web", kind: "app" }, deployments: [operations], instances: [{ deployment_id: "op-1", status: "healthy" }] },
+    ];
+
+    expect(formatCompactStatus(rows)).toContain("web · live · 1/1 release containers healthy · ffe1150 (operations re-release)");
+    expect(toStatusAdvisorInput(rows).logs[0]).toContain("commit ffe1150 (operations re-release)");
+    expect(reasonLabel({ reason: null })).toBe("");
   });
 });

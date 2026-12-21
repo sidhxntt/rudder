@@ -388,10 +388,10 @@ def test_clone_copies_declarative_graph_but_no_runtime_history(
     ]
     assert services[0]["source_branch"] == "main"
     domains = client.get(f"/environments/{staging['id']}/domains").json()
-    assert {domain["hostname"] for domain in domains} == {
-        "api.staging.localhost",
-        "postgres.staging.localhost",
-    }
+    # A database-kind service is private: it has no system domain in the
+    # source, so the clone (which routes only what the source routes) gives
+    # it none either.
+    assert {domain["hostname"] for domain in domains} == {"api.staging.localhost"}
     with Session(engine) as session:
         cloned_api = session.exec(
             select(Service).where(
@@ -593,6 +593,30 @@ def test_service_response_redacts_command_arguments_from_build_config(
         "managed_image": "redis:7-alpine",
     }
     assert "secret" not in response.text
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"kind": "database"},
+        {"build_config": {"compose_role": "cache", "managed_image": "redis:7-alpine"}},
+    ],
+    ids=["database-kind", "data-role"],
+)
+def test_private_data_service_gets_no_routed_looking_domain(
+    client: TestClient, env_id: str, fields: dict
+) -> None:
+    """Nothing routes a database, so it must not advertise a hostname."""
+    response = client.post(
+        f"/environments/{env_id}/services", json={"name": "store", **fields}
+    )
+
+    assert response.status_code == 201, response.text
+    assert client.get(f"/services/{response.json()['id']}/domains").json() == []
+    app = make_service(client, env_id, "web")
+    assert [d["hostname"] for d in client.get(f"/services/{app['id']}/domains").json()] == [
+        "web.production.localhost"
+    ]
 
 
 def test_duplicate_service_name_is_409(client: TestClient, env_id: str) -> None:

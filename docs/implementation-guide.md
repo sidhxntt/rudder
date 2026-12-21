@@ -124,7 +124,9 @@ A failed deployment calls the failure path without discarding the previously
 live release. `services/rollbacks.py` restores an immutable earlier deployment
 and its public-route target. `services/domains.py` distinguishes a stable
 service domain from a deployment-pinned release domain: stable names advance
-with the live release; a pinned name remains evidence of a particular build.
+with the live release; a pinned name remains evidence of a particular build
+(on Kubernetes it answers while that release runs; superseded releases are
+stopped and the oldest pruned by `services/release_retention.py`).
 Naming validation, same-environment checks, and uniqueness rules prevent one
 service from quietly claiming another environment's route.
 

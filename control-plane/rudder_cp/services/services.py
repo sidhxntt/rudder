@@ -81,20 +81,29 @@ async def create_service(
     *,
     owner_id: uuid.UUID | None = None,
 ) -> Service:
-    """Create a service and, in the same transaction, its D15 system Domain."""
+    """Create a service and, in the same transaction, its D15 system Domain.
+
+    A private data service (``database`` kind, or a data ``compose_role``)
+    gets no system domain: nothing routes it, so a hostname would only
+    advertise a URL that answers 404. It is reached by name inside the
+    environment, exactly like a database template.
+    """
     environment = _require_environment(session, environment_id, owner_id=owner_id)
 
     service = Service(environment_id=environment.id, **payload.model_dump())
     session.add(service)
     _flush_or_conflict(session, environment_id=environment.id, name=service.name)
 
-    try:
-        await domains.create_system_domain(session, environment=environment, service=service)
-    except RudderError:
-        # A service with no URL is not a service. If its hostname is taken the
-        # whole create fails rather than half-landing.
-        session.rollback()
-        raise
+    if not kubernetes_releases.is_private_data_service(service):
+        try:
+            await domains.create_system_domain(
+                session, environment=environment, service=service
+            )
+        except RudderError:
+            # A routed service with no URL is not a service. If its hostname is
+            # taken the whole create fails rather than half-landing.
+            session.rollback()
+            raise
 
     session.commit()
     session.refresh(service)
