@@ -18,6 +18,16 @@ type Preview = {
 type CreatedImport = { import_id: string; project_id: string; environment_id: string };
 type ImportProgress = { steps: Array<{ service_name: string | null; status: string; error_message: string | null }> };
 
+/**
+ * Same rule as the web import dialog: a GitHub user may only use the App
+ * installed on their own personal account; organization installations are
+ * admin-only, so an org installation alone still yields an empty list.
+ */
+export function noUsableInstallationMessage(installUrl: unknown): string {
+  const link = typeof installUrl === "string" ? ` (${installUrl})` : "";
+  return `No GitHub connection you can use yet. Rudder can use the GitHub App installed on your own personal GitHub account. Installations on organizations can only be used by the Rudder admin: install the App on your personal account${link}, or ask the admin to import the repository. Then run \`rudder\` again.`;
+}
+
 /** Create a project through the same reviewed GitHub-import API sequence as the web. */
 export async function runGitHubImportWizard({ api, prompts = clack }: GitHubImportWizardDependencies): Promise<ImportContext | undefined> {
   const status = asRecord(await loading(prompts, "Checking GitHub import", "GitHub import ready", () => api.request("GET", "/github/import/status")));
@@ -35,7 +45,7 @@ export async function runGitHubImportWizard({ api, prompts = clack }: GitHubImpo
   const templateId = source === "repository" ? null : source;
 
   const installations = asArray<Installation>(await loading(prompts, "Loading GitHub connections", "GitHub connections ready", () => api.request("GET", "/github/import/installations")));
-  if (!installations.length) throw new Error(`No GitHub App installation is connected. Install the Rudder GitHub App${typeof status.install_url === "string" ? ` (${status.install_url})` : ""}, then run \`rudder\` again.`);
+  if (!installations.length) throw new Error(noUsableInstallationMessage(status.install_url));
   const installationId = await prompts.select<number>({
     message: "Choose GitHub connection",
     options: installations.map(installation => ({

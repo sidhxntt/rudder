@@ -121,4 +121,24 @@ describe("runGitHubImportWizard", () => {
     await expect(runGitHubImportWizard({ api: { request }, prompts: prompts as never })).rejects.toBeInstanceOf(CliCancellationError);
     expect(request).not.toHaveBeenCalledWith("POST", "/github/imports", expect.anything());
   });
+
+  it("explains the organization-installation rule when no installation is usable", async () => {
+    const request = vi.fn()
+      .mockResolvedValueOnce({ configured: true, message: "ready", install_url: "https://github.com/apps/rudder/installations/new" })
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([]);
+    const prompts = {
+      select: vi.fn().mockResolvedValueOnce("repository"),
+      multiselect: vi.fn(),
+      confirm: vi.fn(),
+      isCancel: vi.fn((value: unknown) => value === cancelled),
+      note: vi.fn(),
+      spinner: vi.fn(() => ({ start: vi.fn(), stop: vi.fn() })),
+    };
+
+    const run = runGitHubImportWizard({ api: { request }, prompts: prompts as never });
+    await expect(run).rejects.toThrow("Installations on organizations can only be used by the Rudder admin");
+    await expect(run).rejects.toThrow("(https://github.com/apps/rudder/installations/new)");
+  });
 });
+

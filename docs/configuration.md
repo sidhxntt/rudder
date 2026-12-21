@@ -217,6 +217,13 @@ not use answers `404 GitHub installation not found.` before any repository
 content is read. Webhook deliveries are unaffected: they use the installation
 recorded on an existing import.
 
+A GitHub user whose App is installed only on an organization therefore sees an
+empty list. The web import dialog and the CLI wizard then explain this rule and
+keep the install link, rather than sending the user back to GitHub's install
+page (where the App already shows as installed). Install the App on your own
+personal account, or ask the admin to import from the organization. The list
+never names accounts a user may not use.
+
 For CLI installation from GitHub Packages, follow the
 [scoped npm registry instructions](../cli/node/README.md#install-from-github-packages).
 The token used by npm needs package-read access; it is not a Rudder session,
@@ -682,6 +689,11 @@ of the backup identity broker. Setting an identity-ready flag without its
 bucket or broker URL is a startup error. Managed-target validation rejects
 static S3 credentials.
 
+Backup, read-replica and storage operations (which also need
+`RUDDER_KUBERNETES_POSTGRES_OPERATOR=cloudnativepg` and a catalog-managed
+PostgreSQL service) are applied in place to the CloudNativePG cluster; they
+never re-release the application.
+
 A successful backup request is not proof of recoverability; use a restore
 drill. Rudder has **no product restore API**: `POST
 /services/{id}/operations/data/restore` always answers `422`. Point-in-time
@@ -752,7 +764,7 @@ Sections above explain the ones that need judgment.
 | Builds and registry | `RUDDER_REGISTRY` (`localhost:5000`), `RUDDER_BUILDKIT_ADDR` (`tcp://registry:1234`), `RUDDER_BUILDKIT_TLS_CA_FILE`, `RUDDER_BUILDKIT_TLS_CERT_FILE`, `RUDDER_BUILDKIT_TLS_KEY_FILE`, `RUDDER_BUILDKIT_TLS_SERVER_NAME` |
 | GCP (GKE) | `RUDDER_GCP_PROJECT_ID`, `RUDDER_GCP_REGION`, `RUDDER_GCP_BUILD_SOURCE_BUCKET`, `RUDDER_GCP_BUILD_LOGS_BUCKET`, `RUDDER_GCP_BUILD_SERVICE_ACCOUNT` |
 | AWS (EKS) | `RUDDER_AWS_REGION` |
-| Kubernetes | `RUDDER_RUNTIME` (`docker`), `RUDDER_KUBERNETES_TARGET` (`kind`), `RUDDER_KUBERNETES_KUBECONFIG`, `RUDDER_KUBERNETES_NAMESPACE_PREFIX` (`rudder`), `RUDDER_KUBERNETES_INGRESS_CLASS` (`nginx`), `RUDDER_KUBERNETES_WORKLOAD_POOL` (`platform`), `RUDDER_KUBERNETES_API_SERVER_ENDPOINT_CIDR`, `RUDDER_KUBERNETES_API_SERVER_ENDPOINT_PORT` (`443`), `RUDDER_KUBERNETES_CERTIFICATE_ISSUER`, `RUDDER_KUBERNETES_LOCAL_DOMAIN` (`localhost`), `RUDDER_KUBERNETES_PUBLIC_DOMAIN`, `RUDDER_KUBERNETES_READINESS_TIMEOUT_SECONDS` (`180`), `RUDDER_KUBERNETES_NAMESPACE_DELETION_TIMEOUT_SECONDS` (`60`), `RUDDER_KUBERNETES_NAMESPACE_DELETION_POLL_SECONDS` (`1`), `RUDDER_KUBERNETES_POSTGRES_OPERATOR` (`off`) |
+| Kubernetes | `RUDDER_RUNTIME` (`docker`), `RUDDER_KUBERNETES_TARGET` (`kind`), `RUDDER_KUBERNETES_KUBECONFIG`, `RUDDER_KUBERNETES_NAMESPACE_PREFIX` (`rudder`), `RUDDER_KUBERNETES_INGRESS_CLASS` (`nginx`), `RUDDER_KUBERNETES_WORKLOAD_POOL` (`platform`), `RUDDER_KUBERNETES_API_SERVER_ENDPOINT_CIDR`, `RUDDER_KUBERNETES_API_SERVER_ENDPOINT_PORT` (`443`), `RUDDER_KUBERNETES_CERTIFICATE_ISSUER`, `RUDDER_KUBERNETES_LOCAL_DOMAIN` (`localhost`), `RUDDER_KUBERNETES_PUBLIC_DOMAIN`, `RUDDER_KUBERNETES_READINESS_TIMEOUT_SECONDS` (`180`), `RUDDER_KUBERNETES_RELEASE_RETENTION` (`5`), `RUDDER_KUBERNETES_NAMESPACE_DELETION_TIMEOUT_SECONDS` (`60`), `RUDDER_KUBERNETES_NAMESPACE_DELETION_POLL_SECONDS` (`1`), `RUDDER_KUBERNETES_POSTGRES_OPERATOR` (`off`) |
 | Backups | `RUDDER_KUBERNETES_BACKUP_S3_ENDPOINT`, `RUDDER_KUBERNETES_BACKUP_S3_BUCKET`, `RUDDER_KUBERNETES_BACKUP_S3_ACCESS_KEY`, `RUDDER_KUBERNETES_BACKUP_S3_SECRET_KEY`, `RUDDER_KUBERNETES_BACKUP_S3_REGION` (`us-east-1`), `RUDDER_KUBERNETES_BACKUP_SCHEDULE` (`0 0 2 * * *`), `RUDDER_KUBERNETES_BACKUP_GCS_BUCKET`, `RUDDER_KUBERNETES_BACKUP_GCP_SERVICE_ACCOUNT`, `RUDDER_KUBERNETES_BACKUP_GCS_IDENTITY_READY` (`false`), `RUDDER_KUBERNETES_BACKUP_AWS_S3_BUCKET`, `RUDDER_KUBERNETES_BACKUP_AWS_IDENTITY_READY` (`false`), `RUDDER_KUBERNETES_BACKUP_AZURE_STORAGE_ACCOUNT`, `RUDDER_KUBERNETES_BACKUP_AZURE_CONTAINER`, `RUDDER_KUBERNETES_BACKUP_AZURE_CLIENT_ID`, `RUDDER_KUBERNETES_BACKUP_AZURE_IDENTITY_READY` (`false`), `RUDDER_KUBERNETES_BACKUP_IDENTITY_BROKER_URL` |
 
 Unlisted defaults are empty. The backup identity broker's own variables are

@@ -24,6 +24,8 @@ Metrics are sampled at 10 seconds and compacted: raw for one hour, minute bucket
 
 Rollback re-promotes a prior healthy immutable Deployment by changing the service’s system-domain target. It reuses a running release where possible and must not rebuild an image. Permanent deployment URLs remain pinned to their own release.
 
+> **Update (2026-12, #166–#174):** on the Kubernetes runtime a superseded release is now stopped (scaled to zero, CronJobs suspended) and kept as a rollback target, so a rollback first scales it back up and waits for readiness before the route moves; only `RUDDER_KUBERNETES_RELEASE_RETENTION` (default 5) stopped releases are kept per service, and older ones are pruned and can no longer be restored. A stopped release's pinned URL has no backend until it is restored. Database backup, read replicas and storage are applied in place to the CloudNativePG cluster rather than by re-releasing the application. An operation the active runtime would never apply is refused with `422`: the Docker runtime applies only rollback. There is no restart operation. See [Architecture: release lifecycle](../architecture.md#release-lifecycle-stopped-rollback-targets-and-retention) and [observability and operations](../architecture.md#observability-and-operations).
+
 ## Difficult parts and answers
 
 | Problem | Answer |
