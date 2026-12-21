@@ -18,6 +18,8 @@ from rudder_cp.config import Settings
 from rudder_cp.models import (
     Deployment,
     DeploymentStatus,
+    Domain,
+    DomainTargetType,
     Environment,
     GitHubImport,
     GitHubImportService,
@@ -122,7 +124,9 @@ async def clone_environment(
 ) -> Environment:
     """Copy a service graph into a fresh environment in one database transaction.
 
-    Runtime history and user-owned domains are intentionally absent.  Volumes
+    Runtime history and user-owned domains are intentionally absent, and a
+    system domain is created only for a service that has one in the source,
+    so private databases and Compose children stay unrouted.  Volumes
     retain their declaration but never their node affinity or data; Kubernetes
     therefore provisions new PVCs on the first deploy.
     """
@@ -141,6 +145,20 @@ async def clone_environment(
         source_services = list(
             session.exec(select(Service).where(Service.environment_id == source.id)).all()
         )
+        # Only services that are publicly routed in the source get a system
+        # domain in the clone. Private Compose children and managed databases
+        # (postgres, redis) never had one, and giving them one in a PR
+        # environment would advertise a URL that nothing routes.
+        routed_service_ids = set(
+            session.exec(
+                select(Domain.service_id).where(
+                    Domain.environment_id == source.id,
+                    Domain.is_system.is_(True),  # type: ignore[attr-defined]
+                    Domain.target_type == DomainTargetType.SERVICE,
+                    Domain.service_id.is_not(None),  # type: ignore[union-attr]
+                )
+            ).all()
+        )
         for original in source_services:
             data = {
                 column.name: getattr(original, column.name)
@@ -156,9 +174,10 @@ async def clone_environment(
             session.add(copied_service)
             session.flush()
             copied[original.id] = copied_service
-            await domains.create_system_domain(
-                session, environment=target, service=copied_service
-            )
+            if original.id in routed_service_ids:
+                await domains.create_system_domain(
+                    session, environment=target, service=copied_service
+                )
 
         for original_id, copied_service in copied.items():
             source_variables = session.exec(
