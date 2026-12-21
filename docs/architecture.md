@@ -159,6 +159,22 @@ service declares, else at the data directory of a recognised official image
 of these is refused before anything is applied, with a message asking for a
 named volume (`deploy.py`, `_kubernetes_data_mount_path`).
 
+A Compose member's port (its container port, private Service port and TCP
+readiness probe) is chosen at import and checked again at release. Import
+planning records the first `expose` entry (published `ports` are folded into
+`expose`, container side), else the documented port of a recognised official
+image (Postgres 5432, Redis and Valkey 6379, MySQL and MariaDB 3306, MongoDB
+27017), on the member's service (`compose.py`, `_container_port`). A member
+with neither is stored with the 8080 column default. At release, the
+service's port wins unless it is 8080 and the Compose service declares no
+port: then a recognised image's port is used (this repairs imports made before
+image ports were recorded), a public or route-owning member keeps 8080 for its
+Ingress, and any other member gets no Service and no readiness probe, because
+it listens on nothing (`deploy.py`, `_kubernetes_member_port`). A port changed
+in service settings is kept; to run a recognised image on 8080, declare
+`expose: ["8080"]` in Compose. The Docker runtime runs the Compose file as
+written and is unaffected.
+
 Candidate and stable routing are managed as a small transaction-like sequence:
 the candidate has to be ready; route writes are compensated on failure; a
 release route gives the immutable deployment URL; and the stable route moves

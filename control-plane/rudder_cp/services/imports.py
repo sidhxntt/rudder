@@ -32,6 +32,7 @@ from rudder_cp.schemas.project import ProjectCreate
 from rudder_cp.schemas.service import ServiceCreate
 from rudder_cp.services import domains, projects, services, variables
 from rudder_cp.services.compose import (
+    IMPORT_FALLBACK_CONTAINER_PORT,
     ComposePlan,
     generated_addon_metadata,
     generated_compose_plan,
@@ -291,7 +292,10 @@ async def provision_import(
                     "compose_role": planned.role,
                     "managed_by_service_id": str(app.id),
                 },
-                container_port=planned.container_port or 8080,
+                # The planner already resolved the declared port or the
+                # recognised image's port; the fallback only fills the
+                # non-null column for a child that listens on nothing.
+                container_port=planned.container_port or IMPORT_FALLBACK_CONTAINER_PORT,
                 health_check_port=planned.container_port,
                 canvas_x=-220 if offset % 2 else 680,
                 canvas_y=(offset - 2) * 150,

@@ -63,7 +63,9 @@ def test_repository_compose_classifies_common_service_roles() -> None:
     assert plan.services["worker"].role == "worker"
     assert plan.services["worker"].is_public is False
     assert plan.services["postgres"].role == "database"
-    assert plan.services["postgres"].container_port is None
+    # No ``ports``/``expose``: the official image's documented port is recorded.
+    assert plan.services["postgres"].container_port == 5432
+    assert plan.services["worker"].container_port is None
     assert plan.services["prometheus"].role == "observability"
     assert plan.services["grafana"].role == "observability"
 
@@ -183,3 +185,36 @@ def test_starter_templates_reference_only_supported_catalog_addons() -> None:
         set(template.addons) <= {"postgres", "redis", "prometheus", "grafana"}
         for template in starter_templates()
     )
+
+
+@pytest.mark.parametrize(
+    ("image", "expected"),
+    [
+        ("postgres:16", 5432),
+        ("docker.io/library/postgres:16-alpine", 5432),
+        ("redis:7", 6379),
+        ("valkey/valkey:8", 6379),
+        ("mysql:8", 3306),
+        ("localhost:5000/mariadb:11", 3306),
+        ("mongo:8", 27017),
+        ("bitnami/postgresql:16", None),
+        ("ghcr.io/acme/worker:1", None),
+    ],
+)
+def test_repository_compose_records_well_known_image_ports(
+    image: str, expected: int | None
+) -> None:
+    plan = parse_repository_compose(f"services:\n  db:\n    image: {image}\n")
+
+    assert plan.services["db"].container_port == expected
+
+
+def test_repository_compose_declared_port_wins_over_the_image_port() -> None:
+    plan = parse_repository_compose(
+        "services:\n"
+        "  db:\n    image: postgres:16\n    expose: ['6543']\n"
+        "  cache:\n    image: redis:7\n    ports: ['6380:6380']\n"
+    )
+
+    assert plan.services["db"].container_port == 6543
+    assert plan.services["cache"].container_port == 6380
