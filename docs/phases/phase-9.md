@@ -18,7 +18,7 @@ Authentication uses a short-lived, opaque, single-use backend authorization hand
 
 Commands map projects, environments, GitHub import, services/graph, variables, deployments/history, rollback, build/runtime logs, operations, analytics, settings and advisor functions to documented APIs. Ambiguous names fail with candidate IDs; explicit IDs/flags win over saved context. Destructive TTY operations name their target, while automation requires `--yes`.
 
-`--json` emits one JSON value to stdout and sends human progress/errors to stderr. Followed logs emit JSON Lines with `timestamp`, `source`, `level`, and `message`; non-follow mode is a completed snapshot. Status has compact deterministic, detailed raw, and optional safe AI-summary views, all with a Back choice in the launcher. The AI snapshot strips variables, image tags, commands, container IDs and raw logs.
+`--json` emits one JSON value to stdout and sends human progress/errors to stderr. Followed logs emit JSON Lines with `timestamp`, `source`, `level`, and `message`; non-follow mode is a completed snapshot. Status has compact deterministic, detailed raw, and optional safe AI-summary views, all with a Back choice in the launcher. Compact status reports the deployment each service is serving (the live one, or the newest when none is live), not merely the newest, and names a newer in-flight or failed deployment beside it (#170). The AI snapshot strips variables, image tags, commands, container IDs and raw logs.
 
 ## Challenges and fixes
 

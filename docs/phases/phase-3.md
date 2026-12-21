@@ -4,7 +4,9 @@
 > fresh Kind cluster on 2026-12-20
 > ([evidence](../evidence/kind-local-2026-12-20.md)) and again on 2026-12-21
 > with a database restore drill
-> ([evidence](../evidence/kind-local-2026-12-21.md)). Kind is an acceptance
+> ([evidence](../evidence/kind-local-2026-12-21.md)); directly created
+> services (no GitHub import) were verified the same day
+> ([evidence](../evidence/kind-local-2026-12-21-standalone.md)). Kind is an acceptance
 > environment, not production; this document does not convert local results
 > into a production claim.
 
@@ -70,7 +72,15 @@ than casually deleted by release cleanup.
 
 Rollback re-points a known healthy immutable release rather than rebuilding the
 current Git branch. This is why deployment history contains image identity, not
-just source branch names.
+just source branch names. Since #174 a superseded release is stopped (scaled to
+zero) and kept as a rollback target, so a rollback scales it back up and waits
+for readiness before the route moves; see
+[Architecture: release lifecycle](../architecture.md#release-lifecycle-stopped-rollback-targets-and-retention).
+
+Since #168 the same rules apply to services created directly (a repository,
+Docker-image or catalog database service), released on their own in the
+environment namespace; nothing on the Kubernetes runtime is sent to a Docker
+node agent.
 
 ## Challenges and solutions
 

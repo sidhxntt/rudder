@@ -107,6 +107,43 @@ function FormSelect({
   );
 }
 
+/** Shown when the control plane lists no installation this user may use. */
+const NO_USABLE_INSTALLATION_MESSAGE =
+  "Rudder can use the GitHub App installed on your own personal GitHub account. Installations on organizations can only be used by the Rudder admin: install the App on your personal account, or ask the admin to import the repository.";
+
+/*
+ * No auto-redirect to GitHub here: a GitHub user whose App is installed on an
+ * organization still gets an empty list (organization installations are
+ * admin-only), so sending them to GitHub again would loop. Explain the rule
+ * and keep the install link one deliberate click away.
+ */
+function NoUsableInstallation({ installUrl }: { installUrl: string | null }) {
+  return (
+    <div className="rounded-md border border-hairline bg-surface-raised p-md" role="status">
+      <p className="text-caption font-medium text-ink">No GitHub connection you can use yet</p>
+      <p className="mt-1 text-caption text-ink-mute">{NO_USABLE_INSTALLATION_MESSAGE}</p>
+      {installUrl ? (
+        <a
+          href={installUrl}
+          onClick={() => {
+            try {
+              window.sessionStorage.setItem(
+                "rudder:github-import-return",
+                `${window.location.pathname}${window.location.search}`,
+              );
+            } catch {
+              // Storage can be unavailable; the install still works without the return path.
+            }
+          }}
+          className="rd-btn rd-btn-secondary mt-md inline-flex h-8 w-fit px-md text-micro"
+        >
+          Install the GitHub App
+        </a>
+      ) : null}
+    </div>
+  );
+}
+
 export function GitHubImportDialog({
   triggerClassName = "",
   triggerLabel = "Import from GitHub",
@@ -163,23 +200,6 @@ export function GitHubImportDialog({
     if (installationId && rows.some((row) => row.id === installationId)) return;
     setInstallationId(rows[0]?.id ?? null);
   }, [installationId, installations.data, queryInstallation]);
-
-  useEffect(() => {
-    if (
-      !open ||
-      !status.data?.configured ||
-      installations.isLoading ||
-      installations.data?.length !== 0 ||
-      !status.data.install_url
-    ) {
-      return;
-    }
-    window.sessionStorage.setItem(
-      "rudder:github-import-return",
-      `${window.location.pathname}${window.location.search}`,
-    );
-    window.location.assign(status.data.install_url);
-  }, [installations.data?.length, installations.isLoading, open, status.data]);
 
   useEffect(() => {
     if (queryInstallation) setOpen(true);
@@ -437,7 +457,9 @@ export function GitHubImportDialog({
                       <div className="mt-6 space-y-4">
                         {installations.isLoading ? <p className="text-caption text-ink-mute">Finding your GitHub connection…</p> : null}
                         {installations.isError ? <p className="text-caption text-status-failed">Could not load GitHub connections.</p> : null}
-                        {installations.data?.length === 0 ? <p className="text-caption text-ink-mute">Redirecting to GitHub to connect your repositories…</p> : null}
+                        {installations.data?.length === 0 ? (
+                          <NoUsableInstallation installUrl={status.data.install_url} />
+                        ) : null}
                         {(installations.data?.length ?? 0) > 0 ? (
                           <FormSelect
                             label="GitHub connection"

@@ -29,6 +29,51 @@
         ],
         "createdAt": "2026-12-21T07:15:37.466Z",
         "reason": "user decided 2026-12-21: landing page is the brand source of truth; the detector truncates the quoted \"Inter Tight\" family to \"Inter\" at line 570"
+      },
+      {
+        "rule": "design-system-radius",
+        "value": "6px",
+        "files": [
+          "web/components/rudder-hero.tsx"
+        ],
+        "createdAt": "2026-12-21T07:25:45.132Z",
+        "reason": "hero product-mock illustration (light-theme fake UI inside the landing hero); landing page is the brand source of truth per user decision 2026-12-21"
+      },
+      {
+        "rule": "design-system-color",
+        "value": "#9a979c",
+        "files": [
+          "web/components/rudder-hero.tsx"
+        ],
+        "createdAt": "2026-12-21T07:25:45.165Z",
+        "reason": "hero product-mock illustration (light-theme fake UI inside the landing hero); landing page is the brand source of truth per user decision 2026-12-21"
+      },
+      {
+        "rule": "design-system-color",
+        "value": "#9b989d",
+        "files": [
+          "web/components/rudder-hero.tsx"
+        ],
+        "createdAt": "2026-12-21T07:25:45.192Z",
+        "reason": "hero product-mock illustration (light-theme fake UI inside the landing hero); landing page is the brand source of truth per user decision 2026-12-21"
+      },
+      {
+        "rule": "design-system-color",
+        "value": "*",
+        "files": [
+          "web/components/rudder-hero.tsx"
+        ],
+        "createdAt": "2026-12-21T08:03:19.525Z",
+        "reason": "user approved 2026-12-21: landing hero illustration (avatar tints, photo glow, mock app UI); landing page is the brand source of truth"
+      },
+      {
+        "rule": "design-system-radius",
+        "value": "*",
+        "files": [
+          "web/components/rudder-hero.tsx"
+        ],
+        "createdAt": "2026-12-21T08:03:19.547Z",
+        "reason": "user approved 2026-12-21: landing hero illustration (avatar tints, photo glow, mock app UI); landing page is the brand source of truth"
       }
     ]
   }

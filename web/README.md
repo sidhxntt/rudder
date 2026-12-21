@@ -123,10 +123,14 @@ old to send `url` answers.
   (`POST /services/{id}/operations/data/restore` answers `422`) and is an
   operator procedure. "Restore" in the Release section means repointing an
   earlier immutable release, which needs no build.
-- **Docker runtime.** On the Docker runtime the operations panel says that
-  Kubernetes operations are recorded but not applied; only release restore
-  takes effect. Blue/green and canary are labelled as needing a traffic
-  manager, and Grafana as a recorded request that Rudder does not deploy.
+- **Operations the runtime will not apply.** The panel reads
+  `operations_available`, `rollback_available` and `unavailable_reasons` from
+  `GET /services/{id}/operations?format=envelope` and disables or hides each
+  control the server refuses, showing the server's reason: on the Docker
+  runtime only restoring a release takes effect (every other request answers
+  `422`); on Kubernetes every service the runtime releases is operated.
+  Blue/green and canary are labelled as needing a traffic manager, and Grafana
+  as a recorded request that Rudder does not deploy.
 - **Environment actions.** A failed clone, destroy or rename shows its error in
   the top bar; a Kubernetes namespace teardown that did not finish (`503`,
   `kubernetes_namespace_teardown_failed`) says the environment was kept and

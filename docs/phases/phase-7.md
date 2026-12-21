@@ -24,6 +24,8 @@ Build variables are allowlisted from `build_config.build_env`, passed as build a
 
 Every healthy release receives a permanent deployment domain, `d-<deployment-prefix>.<base-domain>`, targeting that Deployment. The service’s normal system domain is the mutable live alias. Promotion/restore changes only the alias; permanent URLs remain stable. Kubernetes creates release-qualified routing so the permanent URL survives later promotions, while route changes use compensation/ordering protections to avoid partial promotion.
 
+> **Update (2026-12, #174):** only a publicly routed service gets a permanent deployment domain; private data services get none. On the Kubernetes runtime the permanent URL serves only while its release is running: a superseded release is stopped (scaled to zero) and its URL answers again only if a rollback restores it, and a release pruned beyond `RUDDER_KUBERNETES_RELEASE_RETENTION` loses its `d-` domain. On the Docker runtime superseded releases keep running and their permanent URLs keep answering. See [Features: Vercel-style release URLs](../features.md#vercel-style-release-urls--implemented).
+
 ## Why this is not another PR-preview feature
 
 A permanent URL is a code/release artifact. Phase 5 PR environments are full copied graphs with isolated backing services and a cleanup lifecycle. Keeping them separate avoids a branch URL accidentally sharing production data or duplicate cleanup semantics.
@@ -34,4 +36,4 @@ Static assets benefit from immutable cache headers but `index.html` must remain 
 
 ## Verification and limits
 
-Coverage verifies detection/templates, output selection, safe build-env filtering, URL/domain creation, and dashboard history. A live check should deploy two static releases, verify both permanent URLs answer, restore the first service alias without a rebuild, and confirm client-side routing only for SPA presets. The canonical requirements are summarized here.
+Coverage verifies detection/templates, output selection, safe build-env filtering, URL/domain creation, and dashboard history. A live check should deploy two static releases, verify both permanent URLs answer (on the Docker runtime; on Kubernetes the first is stopped once the second is live), restore the first service alias without a rebuild, and confirm client-side routing only for SPA presets. The canonical requirements are summarized here.

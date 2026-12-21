@@ -11,11 +11,11 @@ its safety/authority rules, and the tests that make its contract repeatable.
 | --- | --- | --- |
 | Control-plane API and data model | `control-plane/rudder_cp/main.py`, models, schemas, routers | Web and CLI use the same authenticated REST API; API/CRUD tests |
 | Authentication and ownership | `security.py`, `services/auth.py`, `routers/auth.py`, `services/ownership.py` | password/JWT/GitHub OAuth and resource ownership tests |
-| GitHub import and source detection | `services/github_app.py`, `github_oauth.py`, `detect.py`, `compose.py`, `imports.py` | import dialog/CLI wizard and import tests |
+| GitHub import and source detection | `services/github_app.py`, `github_access.py`, `github_oauth.py`, `detect.py`, `compose.py`, `imports.py` | import dialog/CLI wizard and import tests |
 | Desired state and deployments | project/environment/service/domain/deployment services | canvas/API/CLI plus deployment, locking, health, rollback tests |
 | Local runtime agent | `agent/rudder_agent/main.py`, `docker_ops.py`, `control_plane_client.py` | authenticated agent API and Docker integration tests |
-| Kubernetes/GKE runtime | `runtime/kubernetes.py`, `runtime/targets.py`, GCP Terraform and platform manifests | Kind/GKE contract, bootstrap, and Terraform tests |
-| Operations and reconciliation | worker, scheduler, reconciler, monitor, operations, metrics, logs | operations panel/CLI, reconciler and runtime-log tests |
+| Kubernetes runtime (Kind, GKE, EKS, AKS) | `runtime/kubernetes.py`, `runtime/targets.py`, `runtime/providers/`, `services/kubernetes_releases.py`, `services/release_retention.py`, Terraform and platform manifests | Kind/GKE contract, bootstrap, and Terraform tests |
+| Operations and reconciliation | worker, scheduler, reconciler, monitor, operations, `operation_capabilities.py`, `data_operations.py`, metrics, logs | operations panel/CLI, reconciler and runtime-log tests |
 | Web workspace | `web/app/`, `web/lib/api.ts`, `web/lib/queries.ts` | component and interaction tests |
 | Terminal interface | `cli/node/src/` | CLI unit tests; same API client, never direct infrastructure calls |
 | Advisor and Ask Rudder | advisor/assistant routers and services | read-only proposal/diagnostic/assistant tests |
@@ -46,8 +46,8 @@ verification status from settings, and never any cloud identifier.
 Alembic migrations preserve the evolution of the desired-state contract:
 initial resources, GitHub import metadata and Compose graph, operation
 idempotency, managed service capabilities, PR environment uniqueness, metrics,
-GitHub identity, authorization handoff, heartbeat-generation fencing, and the
-PR-ready outbox. Migration-chain tests ensure a fresh database and an upgraded
+GitHub identity, authorization handoff, heartbeat-generation fencing, the
+PR-ready outbox, and a deployment's `reason` and `pruned_at`. Migration-chain tests ensure a fresh database and an upgraded
 database describe the same operational model.
 
 ## 2. Identity, authentication, secrets, and ownership
@@ -71,7 +71,13 @@ look production-safe.
 
 GitHub OAuth is an identity flow in `services/github_oauth.py`; GitHub App
 installation/repository access is a separate repository-access flow in
-`services/github_app.py`. They are deliberately not conflated. The auth,
+`services/github_app.py`. They are deliberately not conflated.
+`services/github_access.py` decides which App installations a user may use:
+the admin (`RUDDER_ADMIN_EMAIL`) every one, a GitHub OAuth user only the one on
+their own personal account (matched by immutable GitHub user ID), and
+organization installations only the admin; every import route that takes an
+`installation_id` answers `404` otherwise. The web import dialog and the CLI
+wizard explain that rule when a user has no usable installation. The auth,
 app-auth, ownership, variables, GitHub OAuth migration, and builder-auth test
 families exercise those differences.
 
@@ -221,9 +227,16 @@ duplicate source events from producing duplicate deployments.
 
 `services/operations.py` turns operator requests into normalized desired
 intent and durable operation rows. It validates the service kind and managed
-capability before accepting scale, restart, rollback, database, or allowed-job
-actions. `operation_dispatch.py` queues work; `operation_reconciler.py`
-makes pending state converge; `scheduler.py` handles timed work. The UI and
+capability before accepting scale, resources, autoscaling, rollout, rollback,
+database, or allowed-job actions (there is no restart operation).
+`services/operation_capabilities.py` is the one table of what the active
+runtime will apply: the Docker runtime applies only rollback, Kubernetes every
+service it releases, and anything else is refused with `422` and the same
+reason the capability flags show. `operation_dispatch.py` queues work;
+`operation_reconciler.py` makes pending state converge;
+`services/data_operations.py` applies backup, read replicas and storage in
+place on the CloudNativePG cluster without a re-release; `scheduler.py` handles
+timed work. The UI and
 CLI read operation state rather than assuming an HTTP acceptance means runtime
 completion.
 

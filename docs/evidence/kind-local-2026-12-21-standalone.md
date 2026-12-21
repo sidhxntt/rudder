@@ -44,6 +44,9 @@ anywhere in its catalogue):
    ready replicas and a healthy operation.
 6. Requests a backup of the template (MinIO configured by the Make target),
    runs the reconciliation release, and checks the operation is healthy.
+   (This run predates #174. Since then a backup is applied in place on the
+   CloudNativePG cluster without re-releasing the application, and the
+   verifier expects that; this record has not been re-run since.)
 7. Deletes `whoami` through `services.delete_service` and checks its
    Deployments, Services and Ingresses are gone while the Postgres cluster
    remains, then deletes the namespace.
