@@ -26,6 +26,7 @@ from rudder_cp.routers import (
     logs,
     nodes,
     operations,
+    platform,
     projects,
     services,
     variables,
@@ -141,6 +142,7 @@ def create_app() -> FastAPI:
         operations,
         advisor,
         assistant,
+        platform,
     )
     for module in protected:
         app.include_router(module.router, dependencies=[Depends(auth_router.get_current_user)])

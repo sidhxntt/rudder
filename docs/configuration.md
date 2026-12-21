@@ -451,6 +451,13 @@ chosen by `RUDDER_KUBERNETES_TARGET`:
 | `eks` | The control plane runs inside an EKS cluster | Implemented (contract-tested), not Verified |
 | `aks` | The control plane runs inside an AKS cluster | Implemented (contract-tested), not Verified |
 
+A signed-in user can read the selected target, but nothing else about it,
+from `GET /platform/runtime`: `runtime`, `target` (`docker`, `kind`, `gke`,
+`eks` or `aks`), a display `label`, and a verification `status`/`status_label`
+matching the table above. It never returns a project, account, region, domain,
+registry, bucket or credential. The web app shows it in the top bar and the
+workspace overview, and `rudder status` prints it as a `Runtime` row.
+
 The value selects one `CloudProvider` module at startup (see
 [Architecture: the cloud-provider seam](architecture.md#the-cloud-provider-seam)).
 Settings that belong to another target are refused at load time: GCS backup

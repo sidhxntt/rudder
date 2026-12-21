@@ -18,7 +18,9 @@ canvas placement retained as part of the environment's declarative state.
 The interface is not merely a dashboard. It calls resource APIs for project
 creation, environment cloning, service editing, variables, domains,
 deployments, operations, imports, Advisor acceptance, logs, and metrics. That
-same API contract is available to the CLI.
+same API contract is available to the CLI. The top bar shows which runtime
+target the control plane drives and how far it is verified
+(`GET /platform/runtime`).
 
 ## Manual repository import and deployment — implemented
 

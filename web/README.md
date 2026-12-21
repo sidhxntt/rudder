@@ -54,6 +54,31 @@ A 401 from any query or mutation lands in the cache-level handler in
 the container died afterwards. The URL 503s. That renders `failed`, never
 `live`.
 
+## Runtime target and honest capability states
+
+- **Runtime target: Implemented.** `RuntimeBadge` (`app/runtime-badge.tsx`)
+  reads `GET /platform/runtime` once per session and shows the target the
+  control plane drives (Local Docker, Kind, GKE, EKS or AKS) in the top bar,
+  with its verification status in the workspace overview. The wording comes
+  from the server, so the UI never calls EKS or AKS verified.
+- **Database restore: not offered.** The operations panel shows backup, read
+  replica and storage controls only when the server's capability flags allow
+  them, and always states that database restore is unavailable in Rudder
+  (`POST /services/{id}/operations/data/restore` answers `422`) and is an
+  operator procedure. "Restore" in the Release section means repointing an
+  earlier immutable release, which needs no build.
+- **Docker runtime.** On the Docker runtime the operations panel says that
+  Kubernetes operations are recorded but not applied; only release restore
+  takes effect. Blue/green and canary are labelled as needing a traffic
+  manager, and Grafana as a recorded request that Rudder does not deploy.
+- **Environment actions.** A failed clone, destroy or rename shows its error in
+  the top bar; a Kubernetes namespace teardown that did not finish (`503`,
+  `kubernetes_namespace_teardown_failed`) says the environment was kept and
+  that destroying it again retries. PR environments carry a `PR #N` tag.
+- **Ask Rudder.** The dock reads `enabled` and `model_generated` from the
+  assistant response: a fixed reply is credited to Rudder, not the model, and
+  the footer says when model access is disabled.
+
 ## Logs, metrics, and canvas edges
 
 - **Runtime logs: Implemented in the control plane and CLI, not in this UI.**
