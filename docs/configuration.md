@@ -505,7 +505,13 @@ Important shared controls include:
 - `RUDDER_KUBERNETES_NAMESPACE_PREFIX`
 - `RUDDER_KUBERNETES_INGRESS_CLASS`
 - `RUDDER_KUBERNETES_WORKLOAD_POOL`
-- `RUDDER_KUBERNETES_READINESS_TIMEOUT_SECONDS`
+- `RUDDER_KUBERNETES_READINESS_TIMEOUT_SECONDS` (also bounds how long a
+  rollback waits for a stopped release to become ready again)
+- `RUDDER_KUBERNETES_RELEASE_RETENTION` (default `5`, 1 to 50): how many
+  superseded, stopped releases each service keeps as rollback targets. A
+  superseded release is scaled to zero as soon as a newer one is live; older
+  releases beyond this count are pruned and can no longer be restored (see
+  [Architecture: release lifecycle](architecture.md#release-lifecycle-stopped-rollback-targets-and-retention))
 - `RUDDER_KUBERNETES_API_SERVER_ENDPOINT_CIDR` and
   `RUDDER_KUBERNETES_API_SERVER_ENDPOINT_PORT` (the egress rule CloudNativePG
   Pods need to reach the Kubernetes API)

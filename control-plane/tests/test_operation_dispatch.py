@@ -223,9 +223,21 @@ async def test_kubernetes_rollback_repoints_only_the_stable_ingress(
         class FakeKubernetesApi:
             def __init__(self) -> None:
                 self.routes = []
+                self.calls = []
                 self.closed = False
 
+            async def scale_release(self, namespace, release_id, *, running) -> int:
+                self.calls.append(("scale", release_id, running))
+                return 1
+
+            async def wait_release_ready(self, namespace, release_id, **_kwargs) -> None:
+                self.calls.append(("ready", release_id))
+
+            async def delete_release(self, namespace, release_id) -> None:
+                self.calls.append(("delete", release_id))
+
             async def promote_public_service(self, namespace, spec) -> None:
+                self.calls.append(("route", spec.name))
                 self.routes.append((namespace, spec))
 
             async def close(self) -> None:
@@ -261,6 +273,12 @@ async def test_kubernetes_rollback_repoints_only_the_stable_ingress(
         assert route.backend_service_name == f"app-{str(source.id)[:8]}"
         assert route.backend_port == 8080
         render.assert_not_awaited()
+        # The stopped release is restarted and ready before traffic moves.
+        assert api.calls[:3] == [
+            ("scale", str(source.id), True),
+            ("ready", str(source.id)),
+            ("route", "route-app"),
+        ]
 
 
 def _pending(session: Session, service: Service, kind: OperationKind, requested: dict):
@@ -355,6 +373,40 @@ def test_pending_standalone_intent_queues_its_own_immutable_release(engine) -> N
         assert candidate.service_id == standalone.id
         assert candidate.image_tag == "traefik/whoami:v1.10"
         assert candidate.status is DeploymentStatus.QUEUED
+        # Labelled, so the deploy history does not show an unexplained
+        # duplicate of the live commit.
+        assert candidate.reason == "operations"
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [OperationKind.BACKUP, OperationKind.READ_REPLICA, OperationKind.STORAGE],
+)
+def test_data_operations_never_queue_an_application_release_on_kubernetes(
+    engine, kind
+) -> None:
+    """Backups, read replicas and storage are reconciled in place instead."""
+    with Session(engine) as session:
+        app, _node = _imported_app(session)
+        postgres = Service(environment_id=app.environment_id, name="postgres")
+        session.add(postgres)
+        session.commit()
+        session.add(
+            Deployment(
+                service_id=postgres.id,
+                status=DeploymentStatus.LIVE,
+                image_tag="postgres:16-alpine",
+            )
+        )
+        session.commit()
+        _pending(session, postgres, kind, {"retention_days": 7})
+
+        queued = operation_dispatch.queue_pending_operation_reconciliations(
+            session, settings=Settings(runtime="kubernetes", secret_keys="")
+        )
+
+        assert queued == []
+        assert len(session.exec(select(Deployment)).all()) == 1
 
 
 def test_docker_runtime_fails_pending_intent_instead_of_redeploying_forever(engine) -> None:

@@ -24,6 +24,11 @@ if TYPE_CHECKING:
     from rudder_cp.runtime.providers.base import BackupObjectStore
 
 
+# A stopped (superseded) release's Deployments remember the replica count they
+# were scaled down from, so a rollback restores exactly that scale.
+SCALED_DOWN_REPLICAS_ANNOTATION = "rudder.scaled-down-replicas"
+
+
 @dataclass(frozen=True, slots=True)
 class RuntimeSettings:
     """Cluster settings kept separate from global application settings."""
@@ -396,6 +401,19 @@ class KubernetesApi(Protocol):
 
     async def delete_service_resources(self, namespace: str, member_name: str) -> None: ...
 
+    async def delete_stateful_member(self, namespace: str, member_name: str) -> None: ...
+
+    async def scale_release(self, namespace: str, release_id: str, *, running: bool) -> int: ...
+
+    async def wait_release_ready(
+        self,
+        namespace: str,
+        release_id: str,
+        *,
+        timeout_seconds: int,
+        poll_seconds: float,
+    ) -> None: ...
+
 
 class BackupIdentityBroker(Protocol):
     """Bind the one generated CNPG service account to the backup identity."""
@@ -487,154 +505,18 @@ class KubernetesRuntime:
                 # CloudNativePG Cluster.  A similarly named service from a
                 # repository stays on the generic StatefulSet path below.
                 if member.managed_database_engine == "postgres":
-                    password = member.environment.get("POSTGRES_PASSWORD")
-                    if not isinstance(password, str) or not password:
-                        raise ValueError(
-                            f"Managed PostgreSQL service {member.name} has no credential."
-                        )
-                    postgres = CloudNativePostgresSpec(
-                        name=resource_name,
-                        service_name=member.name,
-                        app_database=_environment_text(member.environment, "POSTGRES_DB", "app"),
-                        app_user=_environment_text(member.environment, "POSTGRES_USER", "rudder"),
-                        app_password=password,
-                        storage_size_mb=operation_config["storage_size_mb"],
-                        instances=1 + operation_config["read_replicas"],
-                        labels=member_labels,
-                        backup_retention_days=(
-                            _int(operation_config["backup"].get("retention_days"), 7)
-                            if operation_config["backup"] is not None
-                            else (7 if self.settings.backup_configured else None)
-                        ),
+                    postgres = await self._apply_managed_postgres(
+                        release.namespace,
+                        member,
+                        resource_name=resource_name,
+                        member_labels=member_labels,
+                        operation_config=operation_config,
+                        member_observed=member_observed,
                         node_selector=node_selector,
                         tolerations=tolerations,
+                        progress=progress,
                     )
-                    backup_store = self.settings.effective_backup_store
-                    if backup_store is not None and backup_store.requires_identity_binding:
-                        if self.backup_identity_broker is None:
-                            raise RuntimeError(
-                                f"{backup_store.display_name} PostgreSQL backups require the "
-                                "environment backup identity broker."
-                            )
-                        await progress(
-                            f"kubernetes: binding backup identity for {member.name}\n"
-                        )
-                        await self.api.ensure_cnpg_backup_service_account(
-                            release.namespace,
-                            name=resource_name,
-                            labels=member_labels,
-                        )
-                        await self.backup_identity_broker.ensure_cnpg_binding(
-                            namespace=release.namespace,
-                            # CloudNativePG creates its default generated ServiceAccount
-                            # with the Cluster's name. Keeping this stable means the
-                            # broker binds one precise workload identity per environment.
-                            service_account_name=resource_name,
-                        )
-                    await progress(
-                        f"kubernetes: applying managed PostgreSQL cluster for {member.name}\n"
-                    )
-                    await self.api.apply_cloudnative_postgres(release.namespace, postgres)
-                    if self.settings.backup_configured:
-                        scheduled_backup = CloudNativePostgresScheduledBackupSpec(
-                            name=dns_label(f"{resource_name}-scheduled-backup"),
-                            cluster_name=resource_name,
-                            schedule=self.settings.backup_schedule,
-                            labels=member_labels,
-                        )
-                        await progress(
-                            "kubernetes: configuring scheduled PostgreSQL backup for "
-                            f"{member.name}\n"
-                        )
-                        await self.api.apply_cloudnative_postgres_scheduled_backup(
-                            release.namespace, scheduled_backup
-                        )
-                        member_observed["scheduled_backup"] = {
-                            "status": "configured",
-                            "name": scheduled_backup.name,
-                            "schedule": scheduled_backup.schedule,
-                        }
-                    await progress(
-                        f"kubernetes: creating private primary endpoint for {member.name}\n"
-                    )
-                    # The member's plain name selects the operator's primary
-                    # Pods directly. An ExternalName alias to ``<name>-rw``
-                    # does not work: cluster DNS answers it with a CNAME to the
-                    # bare, unqualified ``<name>-rw.``, which never resolves.
-                    await self.api.apply_service(
-                        release.namespace,
-                        ServiceSpec(
-                            name=resource_name,
-                            workload_name=resource_name,
-                            port=member.port or 5432,
-                            labels=member_labels,
-                            selector={
-                                "cnpg.io/cluster": resource_name,
-                                "cnpg.io/instanceRole": "primary",
-                            },
-                        ),
-                    )
-                    await self.api.apply_service(
-                        release.namespace,
-                        ServiceSpec(
-                            name=dns_label(f"{resource_name}-read"),
-                            workload_name=resource_name,
-                            port=member.port or 5432,
-                            labels=member_labels,
-                            selector={
-                                "cnpg.io/cluster": resource_name,
-                                "cnpg.io/instanceRole": "replica",
-                            },
-                        ),
-                    )
-                    member_observed["read_replicas"] = {
-                        "status": "configured",
-                        "replicas": operation_config["read_replicas"],
-                        "endpoint": f"{dns_label(f'{resource_name}-read')}:{member.port or 5432}",
-                    }
-                    member_observed["storage"] = {
-                        "status": "configured",
-                        "size_mb": operation_config["storage_size_mb"],
-                    }
                     workloads.append((member, postgres))
-                    backup = operation_config["backup"]
-                    if backup is not None:
-                        if not self.settings.backup_configured:
-                            raise RuntimeError(
-                                "PostgreSQL backup was requested without a verified backup "
-                                "destination configured."
-                            )
-                        backup_id = backup.get("operation_id")
-                        if not isinstance(backup_id, str) or not backup_id:
-                            raise RuntimeError(
-                                "PostgreSQL backup intent has no operation identity."
-                            )
-                        backup_spec = CloudNativePostgresBackupSpec(
-                            name=dns_label(f"{resource_name}-backup-{backup_id}"),
-                            cluster_name=resource_name,
-                            retention_days=_int(backup.get("retention_days"), 7),
-                            labels={
-                                **member_labels,
-                                "rudder.operation": dns_label(backup_id),
-                            },
-                        )
-                        await progress(
-                            f"kubernetes: requesting physical PostgreSQL backup for {member.name}\n"
-                        )
-                        await self.api.apply_cloudnative_postgres_backup(
-                            release.namespace, backup_spec
-                        )
-                        completed = await self.api.wait_cloudnative_postgres_backup(
-                            release.namespace,
-                            backup_spec,
-                            timeout_seconds=self.settings.readiness_timeout_seconds,
-                            poll_seconds=self.settings.readiness_poll_seconds,
-                        )
-                        member_observed["backup"] = {
-                            "status": "completed" if completed else "failed",
-                            "name": backup_spec.name,
-                            "retention_days": backup_spec.retention_days,
-                        }
                     operation_observed[member.name] = member_observed
                     continue
                 workload = WorkloadSpec(
@@ -970,6 +852,238 @@ class KubernetesRuntime:
                     f"{cleanup_error}"
                 ) from original_error
             raise
+
+    async def _apply_managed_postgres(
+        self,
+        namespace: str,
+        member: ComposeService,
+        *,
+        resource_name: str,
+        member_labels: dict[str, str],
+        operation_config: dict[str, Any],
+        member_observed: dict[str, object],
+        node_selector: dict[str, str],
+        tolerations: tuple[Mapping[str, str], ...],
+        progress: Callable[[str], Awaitable[None]],
+    ) -> CloudNativePostgresSpec:
+        """Render one catalog PostgreSQL member as a CloudNativePG Cluster.
+
+        Shared by a full release (:meth:`apply`) and by the in-place data
+        operation path (:meth:`reconcile_managed_postgres`), so a backup, read
+        replica or storage change renders exactly what the next release would.
+        Records what it configured in ``member_observed``.
+        """
+        password = member.environment.get("POSTGRES_PASSWORD")
+        if not isinstance(password, str) or not password:
+            raise ValueError(
+                f"Managed PostgreSQL service {member.name} has no credential."
+            )
+        postgres = CloudNativePostgresSpec(
+            name=resource_name,
+            service_name=member.name,
+            app_database=_environment_text(member.environment, "POSTGRES_DB", "app"),
+            app_user=_environment_text(member.environment, "POSTGRES_USER", "rudder"),
+            app_password=password,
+            storage_size_mb=operation_config["storage_size_mb"],
+            instances=1 + operation_config["read_replicas"],
+            labels=member_labels,
+            backup_retention_days=(
+                _int(operation_config["backup"].get("retention_days"), 7)
+                if operation_config["backup"] is not None
+                else (7 if self.settings.backup_configured else None)
+            ),
+            node_selector=node_selector,
+            tolerations=tolerations,
+        )
+        backup_store = self.settings.effective_backup_store
+        if backup_store is not None and backup_store.requires_identity_binding:
+            if self.backup_identity_broker is None:
+                raise RuntimeError(
+                    f"{backup_store.display_name} PostgreSQL backups require the "
+                    "environment backup identity broker."
+                )
+            await progress(
+                f"kubernetes: binding backup identity for {member.name}\n"
+            )
+            await self.api.ensure_cnpg_backup_service_account(
+                namespace,
+                name=resource_name,
+                labels=member_labels,
+            )
+            await self.backup_identity_broker.ensure_cnpg_binding(
+                namespace=namespace,
+                # CloudNativePG creates its default generated ServiceAccount
+                # with the Cluster's name. Keeping this stable means the
+                # broker binds one precise workload identity per environment.
+                service_account_name=resource_name,
+            )
+        await progress(
+            f"kubernetes: applying managed PostgreSQL cluster for {member.name}\n"
+        )
+        await self.api.apply_cloudnative_postgres(namespace, postgres)
+        if self.settings.backup_configured:
+            scheduled_backup = CloudNativePostgresScheduledBackupSpec(
+                name=dns_label(f"{resource_name}-scheduled-backup"),
+                cluster_name=resource_name,
+                schedule=self.settings.backup_schedule,
+                labels=member_labels,
+            )
+            await progress(
+                "kubernetes: configuring scheduled PostgreSQL backup for "
+                f"{member.name}\n"
+            )
+            await self.api.apply_cloudnative_postgres_scheduled_backup(
+                namespace, scheduled_backup
+            )
+            member_observed["scheduled_backup"] = {
+                "status": "configured",
+                "name": scheduled_backup.name,
+                "schedule": scheduled_backup.schedule,
+            }
+        await progress(
+            f"kubernetes: creating private primary endpoint for {member.name}\n"
+        )
+        # The member's plain name selects the operator's primary
+        # Pods directly. An ExternalName alias to ``<name>-rw``
+        # does not work: cluster DNS answers it with a CNAME to the
+        # bare, unqualified ``<name>-rw.``, which never resolves.
+        await self.api.apply_service(
+            namespace,
+            ServiceSpec(
+                name=resource_name,
+                workload_name=resource_name,
+                port=member.port or 5432,
+                labels=member_labels,
+                selector={
+                    "cnpg.io/cluster": resource_name,
+                    "cnpg.io/instanceRole": "primary",
+                },
+            ),
+        )
+        await self.api.apply_service(
+            namespace,
+            ServiceSpec(
+                name=dns_label(f"{resource_name}-read"),
+                workload_name=resource_name,
+                port=member.port or 5432,
+                labels=member_labels,
+                selector={
+                    "cnpg.io/cluster": resource_name,
+                    "cnpg.io/instanceRole": "replica",
+                },
+            ),
+        )
+        member_observed["read_replicas"] = {
+            "status": "configured",
+            "replicas": operation_config["read_replicas"],
+            "endpoint": f"{dns_label(f'{resource_name}-read')}:{member.port or 5432}",
+        }
+        member_observed["storage"] = {
+            "status": "configured",
+            "size_mb": operation_config["storage_size_mb"],
+        }
+        backup = operation_config["backup"]
+        if backup is not None:
+            if not self.settings.backup_configured:
+                raise RuntimeError(
+                    "PostgreSQL backup was requested without a verified backup "
+                    "destination configured."
+                )
+            backup_id = backup.get("operation_id")
+            if not isinstance(backup_id, str) or not backup_id:
+                raise RuntimeError(
+                    "PostgreSQL backup intent has no operation identity."
+                )
+            backup_spec = CloudNativePostgresBackupSpec(
+                name=dns_label(f"{resource_name}-backup-{backup_id}"),
+                cluster_name=resource_name,
+                retention_days=_int(backup.get("retention_days"), 7),
+                labels={
+                    **member_labels,
+                    "rudder.operation": dns_label(backup_id),
+                },
+            )
+            await progress(
+                f"kubernetes: requesting physical PostgreSQL backup for {member.name}\n"
+            )
+            await self.api.apply_cloudnative_postgres_backup(
+                namespace, backup_spec
+            )
+            completed = await self.api.wait_cloudnative_postgres_backup(
+                namespace,
+                backup_spec,
+                timeout_seconds=self.settings.readiness_timeout_seconds,
+                poll_seconds=self.settings.readiness_poll_seconds,
+            )
+            member_observed["backup"] = {
+                "status": "completed" if completed else "failed",
+                "name": backup_spec.name,
+                "retention_days": backup_spec.retention_days,
+            }
+        return postgres
+
+    async def reconcile_managed_postgres(
+        self,
+        namespace: str,
+        member: ComposeService,
+        *,
+        project_id: str,
+        environment_id: str,
+        on_progress: Callable[[str], Awaitable[None]] | None = None,
+    ) -> dict[str, object]:
+        """Apply a catalog PostgreSQL member's data operations in place.
+
+        A backup, read-replica or storage change touches only the
+        CloudNativePG Cluster (and its Backup/ScheduledBackup objects). It is
+        reconciled here, against the running Cluster, instead of through a new
+        application release: no workload, Service alias or Ingress is
+        rendered, and no Deployment row is created. The Cluster carries the
+        same stable labels a full release gives it, so the next release
+        renders an identical object. Returns the member's observed operation
+        state, as :meth:`apply` reports it in ``operation_observed``.
+        """
+        if member.managed_database_engine != "postgres":
+            raise ValueError(f"{member.name} is not a catalog-managed PostgreSQL member.")
+
+        async def progress(message: str) -> None:
+            if on_progress is not None:
+                await on_progress(message)
+
+        resource_name = dns_label(member.name)
+        # Exactly the labels ``apply`` gives a stateful member.
+        member_labels = {
+            "app.kubernetes.io/managed-by": "rudder",
+            "rudder.project": dns_label(project_id),
+            "rudder.environment": dns_label(environment_id),
+            "rudder.release": "stateful",
+            "rudder.service": dns_label(member.name),
+            "rudder.workload": resource_name,
+        }
+        operation_config, member_observed = _operation_config(member.operations)
+        node_selector = {
+            **dict(operation_config["node_selector"]),
+            **dict(self.settings.workload_node_selector),
+        }
+        postgres = await self._apply_managed_postgres(
+            namespace,
+            member,
+            resource_name=resource_name,
+            member_labels=member_labels,
+            operation_config=operation_config,
+            member_observed=member_observed,
+            node_selector=node_selector,
+            tolerations=self.settings.workload_tolerations,
+            progress=progress,
+        )
+        await progress(f"kubernetes: waiting for {member.name} readiness\n")
+        await self.api.wait_cloudnative_postgres_ready(
+            namespace,
+            postgres,
+            timeout_seconds=self.settings.readiness_timeout_seconds,
+            poll_seconds=self.settings.readiness_poll_seconds,
+        )
+        await progress(f"kubernetes: {member.name} is ready\n")
+        return member_observed
 
     async def promote_stable_services(
         self,
@@ -2509,10 +2623,121 @@ class AsyncKubernetesApi:
         )
         # Stable routes have already been restored before this cleanup when a
         # promotion partially fails, so only the candidate-labelled immutable
-        # deployment Ingress remains selected here.
-        await self.networking.delete_collection_namespaced_ingress(
+        # deployment Ingress remains selected here. The reconciler role grants
+        # ``delete`` but not ``deletecollection`` on Ingresses (see
+        # infra/kubernetes/platform/rbac.yaml), so list by label and delete
+        # each by name, exactly as ``delete_service_resources`` does.
+        ingresses = await self.networking.list_namespaced_ingress(
+            namespace, label_selector=selector
+        )
+        for ingress in ingresses.items or []:
+            await _ignore_not_found(
+                self.networking.delete_namespaced_ingress(
+                    ingress.metadata.name, namespace, body=delete_options
+                )
+            )
+
+    async def delete_stateful_member(self, namespace: str, member_name: str) -> None:
+        """Remove a StatefulSet member that a failed first release created.
+
+        A stateful member keeps one stable workload across releases
+        (``rudder.release=stateful``), so ``delete_release`` never selects
+        it. When the release that created it fails, the never-ready
+        StatefulSet, its Services and its environment Secret are removed so
+        nothing keeps restarting in the namespace. Its PersistentVolumeClaim
+        is retained, exactly as for any failed candidate: the control plane
+        has no PVC delete grant. A CloudNativePG Cluster is never removed
+        here; its operator owns its storage.
+        """
+        selector = f"rudder.service={dns_label(member_name)},rudder.release=stateful"
+        delete_options = client.V1DeleteOptions(propagation_policy="Background")
+        await self.apps.delete_collection_namespaced_stateful_set(
             namespace, label_selector=selector, body=delete_options
         )
+        await self.core.delete_collection_namespaced_service(
+            namespace, label_selector=selector, body=delete_options
+        )
+        await self.core.delete_collection_namespaced_secret(
+            namespace, label_selector=selector, body=delete_options
+        )
+
+    async def scale_release(self, namespace: str, release_id: str, *, running: bool) -> int:
+        """Stop (``running=False``) or restart one immutable release in place.
+
+        A superseded release keeps its objects as a rollback target but must
+        not hold Pods, CPU and memory quota. Stopping records each
+        Deployment's replica count in an annotation, scales it to zero and
+        suspends the release's CronJobs; restarting restores exactly that
+        count and resumes them. A Deployment already at zero without the
+        annotation (an intentional scale-to-zero) is left as it is. Stateful
+        members are shared across releases and are never selected. Returns
+        the number of release Deployments found.
+        """
+        selector = f"rudder.release={dns_label(release_id)}"
+        deployments = await self.apps.list_namespaced_deployment(
+            namespace, label_selector=selector
+        )
+        items = list(deployments.items or [])
+        for item in items:
+            annotations = dict(item.metadata.annotations or {})
+            current = item.spec.replicas if item.spec.replicas is not None else 1
+            body: dict[str, Any] | None = None
+            if running:
+                stored = annotations.get(SCALED_DOWN_REPLICAS_ANNOTATION)
+                if stored is not None:
+                    replicas = int(stored) if stored.isdigit() else 1
+                    body = {
+                        "metadata": {"annotations": {SCALED_DOWN_REPLICAS_ANNOTATION: None}},
+                        "spec": {"replicas": replicas},
+                    }
+            elif current > 0:
+                body = {
+                    "metadata": {
+                        "annotations": {SCALED_DOWN_REPLICAS_ANNOTATION: str(current)}
+                    },
+                    "spec": {"replicas": 0},
+                }
+            if body is not None:
+                await self.apps.patch_namespaced_deployment(
+                    item.metadata.name, namespace, body
+                )
+        cron_jobs = await self.batch.list_namespaced_cron_job(
+            namespace, label_selector=selector
+        )
+        for cron_job in cron_jobs.items or []:
+            await self.batch.patch_namespaced_cron_job(
+                cron_job.metadata.name, namespace, {"spec": {"suspend": not running}}
+            )
+        return len(items)
+
+    async def wait_release_ready(
+        self,
+        namespace: str,
+        release_id: str,
+        *,
+        timeout_seconds: int,
+        poll_seconds: float,
+    ) -> None:
+        """Wait until every Deployment of a restarted release is available."""
+        selector = f"rudder.release={dns_label(release_id)}"
+        deadline = asyncio.get_running_loop().time() + timeout_seconds
+        while True:
+            deployments = await self.apps.list_namespaced_deployment(
+                namespace, label_selector=selector
+            )
+            waiting = [
+                item.metadata.name
+                for item in deployments.items or []
+                if ((item.status.available_replicas if item.status else 0) or 0)
+                < (item.spec.replicas if item.spec.replicas is not None else 1)
+            ]
+            if not waiting:
+                return
+            if asyncio.get_running_loop().time() >= deadline:
+                raise RuntimeError(
+                    "Kubernetes release did not become ready again: " + ", ".join(waiting)
+                )
+            await asyncio.sleep(poll_seconds)
 
     async def delete_service_resources(self, namespace: str, member_name: str) -> None:
         """Remove every release of one member when its Rudder service is deleted.

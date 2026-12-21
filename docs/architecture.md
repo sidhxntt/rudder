@@ -235,14 +235,53 @@ environment, rollback, recovery) with the same reason before building:
 | `kubernetes_service_name_conflict` | an imported member in the same environment already uses the service's Kubernetes name |
 | `kubernetes_image_not_allowed` | GKE, EKS or AKS, and a Docker-image service whose image is not an immutable digest from the provider's registry (catalog templates run their reviewed tag, as in an imported graph) |
 
-Rollback moves the stable route and, for a stateless standalone service, its
-stable private name back to the restored release. Deleting a service removes
-every Kubernetes object labelled with its member name (`rudder.service`) from
-the namespace; PersistentVolumeClaims are retained, as for a failed candidate,
-because the control plane has no PVC delete grant (deleting the environment
-deletes the namespace and its claims). Old releases are kept as immutable
-rollback targets for standalone services exactly as for imported graphs, so
-they count against the namespace's 30-Pod quota.
+Deleting a service removes every Kubernetes object labelled with its member
+name (`rudder.service`) from the namespace; PersistentVolumeClaims are
+retained, as for a failed candidate, because the control plane has no PVC
+delete grant (deleting the environment deletes the namespace and its claims).
+
+#### Release lifecycle: stopped rollback targets and retention
+
+The same rules apply to imported graphs and standalone services, on every
+provider (`services/release_retention.py`):
+
+- **Superseded releases are stopped.** Once a release's routes are promoted,
+  every older successful release of the same service is scaled to zero
+  (`AsyncKubernetesApi.scale_release`): each Deployment's replica count is
+  recorded in the `rudder.scaled-down-replicas` annotation and its CronJobs are
+  suspended, so old schedules stop running beside the live ones. The objects
+  stay, so the release remains a rollback target, but it holds no Pods, CPU or
+  memory quota. Its `Instance` rows become `stopped`. Stateful members
+  (StatefulSets, CloudNativePG clusters) are shared by every release and never
+  stopped. Stopping is best effort: a failure is logged in the new release's
+  build log and retried by the next release, and never fails the live one.
+- **Rollback restarts first.** Restoring a stopped release scales it back to
+  the recorded replica count and waits until every one of its Deployments is
+  available (`RUDDER_KUBERNETES_READINESS_TIMEOUT_SECONDS`) *before* the stable
+  route and private name move; on a timeout the rollback fails and the live
+  release keeps serving. The release it replaced is then stopped.
+- **Retention prunes.** Only `RUDDER_KUBERNETES_RELEASE_RETENTION` (default 5)
+  stopped releases are kept per service, most recently live first. Older ones
+  are removed with `delete_release`, their `d-…` deployment-pinned domain is
+  deleted, and `Deployment.pruned_at` is set; restoring one answers `422`. A
+  release a user's own domain is pinned to is never pruned.
+- **Deployment-pinned URLs** are rendered only for a release with a public
+  route, and serve only while that release is running (live, or restored).
+- **Failure compensation.** A failed candidate's release-labelled objects are
+  removed by `delete_release`. A StatefulSet member that no successful release
+  of the service has run before (for example the `db` of a first release that
+  never became ready) is removed too (`delete_stateful_member`: its
+  StatefulSet, Services and environment Secret), so it does not keep
+  restarting in the namespace; its PersistentVolumeClaim is retained under the
+  data-retention policy above. A CloudNativePG cluster is never removed by
+  failure compensation, because its operator owns and would delete its
+  storage; it is removed with its service or environment.
+- `delete_release` removes Ingresses by listing them by label and deleting
+  each by name: the reconciler ClusterRole
+  (`infra/kubernetes/platform/rbac.yaml`) grants `delete` but not
+  `deletecollection` on Ingresses, so a collection delete would be refused on a
+  managed cluster. A unit test checks every collection delete the runtime
+  issues against that role.
 
 #### The cloud-provider seam
 
@@ -341,12 +380,20 @@ retried requests safe to reason about.
 An operation is accepted only when the active runtime will reconcile it;
 otherwise the request endpoint answers `422` with the reason instead of
 recording intent that would stay `pending` forever. Restoring an immutable
-release (`rollback`) is applied on every runtime. Every other kind (scale,
-resources, autoscaling, placement, rollout, jobs, schedules, observability,
-backup, read replicas, storage) is applied only by a Kubernetes release: the
-application release of a GitHub-imported graph for its members, or the
-service's own release for a directly created (standalone) service. The Docker
-runtime never applies them. On Kubernetes only a service the runtime refuses
+release (`rollback`) is applied on every runtime. Every other kind is applied
+only on Kubernetes; the Docker runtime never applies them. Scale, resources,
+autoscaling, placement, rollout, jobs, schedules and observability are applied
+by a Kubernetes release of the live image: the application release of a
+GitHub-imported graph for its members, or the service's own release for a
+directly created (standalone) service. That release records
+`Deployment.reason = "operations"`, returned by the deployments API and shown
+by the web deploy history and `rudder status`. Backup, read replicas and
+storage only change a CloudNativePG cluster, so they are reconciled in place
+(`services/data_operations.py`, `KubernetesRuntime.reconcile_managed_postgres`)
+under the release owner's deploy lock: the cluster is re-rendered with the
+same labels a release gives it and waited on until ready, the outcome is
+recorded on the operation rows, and no deployment row, image build or route
+change happens. With no live release yet, the intent waits for the first one. On Kubernetes only a service the runtime refuses
 to release (see the table above) is refused, with that reason. The rule lives
 in one predicate, `kubernetes_operations_blocker` in
 `services/operation_capabilities.py`, which delegates to

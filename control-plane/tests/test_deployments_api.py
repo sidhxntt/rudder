@@ -411,8 +411,10 @@ def test_a_compose_child_lists_its_owner_release_history(
             "image_tag": None,
             "commit_sha": None,
             "error_message": None,
+            "reason": None,
             "created_at": response.json()[0]["created_at"],
             "became_live_at": None,
+            "pruned_at": None,
         }
     ]
 

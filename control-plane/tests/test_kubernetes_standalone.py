@@ -15,6 +15,7 @@ from collections.abc import Iterator
 
 import pytest
 from cryptography.fernet import Fernet
+from fastapi import HTTPException
 from sqlmodel import Session, SQLModel, create_engine, select
 
 from rudder_cp.config import Settings, get_settings
@@ -23,6 +24,7 @@ from rudder_cp.models import (
     Deployment,
     DeploymentStatus,
     Domain,
+    DomainTargetType,
     Environment,
     GitHubImport,
     GitHubImportService,
@@ -38,6 +40,7 @@ from rudder_cp.models import (
     ServiceOperation,
     ServiceOperationsState,
     User,
+    Volume,
 )
 from rudder_cp.runtime.kubernetes import (
     CloudNativePostgresSpec,
@@ -48,8 +51,8 @@ from rudder_cp.runtime.kubernetes import (
 )
 from rudder_cp.runtime.models import ComposeService, KubernetesRelease
 from rudder_cp.schemas.service import ServiceCreate
-from rudder_cp.services import deploy as deploy_service
 from rudder_cp.services import (
+    data_operations,
     kubernetes_releases,
     locks,
     operation_capabilities,
@@ -57,6 +60,7 @@ from rudder_cp.services import (
     rollbacks,
     variables,
 )
+from rudder_cp.services import deploy as deploy_service
 from rudder_cp.services import services as service_ops
 from rudder_cp.services.builder import BuildResult
 from rudder_cp.services.deploy import run_deployment
@@ -150,6 +154,16 @@ class RecordingKubernetesApi:
 
     async def delete_service_resources(self, namespace, member_name):
         self.deleted_members.append((namespace, member_name))
+
+    async def delete_stateful_member(self, namespace, member_name):
+        self.calls.append(("delete-stateful", member_name))
+
+    async def scale_release(self, namespace, release_id, *, running):
+        self.calls.append(("scale-up" if running else "scale-down", release_id))
+        return 1
+
+    async def wait_release_ready(self, namespace, release_id, **_kwargs):
+        self.calls.append(("release-ready", release_id))
 
     async def close(self):
         self.closed += 1
@@ -662,6 +676,24 @@ async def test_rollback_moves_the_private_name_and_route_without_a_build(
     assert route.host == "whoami.production.localhost"
     assert route.labels["rudder.service"] == "whoami"
     assert rollback_api.workloads == {}
+    # The second release stopped the first; restoring restarts it and waits
+    # for readiness before the private name or the route moves, then stops
+    # the release it replaced.
+    assert ("scale-down", str(first.deployment_id)) in second_api.calls
+    calls = rollback_api.calls
+    assert calls.index(("scale-up", str(first.deployment_id))) < calls.index(
+        ("release-ready", str(first.deployment_id))
+    ) < calls.index(("service", "whoami")) < calls.index(("ingress", "route-whoami"))
+    assert ("scale-down", str(second.deployment_id)) in calls
+    with Session(engine) as session:
+        restored_instances = session.exec(
+            select(Instance).where(Instance.deployment_id == first.deployment_id)
+        ).all()
+        assert {i.status for i in restored_instances} == {InstanceStatus.HEALTHY}
+        replaced = session.exec(
+            select(Instance).where(Instance.deployment_id == second.deployment_id)
+        ).all()
+        assert {i.status for i in replaced} == {InstanceStatus.STOPPED}
 
 
 # ---------------------------------------------------------------- operations
@@ -1093,3 +1125,329 @@ def test_release_owner_ids_cover_imported_apps_and_standalone_services(engine, e
         assert kubernetes_releases.is_standalone(session, loose) is True
         assert kubernetes_releases.is_standalone(session, member) is False
         assert session.exec(select(Domain)).all() == []
+
+
+# ------------------------------------------- superseded releases and retention
+
+
+async def test_superseded_releases_are_stopped_then_pruned_beyond_retention(
+    engine, environment_id, settings, monkeypatch
+):
+    """Old releases stop holding quota; only the retention count stays restorable."""
+    settings.kubernetes_release_retention = 1
+    service_id = await _create(
+        engine,
+        environment_id,
+        name="whoami",
+        container_port=80,
+        build_config={"managed_image": "traefik/whoami:v1.10"},
+    )
+    apis = [RecordingKubernetesApi() for _ in range(3)]
+    _use_api(monkeypatch, *apis)
+
+    first = await _deploy(engine, _queue(engine, service_id), settings)
+    second = await _deploy(engine, _queue(engine, service_id, "traefik/whoami:v1.11"), settings)
+    third = await _deploy(engine, _queue(engine, service_id, "traefik/whoami:v1.12"), settings)
+
+    assert first.status is second.status is third.status is DeploymentStatus.LIVE
+    # The second release stops the first once its route is promoted.
+    assert ("scale-down", str(first.deployment_id)) in apis[1].calls
+    assert apis[1].calls.index(("ingress", "route-whoami")) < apis[1].calls.index(
+        ("scale-down", str(first.deployment_id))
+    )
+    # The third stops the second and prunes the first (retention 1).
+    assert ("scale-down", str(second.deployment_id)) in apis[2].calls
+    assert ("cleanup", str(first.deployment_id)) in apis[2].calls
+    assert ("scale-down", str(first.deployment_id)) not in apis[2].calls
+    with Session(engine) as session:
+        pruned = session.get(Deployment, first.deployment_id)
+        kept = session.get(Deployment, second.deployment_id)
+        assert pruned.pruned_at is not None
+        assert kept.pruned_at is None
+        statuses = {
+            deployment_id: {
+                instance.status
+                for instance in session.exec(
+                    select(Instance).where(Instance.deployment_id == deployment_id)
+                ).all()
+            }
+            for deployment_id in (first.deployment_id, second.deployment_id, third.deployment_id)
+        }
+        assert statuses[first.deployment_id] == {InstanceStatus.STOPPED}
+        assert statuses[second.deployment_id] == {InstanceStatus.STOPPED}
+        assert statuses[third.deployment_id] == {InstanceStatus.HEALTHY}
+        # The pruned release's pinned URL is gone; the kept one still exists.
+        pinned = {
+            domain.deployment_id
+            for domain in session.exec(
+                select(Domain).where(Domain.deployment_id.is_not(None))  # type: ignore[union-attr]
+            ).all()
+        }
+        assert first.deployment_id not in pinned
+        assert {second.deployment_id, third.deployment_id} <= pinned
+
+        with pytest.raises(HTTPException) as refused:
+            await rollbacks.restore_immutable_deployment(
+                session, deployment_id=first.deployment_id, settings=settings
+            )
+        assert refused.value.status_code == 422
+        assert "pruned" in str(refused.value.detail)
+
+
+async def test_a_release_with_a_user_pinned_domain_is_never_pruned(
+    engine, environment_id, settings, monkeypatch
+):
+    settings.kubernetes_release_retention = 1
+    service_id = await _create(
+        engine,
+        environment_id,
+        name="whoami",
+        container_port=80,
+        build_config={"managed_image": "traefik/whoami:v1.10"},
+    )
+    apis = [RecordingKubernetesApi() for _ in range(3)]
+    _use_api(monkeypatch, *apis)
+    first = await _deploy(engine, _queue(engine, service_id), settings)
+    with Session(engine) as session:
+        session.add(
+            Domain(
+                hostname="review.example.test",
+                environment_id=environment_id,
+                target_type=DomainTargetType.DEPLOYMENT,
+                deployment_id=first.deployment_id,
+            )
+        )
+        session.commit()
+    await _deploy(engine, _queue(engine, service_id, "traefik/whoami:v1.11"), settings)
+    await _deploy(engine, _queue(engine, service_id, "traefik/whoami:v1.12"), settings)
+
+    assert ("cleanup", str(first.deployment_id)) not in apis[2].calls
+    with Session(engine) as session:
+        assert session.get(Deployment, first.deployment_id).pruned_at is None
+
+
+async def test_a_failed_release_never_stops_the_live_one(
+    engine, environment_id, settings, monkeypatch
+):
+    service_id = await _create(
+        engine,
+        environment_id,
+        name="whoami",
+        container_port=80,
+        build_config={"managed_image": "traefik/whoami:v1.10"},
+    )
+    good = RecordingKubernetesApi()
+    failing = RecordingKubernetesApi(fail_ready="whoami")
+    _use_api(monkeypatch, good, failing)
+    live = await _deploy(engine, _queue(engine, service_id), settings)
+    failed = await _deploy(engine, _queue(engine, service_id, "traefik/whoami:v9"), settings)
+
+    assert failed.status is DeploymentStatus.FAILED
+    assert not any(name in {"scale-down", "scale-up"} for name, _ in failing.calls)
+    with Session(engine) as session:
+        assert session.get(Deployment, live.deployment_id).status is DeploymentStatus.LIVE
+
+
+# ------------------------------------------------------ private data services
+
+
+async def test_a_database_template_gets_no_deployment_pinned_domain(
+    engine, environment_id, settings, monkeypatch
+):
+    """Nothing routes a private database, so it must not get a pinned URL."""
+    postgres_id = _template(engine, environment_id, "postgres")
+    redis_id = _template(engine, environment_id, "redis")
+    api = RecordingKubernetesApi()
+    _use_api(monkeypatch, api, RecordingKubernetesApi())
+
+    postgres = await _deploy(engine, _queue(engine, postgres_id), settings)
+    redis = await _deploy(engine, _queue(engine, redis_id), settings)
+
+    assert postgres.status is redis.status is DeploymentStatus.LIVE
+    assert api.routes == {}
+    with Session(engine) as session:
+        assert session.exec(select(Domain)).all() == []
+
+
+# ------------------------------------------------- failure compensation
+
+
+async def test_failed_first_release_removes_the_statefulset_it_created(
+    engine, environment_id, settings, monkeypatch
+):
+    """A never-ready StatefulSet must not stay behind; its volume claim does."""
+    service_id = await _create(
+        engine,
+        environment_id,
+        name="cache",
+        container_port=6379,
+        build_config={"managed_image": "redis:7-alpine"},
+    )
+    with Session(engine) as session:
+        session.add(Volume(service_id=service_id, mount_path="/data"))
+        session.commit()
+    first_api = RecordingKubernetesApi(fail_ready="cache")
+    _use_api(monkeypatch, first_api)
+
+    outcome = await _deploy(engine, _queue(engine, service_id), settings)
+
+    assert outcome.status is DeploymentStatus.FAILED
+    assert ("delete-stateful", "cache") in first_api.calls
+
+
+async def test_failed_later_release_keeps_the_existing_statefulset(
+    engine, environment_id, settings, monkeypatch
+):
+    service_id = await _create(
+        engine,
+        environment_id,
+        name="cache",
+        container_port=6379,
+        build_config={"managed_image": "redis:7-alpine"},
+    )
+    with Session(engine) as session:
+        session.add(Volume(service_id=service_id, mount_path="/data"))
+        session.commit()
+    failing = RecordingKubernetesApi(fail_ready="cache")
+    _use_api(monkeypatch, RecordingKubernetesApi(), failing)
+    live = await _deploy(engine, _queue(engine, service_id), settings)
+    failed = await _deploy(engine, _queue(engine, service_id, "redis:7.4-alpine"), settings)
+
+    assert live.status is DeploymentStatus.LIVE
+    assert failed.status is DeploymentStatus.FAILED
+    assert not any(name == "delete-stateful" for name, _ in failing.calls)
+
+
+async def test_failed_first_release_never_deletes_a_cloudnativepg_cluster(
+    engine, environment_id, settings, monkeypatch
+):
+    postgres_id = _template(engine, environment_id, "postgres")
+
+    class FailingPostgres(RecordingKubernetesApi):
+        async def wait_cloudnative_postgres_ready(self, namespace, spec, **_kwargs):
+            raise RuntimeError("postgres never became ready")
+
+    api = FailingPostgres()
+    _use_api(monkeypatch, api)
+
+    outcome = await _deploy(engine, _queue(engine, postgres_id), settings)
+
+    assert outcome.status is DeploymentStatus.FAILED
+    assert not any(name == "delete-stateful" for name, _ in api.calls)
+
+
+# ------------------------------------------------ in-place data operations
+
+
+def _backup_settings(settings: Settings) -> Settings:
+    return settings.model_copy(
+        update={
+            "kubernetes_postgres_operator": "cloudnativepg",
+            "kubernetes_backup_s3_endpoint": "http://minio:9000",
+            "kubernetes_backup_s3_bucket": "rudder-backups",
+            "kubernetes_backup_s3_access_key": "minio",
+            "kubernetes_backup_s3_secret_key": "secret",
+        }
+    )
+
+
+def _pending_backup(engine, service_id) -> uuid.UUID:
+    with Session(engine) as session:
+        operation = ServiceOperation(
+            service_id=service_id,
+            kind=OperationKind.BACKUP,
+            status=OperationStatus.PENDING,
+            requested={"retention_days": 7},
+        )
+        session.add(operation)
+        session.commit()
+        session.add(
+            ServiceOperationsState(
+                service_id=service_id,
+                version=1,
+                pending_reconciliation=True,
+                desired={"backups": {"retention_days": 7, "operation_id": str(operation.id)}},
+            )
+        )
+        session.commit()
+        return operation.id
+
+
+async def test_backup_reconciles_the_database_in_place_without_a_release(
+    engine, environment_id, settings, monkeypatch
+):
+    """A backup never re-releases anything or adds a deployment row."""
+    settings = _backup_settings(settings)
+    postgres_id = _template(engine, environment_id, "postgres")
+    data_api = RecordingKubernetesApi()
+    _use_api(monkeypatch, RecordingKubernetesApi(), data_api)
+    live = await _deploy(engine, _queue(engine, postgres_id), settings)
+    assert live.status is DeploymentStatus.LIVE
+    operation_id = _pending_backup(engine, postgres_id)
+
+    with Session(engine) as session:
+        reconciled = await data_operations.reconcile_pending_data_operations(
+            session, engine=engine, settings=settings
+        )
+        queued = operation_dispatch.queue_pending_operation_reconciliations(
+            session, settings=settings
+        )
+
+    assert reconciled == 1
+    assert queued == []
+    kinds = [name for name, _ in data_api.calls]
+    assert "cloudnative-postgres" in kinds
+    assert "backup" in kinds
+    assert "postgres-ready" in kinds
+    assert not {"namespace", "workload", "ingress", "scale-down"} & set(kinds)
+    with Session(engine) as session:
+        assert [d.id for d in session.exec(select(Deployment)).all()] == [live.deployment_id]
+        operation = session.get(ServiceOperation, operation_id)
+        assert operation.status is OperationStatus.HEALTHY
+        state = session.exec(
+            select(ServiceOperationsState).where(
+                ServiceOperationsState.service_id == postgres_id
+            )
+        ).one()
+        assert state.pending_reconciliation is False
+        # A one-shot backup is not run again by a later release.
+        assert "backups" not in state.desired
+
+
+async def test_backup_waits_for_the_first_release(engine, environment_id, settings, monkeypatch):
+    settings = _backup_settings(settings)
+    postgres_id = _template(engine, environment_id, "postgres")
+    operation_id = _pending_backup(engine, postgres_id)
+
+    with Session(engine) as session:
+        reconciled = await data_operations.reconcile_pending_data_operations(
+            session, engine=engine, settings=settings
+        )
+        assert reconciled == 0
+        assert session.get(ServiceOperation, operation_id).status is OperationStatus.PENDING
+
+
+async def test_backup_failure_is_recorded_on_the_operation(
+    engine, environment_id, settings, monkeypatch
+):
+    settings = _backup_settings(settings)
+    postgres_id = _template(engine, environment_id, "postgres")
+
+    class BackupFails(RecordingKubernetesApi):
+        async def apply_cloudnative_postgres_backup(self, namespace, spec):
+            raise RuntimeError("object store unreachable")
+
+    _use_api(monkeypatch, RecordingKubernetesApi(), BackupFails())
+    assert (await _deploy(engine, _queue(engine, postgres_id), settings)).status is (
+        DeploymentStatus.LIVE
+    )
+    operation_id = _pending_backup(engine, postgres_id)
+
+    with Session(engine) as session:
+        await data_operations.reconcile_pending_data_operations(
+            session, engine=engine, settings=settings
+        )
+        operation = session.get(ServiceOperation, operation_id)
+        assert operation.status is OperationStatus.FAILED
+        assert "object store unreachable" in (operation.error_message or "")
+        assert len(session.exec(select(Deployment)).all()) == 1

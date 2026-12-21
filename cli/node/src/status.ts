@@ -2,7 +2,7 @@ import { ApiError, type ApiClient } from "./client.js";
 
 export type StatusRow = {
   service: { id: string; name: string; kind?: string | null; build_config?: { managed_by_service_id?: string } | null };
-  deployments: Array<{ id?: string; status?: string | null; commit_sha?: string | null; error_message?: string | null }>;
+  deployments: Array<{ id?: string; status?: string | null; commit_sha?: string | null; error_message?: string | null; reason?: string | null }>;
   instances: Array<{ deployment_id?: string; status?: string | null }>;
 };
 
@@ -61,7 +61,7 @@ export function formatCompactStatus(rows: StatusRow[], runtime?: RuntimeTarget |
     const state = current?.status ?? "not deployed";
     const management = managedBy(service, namesById);
     const health = management ?? (current ? releaseHealth(current.id, instances) : undefined);
-    const commit = current?.commit_sha ? ` · ${shortSha(current.commit_sha)}` : "";
+    const commit = current?.commit_sha ? ` · ${shortSha(current.commit_sha)}${reasonLabel(current)}` : "";
     const newer = latest ? ` · latest ${describe(latest)}` : "";
     const message = latest?.error_message ?? current?.error_message;
     const error = message ? `\n  ↳ ${shortError(message)}` : "";
@@ -79,7 +79,7 @@ export function toStatusAdvisorInput(rows: StatusRow[]): StatusAdvisorInput {
     logs: rows.map(({ service, deployments, instances }) => {
       const { current, latest } = currentDeployments(deployments);
       const health = managedBy(service, namesById) ?? releaseHealth(current?.id, instances);
-      const commit = current?.commit_sha ? `, commit ${shortSha(current.commit_sha)}` : "";
+      const commit = current?.commit_sha ? `, commit ${shortSha(current.commit_sha)}${reasonLabel(current)}` : "";
       const newer = latest ? `, latest ${describe(latest)}` : "";
       const message = latest?.error_message ?? current?.error_message;
       const failure = message ? `, last error: ${shortError(message)}` : "";
@@ -94,7 +94,16 @@ function shortSha(sha: string): string {
 
 function describe(deployment: StatusDeployment): string {
   const status = deployment.status ?? "unknown";
-  return deployment.commit_sha ? `${shortSha(deployment.commit_sha)} ${status}` : status;
+  return deployment.commit_sha ? `${shortSha(deployment.commit_sha)}${reasonLabel(deployment)} ${status}` : status;
+}
+
+/**
+ * A release that re-runs the live image to apply service operations (scale,
+ * resources, ...) has the same commit as the deploy before it; say so instead
+ * of showing what looks like a duplicate deploy.
+ */
+export function reasonLabel(deployment: Pick<StatusDeployment, "reason">): string {
+  return deployment.reason === "operations" ? " (operations re-release)" : "";
 }
 
 function managedBy(service: StatusRow["service"], namesById: Map<string, string>): string | undefined {

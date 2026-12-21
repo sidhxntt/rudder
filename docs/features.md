@@ -111,7 +111,25 @@ Rudder maintains two kinds of domain target:
   review, debugging, and proving which release was observed.
 
 Rollbacks move the stable alias to a healthy earlier deployment. They do not
-rebuild an artifact or invalidate a release-pinned URL.
+rebuild an artifact.
+
+Only a publicly routed service gets a deployment-pinned URL. A private
+database, cache or worker has no route, so it gets neither a pinned URL nor
+(for a directly created `database`-kind or data-role service) a system
+hostname: it is reached by name inside the environment.
+
+**On the Kubernetes runtime a pinned URL serves only while its release is
+running.** A release that has been superseded is stopped (scaled to zero, its
+CronJobs suspended) so it stops holding the namespace's CPU, memory and Pod
+quota; its objects stay, and restoring it scales it back up and waits for
+readiness before the stable route moves. While it is stopped, its pinned URL
+has no backend to answer. Only the most recent
+`RUDDER_KUBERNETES_RELEASE_RETENTION` (default 5) stopped releases are kept per
+service; older ones are pruned: their objects and pinned URL are removed, the
+deploy history marks them **pruned**, and they can only be redeployed from
+their commit, not restored. A release that one of your own domains is pinned to
+is never pruned. On the Docker runtime superseded releases keep running and
+their pinned URLs keep answering.
 
 Every domain the API returns carries a `url` computed by the control plane
 (`public_url` in `control-plane/rudder_cp/services/domains.py`): HTTPS under
@@ -138,7 +156,7 @@ artifact, and SSR already behaves like an app server.
 An environment can include an app, worker, PostgreSQL, Redis, or other
 reviewed catalog services. Variables can wire connections through private
 references. Public access is opt-in per service; databases and caches are not
-given public routes.
+given public routes or hostnames.
 
 In Kubernetes, the graph becomes private services in one namespace with
 default-deny network policy. In the local Docker path, Traefik reaches only
@@ -186,9 +204,17 @@ operation. Operations are executed by the control plane/reconciler, not by
 a browser making privileged infrastructure calls. A request the active runtime
 would never apply is refused with `422` and its reason, and the dashboard
 disables that control and shows the same reason: on the Docker runtime only
-restoring a release takes effect, and on Kubernetes only services from a GitHub
-import are operated (see
+restoring a release takes effect, and on Kubernetes every service the runtime
+releases is operated (see
 [Architecture: observability and operations](architecture.md#observability-and-operations)).
+
+On Kubernetes most operations (scale, resources, autoscaling, placement,
+rollout, jobs, observability) re-release the live image with the new settings;
+that release has the same commit as the one before it, so the deploy history
+in the web and `rudder status` label it **operations** rather than showing an
+unexplained duplicate. Database operations (backup, read replicas, storage)
+never re-release the application: they are applied in place to the
+CloudNativePG cluster, and no deployment row is added.
 
 Runtime logs are readable in both clients. The web's service panel has a
 **Runtime logs** tab beside **Build logs**: while the service has a running
