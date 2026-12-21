@@ -1988,8 +1988,21 @@ async def test_restarting_a_release_restores_exactly_the_scale_it_was_stopped_at
 @pytest.mark.asyncio
 async def test_a_restarted_release_is_ready_only_when_every_deployment_is_available() -> None:
     ready = _scaling_api(_deployment_item("web-aabbccdd", 2, available=2))
-    await ready.wait_release_ready(
+    ready_pod = SimpleNamespace(
+        metadata=SimpleNamespace(
+            uid="pod-new", labels={"rudder.workload": "web-aabbccdd"}, deletion_timestamp=None
+        ),
+        status=SimpleNamespace(conditions=[SimpleNamespace(type="Ready", status="True")]),
+    )
+    ready.core = SimpleNamespace(
+        list_namespaced_pod=AsyncMock(return_value=SimpleNamespace(items=[ready_pod]))
+    )
+    # The restart created new Pods; their UIDs are reported for the Instances.
+    assert await ready.wait_release_ready(
         "rudder-shop", "aabbccdd", timeout_seconds=1, poll_seconds=0.001
+    ) == {"web-aabbccdd": "pod-new"}
+    assert ready.core.list_namespaced_pod.await_args.kwargs["label_selector"] == (
+        "rudder.release=aabbccdd"
     )
 
     waiting = _scaling_api(_deployment_item("web-aabbccdd", 2, available=1))
@@ -2077,3 +2090,30 @@ async def test_in_place_reconcile_refuses_a_member_that_is_not_managed_postgres(
             project_id="project",
             environment_id="environment",
         )
+
+
+def test_ready_pod_uids_by_workload_picks_one_ready_live_pod_per_workload() -> None:
+    def pod(uid, workload, *, ready=True, deleting=False):
+        return SimpleNamespace(
+            metadata=SimpleNamespace(
+                uid=uid,
+                labels={"rudder.workload": workload} if workload else {},
+                deletion_timestamp="2026-12-21T00:00:00Z" if deleting else None,
+            ),
+            status=SimpleNamespace(
+                conditions=[SimpleNamespace(type="Ready", status="True" if ready else "False")]
+            ),
+        )
+
+    pods = [
+        pod("old", "web-1a2b3c4d", deleting=True),
+        pod("starting", "web-1a2b3c4d", ready=False),
+        pod("new", "web-1a2b3c4d"),
+        pod("worker-pod", "worker-1a2b3c4d"),
+        pod("unlabelled", None),
+    ]
+    assert kubernetes_runtime_module._ready_pod_uids_by_workload(pods) == {
+        "web-1a2b3c4d": "new",
+        "worker-1a2b3c4d": "worker-pod",
+    }
+

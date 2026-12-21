@@ -89,6 +89,8 @@ class RecordingKubernetesApi:
         self.routes: dict[str, object] = {}
         self.namespaces: list[str] = []
         self.deleted_members: list[tuple[str, str]] = []
+        # workload name -> ready Pod UID that wait_release_ready reports.
+        self.restarted_pod_uids: dict[str, str] = {}
         self.closed = 0
 
     async def ensure_namespace(self, namespace, labels):
@@ -165,6 +167,7 @@ class RecordingKubernetesApi:
 
     async def wait_release_ready(self, namespace, release_id, **_kwargs):
         self.calls.append(("release-ready", release_id))
+        return dict(self.restarted_pod_uids)
 
     async def close(self):
         self.closed += 1
@@ -697,6 +700,53 @@ async def test_rollback_moves_the_private_name_and_route_without_a_build(
             select(Instance).where(Instance.deployment_id == second.deployment_id)
         ).all()
         assert {i.status for i in replaced} == {InstanceStatus.STOPPED}
+
+
+async def test_rollback_points_the_restored_release_at_its_new_pods(
+    engine, environment_id, settings, monkeypatch
+):
+    """Restarting a stopped release creates new Pods; logs and metrics follow them.
+
+    Live on Kind the restored release kept the UID of the Pod that scale-down
+    deleted, so the runtime-log collector warned "pod ... no longer exists"
+    on every tick and the release's runtime log never updated again.
+    """
+    service_id = await _create(
+        engine,
+        environment_id,
+        name="whoami",
+        container_port=80,
+        build_config={"managed_image": "traefik/whoami:v1.10"},
+    )
+    _use_api(monkeypatch, RecordingKubernetesApi(), RecordingKubernetesApi())
+    first = await _deploy(engine, _queue(engine, service_id), settings)
+    second = await _deploy(engine, _queue(engine, service_id, "traefik/whoami:v1.11"), settings)
+    assert first.status is second.status is DeploymentStatus.LIVE
+    with Session(engine) as session:
+        recorded = {
+            instance.container_id
+            for instance in session.exec(
+                select(Instance).where(Instance.deployment_id == first.deployment_id)
+            ).all()
+        }
+    rollback_api = RecordingKubernetesApi()
+    rollback_api.restarted_pod_uids = {f"whoami-{_short(first.deployment_id)}": "pod-after-restart"}
+
+    async def load(_settings):
+        return rollback_api
+
+    monkeypatch.setattr(rollbacks, "load_kubernetes_client", load)
+    with Session(engine) as session:
+        await rollbacks.restore_immutable_deployment(
+            session, deployment_id=first.deployment_id, settings=settings
+        )
+    with Session(engine) as session:
+        restored = session.exec(
+            select(Instance).where(Instance.deployment_id == first.deployment_id)
+        ).all()
+        assert {instance.container_id for instance in restored} == {"pod-after-restart"}
+        assert "pod-after-restart" not in recorded
+        assert {instance.status for instance in restored} == {InstanceStatus.HEALTHY}
 
 
 # ---------------------------------------------------------------- operations

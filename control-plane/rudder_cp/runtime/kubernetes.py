@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import copy
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Any, Protocol
@@ -412,7 +412,7 @@ class KubernetesApi(Protocol):
         *,
         timeout_seconds: int,
         poll_seconds: float,
-    ) -> None: ...
+    ) -> Mapping[str, str]: ...
 
 
 class BackupIdentityBroker(Protocol):
@@ -2717,8 +2717,14 @@ class AsyncKubernetesApi:
         *,
         timeout_seconds: int,
         poll_seconds: float,
-    ) -> None:
-        """Wait until every Deployment of a restarted release is available."""
+    ) -> dict[str, str]:
+        """Wait until every Deployment of a restarted release is available.
+
+        Returns the UID of one ready Pod per workload (``rudder.workload``).
+        Restarting a stopped release creates new Pods, so the UIDs its
+        Instance rows recorded at deploy time name Pods that no longer exist;
+        runtime logs and metrics resolve Pods by UID and need the new ones.
+        """
         selector = f"rudder.release={dns_label(release_id)}"
         deadline = asyncio.get_running_loop().time() + timeout_seconds
         while True:
@@ -2732,7 +2738,8 @@ class AsyncKubernetesApi:
                 < (item.spec.replicas if item.spec.replicas is not None else 1)
             ]
             if not waiting:
-                return
+                pods = await self.core.list_namespaced_pod(namespace, label_selector=selector)
+                return _ready_pod_uids_by_workload(pods.items or [])
             if asyncio.get_running_loop().time() >= deadline:
                 raise RuntimeError(
                     "Kubernetes release did not become ready again: " + ", ".join(waiting)
@@ -2949,3 +2956,25 @@ class AsyncKubernetesApi:
             await replace(name=name, body=body)  # type: ignore[operator]
         else:
             await replace(name=name, namespace=namespace, body=body)  # type: ignore[operator]
+
+
+def _ready_pod_uids_by_workload(pods: Iterable[Any]) -> dict[str, str]:
+    """Map each ``rudder.workload`` label to the UID of one ready, live Pod."""
+    uids: dict[str, str] = {}
+    for pod in pods:
+        metadata = getattr(pod, "metadata", None)
+        if metadata is None or getattr(metadata, "deletion_timestamp", None) is not None:
+            continue
+        labels = getattr(metadata, "labels", None) or {}
+        workload = labels.get("rudder.workload") if isinstance(labels, dict) else None
+        uid = getattr(metadata, "uid", None)
+        if not isinstance(workload, str) or not isinstance(uid, str) or workload in uids:
+            continue
+        conditions = getattr(getattr(pod, "status", None), "conditions", None) or []
+        if any(
+            getattr(condition, "type", None) == "Ready"
+            and getattr(condition, "status", None) == "True"
+            for condition in conditions
+        ):
+            uids[workload] = uid
+    return uids
