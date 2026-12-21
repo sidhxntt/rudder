@@ -86,13 +86,25 @@ export function isNotFound(error: unknown): boolean {
 }
 
 /**
- * `POST /services/{id}/deploy` answers `422 kubernetes_requires_import` when
- * the control plane runs the Kubernetes runtime and the service was not
- * created by a GitHub import: that runtime releases imported service graphs
- * only, and nothing was queued.
+ * The Kubernetes runtime releases both GitHub-imported graphs and directly
+ * created services. `POST /services/{id}/deploy` refuses only the cases it
+ * genuinely cannot release, with a 422 and nothing queued:
+ * `kubernetes_managed_by_import` (a member of an imported graph; deploy its
+ * application), `kubernetes_service_name_conflict` (the name is taken by an
+ * imported member in the same environment namespace) and
+ * `kubernetes_image_not_allowed` (GKE, EKS or AKS need an immutable registry
+ * digest). `kubernetes_requires_import` is what control planes before
+ * standalone Kubernetes services answered.
  */
-export function isKubernetesRequiresImport(error: unknown): boolean {
-  return error instanceof ApiError && error.code === "kubernetes_requires_import";
+const KUBERNETES_RELEASE_REFUSALS: ReadonlySet<string> = new Set([
+  "kubernetes_managed_by_import",
+  "kubernetes_service_name_conflict",
+  "kubernetes_image_not_allowed",
+  "kubernetes_requires_import",
+]);
+
+export function isKubernetesReleaseRefusal(error: unknown): boolean {
+  return error instanceof ApiError && KUBERNETES_RELEASE_REFUSALS.has(error.code);
 }
 
 /** The readable reason a request failed, for one line under the control. */

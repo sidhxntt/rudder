@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 
 import pytest
+from sqlalchemy import event
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, SQLModel, create_engine, select
@@ -16,11 +17,15 @@ from rudder_cp.models import (
     Domain,
     Environment,
     GitHubImport,
+    Instance,
+    Node,
     Project,
+    PullRequestNotification,
     Service,
     User,
     Variable,
 )
+from rudder_cp.services import environments as environments_service
 from rudder_cp.services import pr_notifications
 from rudder_cp.services.domains import public_url
 from rudder_cp.services.environments import (
@@ -74,11 +79,21 @@ def _payload(
     }
 
 
-@pytest.fixture
-def session() -> Session:
+def _enforce_foreign_keys(dbapi_connection: object, _record: object) -> None:
+    # SQLite ignores FOREIGN KEY constraints unless asked; PostgreSQL never
+    # does. Teardown ordering bugs are only visible with enforcement on.
+    cursor = dbapi_connection.cursor()  # type: ignore[attr-defined]
+    cursor.execute("PRAGMA foreign_keys=ON")
+    cursor.close()
+
+
+@pytest.fixture(params=[False, True], ids=["sqlite", "sqlite-fk-enforced"])
+def session(request: pytest.FixtureRequest) -> Session:
     engine = create_engine(
         "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
     )
+    if request.param:
+        event.listen(engine, "connect", _enforce_foreign_keys)
     SQLModel.metadata.create_all(engine)
     result = Session(engine)
     user = User(email=f"{uuid.uuid4()}@example.test", password_hash="x")
@@ -102,6 +117,17 @@ def session() -> Session:
     )
     result.commit()
     app = result.exec(select(Service).where(Service.environment_id == environment.id)).one()
+    # Every service created through the API is given its system domain; the
+    # clone copies that routing, so production must carry it here too.
+    result.add(
+        Domain(
+            environment_id=environment.id,
+            service_id=app.id,
+            hostname="api.production.localhost",
+            is_system=True,
+        )
+    )
+    result.commit()
     result.add(
         GitHubImport(
             installation_id=1,
@@ -650,3 +676,154 @@ async def test_ready_comment_shares_the_queued_comment_marker(
     marker = str(github.upserts[0][3]).splitlines()[0]
     assert ready.body.splitlines()[0] == marker
     assert "ready for `aaaaaaa`" in ready.body
+
+
+def _production(session: Session) -> Environment:
+    return session.exec(select(Environment).where(Environment.is_production.is_(True))).one()
+
+
+async def _open_pr_and_go_live(session: Session, settings: Settings) -> Environment:
+    """Open PR 42 and drive its deployment to live with a queued ready comment."""
+    await handle_pull_request(
+        session,
+        payload=_payload("opened"),
+        agent=object(),
+        settings=settings,
+        github=FakeGitHub(),  # type: ignore[arg-type]
+    )
+    preview = session.exec(select(Environment).where(Environment.github_pr_number == 42)).one()
+    app = session.exec(
+        select(Service).where(Service.environment_id == preview.id, Service.name == "api")
+    ).one()
+    deployment = session.exec(select(Deployment).where(Deployment.service_id == app.id)).one()
+    deployment.status = DeploymentStatus.LIVE
+    session.add(deployment)
+    session.commit()
+    assert (
+        pr_notifications.enqueue_ready_notification(
+            session, deployment=deployment, service=app, settings=settings
+        )
+        is not None
+    )
+    return preview
+
+
+@pytest.mark.asyncio
+async def test_closing_a_pr_whose_environment_went_live_destroys_it(
+    session: Session, tmp_path
+) -> None:
+    """The ready-comment outbox row must not block the deployment delete.
+
+    Live regression: ``pull_request_notification.deployment_id`` has no ON
+    DELETE cascade, so PostgreSQL rejected the purge with a ForeignKeyViolation,
+    the webhook returned 500 and every redelivery failed the same way.
+    """
+    settings = Settings(traefik_dynamic_dir=str(tmp_path), runtime="docker")
+    preview = await _open_pr_and_go_live(session, settings)
+    assert len(session.exec(select(PullRequestNotification)).all()) == 1
+
+    closed = await handle_pull_request(
+        session,
+        payload=_payload("closed"),
+        agent=object(),
+        settings=settings,
+        github=FakeGitHub(),  # type: ignore[arg-type]
+    )
+
+    assert closed == {"environments": [str(preview.id)], "detail": "destroyed"}
+    assert session.get(Environment, preview.id) is None
+    assert session.exec(select(Service).where(Service.environment_id == preview.id)).all() == []
+    assert session.exec(select(PullRequestNotification)).all() == []
+    assert session.exec(select(Deployment)).all() == []
+    # Production and its routing are untouched.
+    production = _production(session)
+    assert session.exec(select(Service).where(Service.environment_id == production.id)).one()
+    assert session.exec(select(Domain).where(Domain.environment_id == production.id)).one()
+
+
+@pytest.mark.asyncio
+async def test_closing_a_live_pr_environment_with_instances_and_a_sent_comment(
+    session: Session, tmp_path, monkeypatch
+) -> None:
+    """A delivered comment and a running instance are purged in FK order too."""
+    settings = Settings(traefik_dynamic_dir=str(tmp_path), runtime="kubernetes")
+    preview = await _open_pr_and_go_live(session, settings)
+    notification = session.exec(select(PullRequestNotification)).one()
+    notification.sent_at = notification.created_at
+    node = Node(hostname="kind", ip_address="127.0.0.1")
+    session.add_all([notification, node])
+    session.commit()
+    session.add(
+        Instance(
+            deployment_id=notification.deployment_id,
+            node_id=node.id,
+            container_id="pod-api",
+        )
+    )
+    session.commit()
+
+    removed: list[str] = []
+
+    async def _no_namespace(environment: Environment, _settings: Settings) -> None:
+        removed.append(str(environment.id))
+
+    monkeypatch.setattr(environments_service, "remove_environment_namespace", _no_namespace)
+    closed = await handle_pull_request(
+        session,
+        payload=_payload("closed"),
+        agent=object(),
+        settings=settings,
+        github=FakeGitHub(),  # type: ignore[arg-type]
+    )
+
+    assert closed["detail"] == "destroyed"
+    assert removed == [str(preview.id)]
+    assert session.get(Environment, preview.id) is None
+    assert session.exec(select(PullRequestNotification)).all() == []
+    assert session.exec(select(Instance)).all() == []
+
+
+@pytest.mark.asyncio
+async def test_pr_environment_routes_only_services_public_in_production(
+    session: Session, tmp_path
+) -> None:
+    """Private databases must not get a system domain in a PR environment."""
+    production = _production(session)
+    postgres = Service(
+        environment_id=production.id,
+        name="postgres",
+        kind="database",
+        source_repo="acme/shop",
+        source_branch="main",
+    )
+    session.add(postgres)
+    session.commit()
+    imported = session.exec(select(GitHubImport)).one()
+    imported.postgres_service_id = postgres.id
+    session.add(imported)
+    session.commit()
+
+    github = FakeGitHub()
+    settings = Settings(traefik_dynamic_dir=str(tmp_path), runtime="docker", traefik_http_port=8082)
+    result = await handle_pull_request(
+        session,
+        payload=_payload("opened"),
+        agent=object(),
+        settings=settings,
+        github=github,  # type: ignore[arg-type]
+    )
+    assert result["detail"] == "created"
+    preview = session.exec(select(Environment).where(Environment.github_pr_number == 42)).one()
+    suffix = preview.project_id.hex[:8]
+    preview_domains = session.exec(
+        select(Domain).where(Domain.environment_id == preview.id)
+    ).all()
+    assert [(domain.hostname, domain.is_system) for domain in preview_domains] == [
+        (f"api.pr-42-{suffix}.localhost", True)
+    ]
+    cloned_postgres = session.exec(
+        select(Service).where(Service.environment_id == preview.id, Service.name == "postgres")
+    ).one()
+    assert session.exec(select(Domain).where(Domain.service_id == cloned_postgres.id)).all() == []
+    # The queued comment still points at the routed app.
+    assert github.comments[-1][3].endswith(f"http://api.pr-42-{suffix}.localhost:8082")

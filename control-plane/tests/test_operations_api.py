@@ -1415,14 +1415,14 @@ def _remove_from_import(engine: Engine, service_id: str) -> None:
         session.commit()
 
 
-def test_backup_is_not_advertised_or_accepted_for_a_service_outside_an_import(
+def test_backup_is_advertised_and_accepted_for_a_standalone_catalog_postgres(
     client: TestClient, engine: Engine, seed: dict[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Regression: Kind advertised backup, accepted it with 202, and it stayed pending.
+    """A directly created catalog Postgres is released on Kubernetes too.
 
-    The Kubernetes runtime reconciles operations only for GitHub-imported
-    graphs, so a catalog Postgres outside one must neither offer nor accept a
-    backup, even with CloudNativePG and a backup target configured.
+    Its own one-member release renders the CloudNativePG Cluster and applies
+    backup, read-replica and storage intent, so the controls are offered and
+    accepted exactly as for a member of an imported graph.
     """
     _catalog_postgres_with_backups(engine, monkeypatch, seed)
     _remove_from_import(engine, seed["primary"])
@@ -1438,34 +1438,59 @@ def test_backup_is_not_advertised_or_accepted_for_a_service_outside_an_import(
         "read_replicas_available",
         "storage_expansion_available",
     ):
-        assert capabilities[flag] is False, flag
-    assert "GitHub import" in capabilities["unavailable_reasons"]["backup"]
-    assert "GitHub import" in capabilities["unavailable_reasons"]["operations"]
+        assert capabilities[flag] is True, flag
+    assert "operations" not in capabilities["unavailable_reasons"]
 
-    for path, body in (
-        ("/operations/data/backups", {"retention_days": 7}),
-        ("/operations/data/read-replicas", {"replicas": 1}),
-        ("/operations/data/storage", {"current_size_mb": 1024, "requested_size_mb": 2048}),
-        ("/operations/scale", {"replicas": 1}),
-        ("/operations/resources", {"cpu_limit": "1"}),
-        ("/operations/observability", {"prometheus": True}),
-    ):
-        response = client.post(
-            f"/services/{seed['primary']}{path}", headers=headers(seed, path), json=body
-        )
-        assert response.status_code == 422, (path, response.text)
-        assert "GitHub import" in response.json()["message"], path
-        assert response.json()["details"]["runtime"] == "kubernetes"
-
-    patched = client.patch(
-        f"/services/{seed['primary']}/operations",
-        headers={"Authorization": f"Bearer {seed['token']}", "If-Match": '"0"'},
-        json={"storage": {"current_size_mb": 1024, "requested_size_mb": 2048}},
+    response = client.post(
+        f"/services/{seed['primary']}/operations/data/backups",
+        headers=headers(seed, "standalone-backup"),
+        json={"retention_days": 7},
     )
-    assert patched.status_code == 422, patched.text
+    assert response.status_code == 202, response.text
 
-    history = client.get(f"/services/{seed['primary']}/operations", headers=headers(seed))
-    assert history.json() == []
+
+def test_operations_are_refused_for_a_standalone_service_kubernetes_cannot_release(
+    client: TestClient, engine: Engine, seed: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The one genuinely unsupported standalone case keeps a clear 422.
+
+    A standalone service whose Kubernetes name collides with a member of an
+    imported graph in the same environment namespace is never released, so
+    its operations would never reconcile.
+    """
+    with Session(engine) as session:
+        app = session.get(Service, UUID(seed["app"]))
+        assert app is not None
+        child = Service(environment_id=app.environment_id, name="queue-worker")
+        clashing = Service(environment_id=app.environment_id, name="worker")
+        session.add_all((child, clashing))
+        session.commit()
+        imported = session.exec(sa.select(GitHubImport)).scalars().one()
+        session.add(
+            GitHubImportService(
+                github_import_id=imported.id,
+                service_id=child.id,
+                compose_service="worker",
+                role="worker",
+            )
+        )
+        session.commit()
+        clashing_id = str(clashing.id)
+
+    envelope = client.get(
+        f"/services/{clashing_id}/operations?format=envelope", headers=headers(seed)
+    )
+    capabilities = envelope.json()["capabilities"]
+    assert capabilities["operations_available"] is False
+    assert "Kubernetes name 'worker'" in capabilities["unavailable_reasons"]["operations"]
+    response = client.post(
+        f"/services/{clashing_id}/operations/scale",
+        headers=headers(seed, "clash-scale"),
+        json={"replicas": 2},
+    )
+    assert response.status_code == 422, response.text
+    assert "Kubernetes name 'worker'" in response.json()["message"]
+    assert response.json()["details"]["runtime"] == "kubernetes"
 
 
 def test_docker_runtime_refuses_every_operation_except_release_restore(
@@ -1510,10 +1535,10 @@ def test_docker_runtime_refuses_every_operation_except_release_restore(
     assert "Docker runtime" in backup.json()["message"]
 
 
-def test_rollback_on_kubernetes_requires_an_imported_service(
+def test_rollback_on_kubernetes_is_accepted_for_a_standalone_service(
     client: TestClient, engine: Engine, seed: dict[str, str]
 ) -> None:
-    """Without an import mapping the Kubernetes restore moves no traffic."""
+    """A standalone service's restore moves its own stable route and private name."""
     with Session(engine) as session:
         deployment = Deployment(
             service_id=UUID(seed["app"]),
@@ -1524,14 +1549,16 @@ def test_rollback_on_kubernetes_requires_an_imported_service(
         session.commit()
         deployment_id = str(deployment.id)
     _remove_from_import(engine, seed["app"])
+    with Session(engine) as session:
+        session.execute(sa.delete(GitHubImport))
+        session.commit()
 
     response = client.post(
         f"/services/{seed['app']}/operations/rollback",
-        headers=headers(seed, "rollback-outside-import"),
+        headers=headers(seed, "rollback-standalone"),
         json={"deployment_id": deployment_id},
     )
-    assert response.status_code == 422, response.text
-    assert "GitHub import" in response.json()["message"]
+    assert response.status_code == 202, response.text
 
 
 def test_refusals_still_hide_other_users_services(

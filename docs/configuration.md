@@ -490,20 +490,24 @@ Important shared controls include:
 - `RUDDER_KUBERNETES_POSTGRES_OPERATOR` (`off` or `cloudnativepg`)
 
 For local Kind, use `make kind-up`, `make kind-control-plane`, and
-`make verify-kind`. The verifiers wait up to
+`make verify-kind`. `make verify-kind-standalone` proves directly created
+services (no GitHub import) on the same cluster: a `traefik/whoami`
+Docker-image service and a Postgres template, in a fresh environment namespace
+that it removes afterwards; it takes the same endpoint, MinIO backup and
+timeout variables. The verifiers wait up to
 `RUDDER_VERIFY_KIND_TIMEOUT_SECONDS` (default `300`) for each workload,
 CloudNativePG cluster and backup to become ready. On a loaded laptop the CNPG
 operator can lose its leader lease and the cluster turns healthy only minutes
 later; the failure message then says it may be host load. Free up CPU and
 memory, or raise the limit, for example
 `RUDDER_VERIFY_KIND_TIMEOUT_SECONDS=600 make verify-kind` (also read by
-`make verify-kind-gcs`). It is a verifier setting only; the control plane's own
+`make verify-kind-standalone` and `make verify-kind-gcs`). It is a verifier setting only; the control plane's own
 wait is `RUDDER_KUBERNETES_READINESS_TIMEOUT_SECONDS`. `RUDDER_LOCAL_KUBERNETES_AUTO_BOOTSTRAP` (read by the web
 app, not the control plane) controls whether a local GitHub import may
 start/reuse the Kind runtime automatically.
 
 **Kind pitfall: a stale kube context.** `make kind-control-plane`,
-`make verify-kind`, and `make verify-kind-gcs` look up the Kind API-server
+`make verify-kind`, `make verify-kind-standalone`, and `make verify-kind-gcs` look up the Kind API-server
 endpoint with `kubectl`, through the `kind-rudder-kind` context in your own
 kubeconfig (not `infra/kind/kubeconfig`). If that context is missing, or still
 points at a Kind cluster you have since recreated, the lookup fails. The

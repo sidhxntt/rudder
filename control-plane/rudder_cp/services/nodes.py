@@ -11,6 +11,7 @@ from sqlmodel import Session, select
 from rudder_cp.models import Deployment, GitHubImport, Instance, Node, Service
 from rudder_cp.models.base import DeploymentStatus, InstanceStatus, NodeStatus
 from rudder_cp.schemas.nodes import ContainerState
+from rudder_cp.services.kubernetes_releases import kubernetes_release_owner_ids
 
 
 class UnknownNodeError(Exception):
@@ -231,9 +232,10 @@ def fleet_view(
       than ``stale_after_seconds`` or never arrived. A stale node is never
       reported healthy.
     * current instance: status starting, healthy, unhealthy or draining, on a
-      live or deploying release. Under the Kubernetes runtime the release must
-      also belong to a GitHub-imported service graph, the only thing that
-      runtime deploys; Docker-era rows left on an agent are history.
+      live or deploying release. Under the Kubernetes runtime the row must
+      also be a Kubernetes release: the release of a GitHub-imported graph, or
+      of a directly created (standalone) service, recorded with its member
+      name. Docker-era rows left on an agent (no member name) are history.
     * healthy instance count: current instances reporting healthy. On a Docker
       workload host that is not effectively healthy it is 0, because nothing
       has confirmed those containers since the heartbeats stopped.
@@ -246,6 +248,9 @@ def fleet_view(
         )
     ).all()
     kubernetes_owners: set[UUID] = (
+        kubernetes_release_owner_ids(db) if runtime == "kubernetes" else set()
+    )
+    imported_owners: set[UUID] = (
         set(db.exec(select(GitHubImport.app_service_id)).all())
         if runtime == "kubernetes"
         else set()
@@ -272,7 +277,17 @@ def fleet_view(
             is_current = (
                 instance.status in _CURRENT_INSTANCE_STATUSES
                 and deployment.status in _CURRENT_DEPLOYMENT_STATUSES
-                and (runtime != "kubernetes" or deployment.service_id in kubernetes_owners)
+                and (
+                    runtime != "kubernetes"
+                    or deployment.service_id in imported_owners
+                    or (
+                        deployment.service_id in kubernetes_owners
+                        # A standalone Kubernetes release records its member
+                        # name; a Docker-era container row of the same
+                        # service has none.
+                        and instance.compose_service is not None
+                    )
+                )
             )
             if is_current:
                 current.append(instance)

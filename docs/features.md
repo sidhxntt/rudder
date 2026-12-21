@@ -28,9 +28,11 @@ On an environment canvas, **Add service** creates a repository service, a
 Docker-image service, or a reviewed Postgres, Redis or MySQL service — the same
 routes as `rudder service create` and `rudder service template`. Adding a
 service does not deploy it. When the control plane runs the Kubernetes runtime,
-the panel says up front that only GitHub-imported service graphs are deployed
-there, and a refused deploy (`422 kubernetes_requires_import`) is shown with
-the server's reason. Environments keep their real names everywhere (a local
+the panel says the service will run in the environment's namespace, reachable by
+name from the other services there (and, on GKE, EKS or AKS, that a Docker
+image must be an immutable registry digest). A deploy the runtime cannot
+release (`422 kubernetes_managed_by_import`, `kubernetes_service_name_conflict`
+or `kubernetes_image_not_allowed`) is shown with the server's reason. Environments keep their real names everywhere (a local
 `production` is still `production`; the runtime badge says it runs locally),
 and **Clone environment** always creates a non-production copy. A failed
 release is labelled by the stage that failed (`build failed` or `deploy
@@ -43,6 +45,27 @@ and a preview before confirmation. Rudder then either normalizes a supported
 repository Compose file or generates a conservative plan from supported source
 signals. The resulting services can be deployed manually, with build and
 runtime evidence available afterward.
+
+A repository Compose file (`compose.yaml`, `compose.yml`, `docker-compose.yaml`
+or `docker-compose.yml`) is enough on its own: a branch with a `Dockerfile` and
+a Compose file but no `package.json` previews and imports its Compose graph. A
+missing `package.json` only means no Node add-ons or processes are proposed; a
+`package.json` that exists but is not a valid JSON object is refused. Without a
+Compose file, Rudder generates a plan only for a Node.js Express app, so a
+branch with neither is refused with `422` at preview and at confirm, and an
+invalid Compose file is a `422` at preview too.
+
+On the Kubernetes runtime, a stateful Compose member (role database, cache,
+broker, search or storage) runs as a StatefulSet with a PersistentVolumeClaim.
+Its data directory is, in order: the volume Rudder recorded for a catalog
+add-on, the target of the first named volume the Compose service declares
+(`name:/path` or `{type: volume, source, target}`), or the documented data
+directory of a recognised official image (`postgres` →
+`/var/lib/postgresql/data`, `redis` and `valkey/valkey` → `/data`, `mysql` and
+`mariadb` → `/var/lib/mysql`, `mongo` → `/data/db`). Any other stateful image
+without a named volume fails its release with a message asking for a named
+volume for its data. The Docker runtime is unchanged: it runs the reviewed
+Compose file, volumes included.
 
 Why confirmation matters: repository analysis is helpful, but an automatic
 guess should not create a database, expose a route, or commit deployment intent
@@ -106,15 +129,31 @@ default-deny network policy. In the local Docker path, Traefik reaches only
 containers on the Rudder network. The exact runtime implementation is detailed
 in [architecture.md](architecture.md).
 
+On the Kubernetes runtime this holds for services created directly as well as
+for a GitHub import: a repository service, a Docker-image service, or a
+Postgres, Redis or MySQL template deploys into the environment's namespace with
+the same quota, network policy, readiness gate and public-route rules, reaches
+the environment's other services by name, and accepts the same operations
+(scale, resources, autoscaling, rollback, and CloudNativePG backup, read
+replicas and storage for the Postgres template). Status: **Verified locally on
+Kind** by `make verify-kind-standalone`
+([evidence](evidence/kind-local-2026-12-21-standalone.md)); GKE, EKS and AKS
+are Implemented (contract-tested), not Verified, for directly created services.
+
 ## Environments and pull-request previews — implemented
 
 Cloning creates a new declarative service graph: services, encrypted variables,
 and layout are copied; deployments, live instances, historical logs, domains,
-and data volumes are not. That choice makes “clone production to staging” a
-safe configuration operation rather than an accidental data copy.
+and data volumes are not. The clone gets its own system hostname only for a
+service that has one in the source, so a database or cache that is private in
+production stays private in the copy. That choice makes “clone production to
+staging” a safe configuration operation rather than an accidental data copy.
 
 PR environments are ephemeral branches of this design. They are limited by
-configuration and automatically cleaned up by relevant GitHub events. Only
+configuration and automatically cleaned up by relevant GitHub events: closing
+or merging the pull request deletes the environment, its namespace and every
+row it owns, including the queued or sent PR comment record of a deployment
+that went live. Only
 pull requests from branches of the connected repository get one; fork PRs are
 acknowledged and ignored, so outside code never runs with production variables.
 When Rudder declines a preview, it tells the PR author why in a PR comment:

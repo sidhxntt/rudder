@@ -153,7 +153,7 @@ async def tick(
         # path here imports the build service or checks out a repository.
         await reconcile_pending_rollbacks(session, settings=settings)
         fail_unreconcilable_operations(session, settings=settings)
-        queue_pending_operation_reconciliations(session)
+        queue_pending_operation_reconciliations(session, settings=settings)
         queued = session.exec(
             select(Deployment)
             .where(Deployment.status == DeploymentStatus.QUEUED)

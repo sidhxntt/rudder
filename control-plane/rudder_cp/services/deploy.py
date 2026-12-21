@@ -14,7 +14,7 @@ path below.
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -31,6 +31,7 @@ from rudder_cp.models import (
     Deployment,
     DeploymentStatus,
     Domain,
+    Environment,
     GitHubImport,
     GitHubImportService,
     Instance,
@@ -42,7 +43,12 @@ from rudder_cp.models import (
     ServiceOperationsState,
     Volume,
 )
-from rudder_cp.runtime.kubernetes import AsyncKubernetesApi, KubernetesRuntime, PublicRouteSpec
+from rudder_cp.runtime.kubernetes import (
+    AsyncKubernetesApi,
+    KubernetesRuntime,
+    PublicRouteSpec,
+    ServiceSpec,
+)
 from rudder_cp.runtime.models import ComposeService as KubernetesComposeService
 from rudder_cp.runtime.models import KubernetesRelease, dns_label
 from rudder_cp.runtime.targets import (
@@ -58,6 +64,12 @@ from rudder_cp.services.builder import BuildFailed, BuildRequest, build_image
 from rudder_cp.services.github_app import GitHubAppClient, GitHubAppError
 from rudder_cp.services.health import is_still_alive, wait_until_healthy
 from rudder_cp.services.kubernetes_namespace import environment_namespace
+from rudder_cp.services.kubernetes_releases import (
+    DATA_ROLES,
+    is_catalog_template,
+    kubernetes_release_refusal,
+    standalone_is_public,
+)
 from rudder_cp.services.locks import service_deploy_lock
 from rudder_cp.services.operation_reconciler import (
     mark_runtime_operations_failed,
@@ -70,33 +82,6 @@ log = logging.getLogger("rudder_cp.deploy")
 
 # Injected so tests can drive the whole path without BuildKit or a git remote.
 Builder = Callable[[BuildRequest, BuildLogStore, Settings], Awaitable[object]]
-
-# The Kubernetes runtime releases GitHub-imported service graphs only. A
-# service created directly (API, CLI, or a database template) has no
-# Kubernetes release path, and the Docker fallback would run it outside the
-# environment's namespace, quota, and default-deny NetworkPolicy. Fail closed.
-KUBERNETES_REQUIRES_IMPORT_MESSAGE = (
-    "The Kubernetes runtime deploys GitHub-imported service graphs only. This "
-    "service was not created by a GitHub import, so nothing was built or started. "
-    "Import its repository with GitHub import, or run the control plane with "
-    "RUDDER_RUNTIME=docker."
-)
-
-
-def requires_github_import(session: Session, service: Service, settings: Settings) -> bool:
-    """True when ``service`` cannot be released by the configured runtime.
-
-    Only the Kubernetes runtime is restricted, and only for a service that is
-    not the application of a GitHub import. Compose children of an import are
-    released through their owning application and are refused earlier.
-    """
-    if settings.runtime != "kubernetes":
-        return False
-    imported = session.exec(
-        select(GitHubImport.id).where(GitHubImport.app_service_id == service.id)
-    ).first()
-    return imported is None
-
 
 @dataclass(frozen=True)
 class DeployOutcome:
@@ -178,8 +163,9 @@ async def _deploy_locked(
     # Checked before the build so a release that cannot run never consumes
     # BuildKit time. This also covers webhook pushes, PR environments,
     # rollbacks, and recovery, which queue deployments without the API check.
-    if requires_github_import(session, service, settings):
-        return _fail(session, deployment, KUBERNETES_REQUIRES_IMPORT_MESSAGE)
+    refusal = kubernetes_release_refusal(session, service, settings)
+    if refusal is not None:
+        return _fail(session, deployment, refusal.message)
 
     # ---------------------------------------------------------------- build
     deployment.status = DeploymentStatus.BUILDING
@@ -244,7 +230,10 @@ async def _deploy_locked(
     deployment.image_tag = getattr(result, "image_tag", None)
     deployment.commit_sha = getattr(result, "commit_sha", deployment.commit_sha)
     provider = cloud_provider(settings)
-    if provider.requires_immutable_digest:
+    # A catalog template runs its reviewed tag exactly as the same add-on does
+    # inside an imported graph; every user-supplied or built image must be an
+    # immutable reference where the provider requires one.
+    if provider.requires_immutable_digest and not is_catalog_template(session, service):
         if not isinstance(deployment.image_tag, str):
             return _fail(
                 session,
@@ -278,6 +267,17 @@ async def _deploy_locked(
             store=store,
             settings=settings,
             recovering=recovering,
+        )
+    if settings.runtime == "kubernetes":
+        # Never fall through to the Docker node-agent path below: on the
+        # Kubernetes runtime a directly created service is a one-member
+        # release in its environment namespace.
+        return await _deploy_standalone_kubernetes(
+            deployment,
+            service,
+            session=session,
+            store=store,
+            settings=settings,
         )
 
     # ------------------------------------------------------------- deploying
@@ -719,6 +719,25 @@ async def _deploy_imported_compose(
     return DeployOutcome(deployment.id, DeploymentStatus.LIVE)
 
 
+@dataclass(frozen=True)
+class _ReleaseMember:
+    """One Rudder service inside a Kubernetes release.
+
+    ``name`` is the member's Kubernetes name: the Compose service name for an
+    imported graph, the Rudder service name for a standalone service.
+    """
+
+    service_id: UUID
+    name: str
+    stateful: bool
+    mapping: GitHubImportService | None = None
+
+
+MemberBuilder = Callable[
+    [Domain | None], Awaitable[list[tuple[_ReleaseMember, KubernetesComposeService]]]
+]
+
+
 async def _deploy_imported_kubernetes(
     deployment: Deployment,
     service: Service,
@@ -728,10 +747,249 @@ async def _deploy_imported_kubernetes(
     store: BuildLogStore,
     settings: Settings,
 ) -> DeployOutcome:
-    """Release an imported Compose graph through the Kubernetes runtime.
+    """Release an imported Compose graph through the Kubernetes runtime."""
 
-    Kubernetes owns pod placement and readiness. The ``Instance`` schema still
-    requires a node reference, so GKE uses an accounting-only virtual node;
+    async def build_members(
+        permanent_domain: Domain | None,
+    ) -> list[tuple[_ReleaseMember, KubernetesComposeService]]:
+        app_env = await variables.resolve_service_env(session, service.id)
+        manifest = await _compose_runtime_manifest(
+            session,
+            imported=imported,
+            app_service=service,
+            image=deployment.image_tag or "",
+            app_env=app_env,
+            docker_network=settings.docker_network,
+        )
+        document = yaml.safe_load(manifest)
+        if not isinstance(document, dict) or not isinstance(document.get("services"), dict):
+            raise ValueError("stored manifest has no services mapping")
+        services_document = document["services"]
+        mappings = session.exec(
+            select(GitHubImportService).where(GitHubImportService.github_import_id == imported.id)
+        ).all()
+        if not mappings:
+            raise ValueError("the imported application has no service graph")
+        members: list[tuple[_ReleaseMember, KubernetesComposeService]] = []
+        for mapping in mappings:
+            raw = services_document.get(mapping.compose_service)
+            member_service = session.get(Service, mapping.service_id)
+            if not isinstance(raw, dict) or member_service is None:
+                raise ValueError(f"stored manifest is missing {mapping.compose_service!r}")
+            image = raw.get("image")
+            if not isinstance(image, str) or not image:
+                raise ValueError(f"Kubernetes release has no image for {mapping.compose_service!r}")
+            command = _compose_command(raw.get("command"))
+            volume = session.exec(
+                select(Volume).where(Volume.service_id == member_service.id)
+            ).first()
+            port = member_service.container_port or _compose_exposed_port(raw)
+            member_environment = _merge_compose_environment(
+                raw.get("environment"),
+                await variables.resolve_service_env(session, member_service.id),
+            )
+            public_domain = None
+            if mapping.is_public:
+                public_domain = _public_domain(session, member_service.id)
+            stateful = mapping.role in _KUBERNETES_STATEFUL_ROLES
+            volume_mount_path = (
+                _kubernetes_data_mount_path(
+                    mapping.compose_service,
+                    raw,
+                    image=image,
+                    recorded_mount_path=volume.mount_path if volume is not None else None,
+                )
+                if stateful
+                else (volume.mount_path if volume is not None else None)
+            )
+            members.append(
+                (
+                    _ReleaseMember(
+                        service_id=mapping.service_id,
+                        name=mapping.compose_service,
+                        stateful=stateful,
+                        mapping=mapping,
+                    ),
+                    KubernetesComposeService(
+                        name=mapping.compose_service,
+                        image=image,
+                        port=port,
+                        command=command,
+                        environment=member_environment,
+                        public=mapping.is_public,
+                        public_host=public_domain.hostname if public_domain is not None else None,
+                        permanent_public_host=(
+                            permanent_domain.hostname
+                            if permanent_domain is not None
+                            and mapping.service_id == service.id
+                            and mapping.is_public
+                            else None
+                        ),
+                        stateful=stateful,
+                        volume_mount_path=volume_mount_path,
+                        managed_database_engine=_managed_database_engine(
+                            session, member_service.id
+                        ),
+                        operations=_desired_operations(session, member_service.id),
+                    ),
+                )
+            )
+        return members
+
+    return await _release_on_kubernetes(
+        deployment,
+        service,
+        project_id=imported.project_id,
+        build_members=build_members,
+        session=session,
+        store=store,
+        settings=settings,
+    )
+
+
+async def _deploy_standalone_kubernetes(
+    deployment: Deployment,
+    service: Service,
+    *,
+    session: Session,
+    store: BuildLogStore,
+    settings: Settings,
+) -> DeployOutcome:
+    """Release a directly created service as a one-member Kubernetes release.
+
+    The member is described with the same model an imported graph uses, so it
+    gets the same namespace, quota, NetworkPolicy, readiness gate, Ingress
+    promotion, CloudNativePG mapping and operation reconciliation. Its name is
+    the Rudder service name: a template stays reachable as ``postgres`` or
+    ``redis`` (a stateful member's Service is named after it), and a stateless
+    member also gets a stable private Service under its plain name, moved to
+    the candidate only after readiness.
+    """
+    environment = session.get(Environment, service.environment_id)
+    if environment is None:
+        return _fail(session, deployment, "The service's environment no longer exists.")
+
+    async def build_members(
+        permanent_domain: Domain | None,
+    ) -> list[tuple[_ReleaseMember, KubernetesComposeService]]:
+        image = deployment.image_tag
+        if not isinstance(image, str) or not image:
+            raise ValueError(f"Kubernetes release has no image for {service.name!r}")
+        managed_image = service.build_config.get("managed_image")
+        volume = session.exec(select(Volume).where(Volume.service_id == service.id)).first()
+        managed_database_engine = _managed_database_engine(session, service.id)
+        # A volume is what makes a standalone member stateful: it becomes a
+        # StatefulSet with a PersistentVolumeClaim under its plain name. A
+        # catalog PostgreSQL primary is a CloudNativePG Cluster, also under its
+        # plain name, whose operator owns the storage.
+        stateful = volume is not None or managed_database_engine is not None
+        public = standalone_is_public(service)
+        port = service.container_port if service.container_port > 0 else None
+        public_domain = _public_domain(session, service.id) if public else None
+        return [
+            (
+                _ReleaseMember(service_id=service.id, name=service.name, stateful=stateful),
+                KubernetesComposeService(
+                    name=service.name,
+                    image=image,
+                    port=port,
+                    command=(
+                        _compose_command(service.build_config.get("command"))
+                        if isinstance(managed_image, str)
+                        else None
+                    ),
+                    environment=await variables.resolve_service_env(session, service.id),
+                    public=public,
+                    public_host=public_domain.hostname if public_domain is not None else None,
+                    permanent_public_host=(
+                        permanent_domain.hostname
+                        if public and permanent_domain is not None
+                        else None
+                    ),
+                    stateful=stateful,
+                    volume_mount_path=volume.mount_path if volume is not None else None,
+                    managed_database_engine=managed_database_engine,
+                    operations=_standalone_operations(session, service),
+                    stable_alias=not stateful,
+                ),
+            )
+        ]
+
+    return await _release_on_kubernetes(
+        deployment,
+        service,
+        project_id=environment.project_id,
+        build_members=build_members,
+        session=session,
+        store=store,
+        settings=settings,
+    )
+
+
+def _public_domain(session: Session, service_id: UUID) -> Domain | None:
+    return session.exec(
+        select(Domain)
+        .where(Domain.service_id == service_id)
+        .order_by(Domain.is_system.desc(), Domain.created_at)
+    ).first()
+
+
+def _managed_database_engine(session: Session, service_id: UUID) -> str | None:
+    """Only a catalog-authored PostgreSQL primary becomes a CloudNativePG Cluster."""
+    capability = session.exec(
+        select(ServiceManagedCapabilities).where(
+            ServiceManagedCapabilities.service_id == service_id
+        )
+    ).first()
+    return (
+        "postgres"
+        if capability is not None
+        and capability.source == "catalog"
+        and capability.database_engine == "postgres"
+        and capability.data_role == "primary"
+        else None
+    )
+
+
+def _desired_operations(session: Session, service_id: UUID) -> dict[str, object]:
+    operations_state = session.exec(
+        select(ServiceOperationsState).where(ServiceOperationsState.service_id == service_id)
+    ).first()
+    return dict(operations_state.desired) if operations_state is not None else {}
+
+
+def _standalone_operations(session: Session, service: Service) -> dict[str, object]:
+    """Desired operations, with the service's own replica count as the default.
+
+    A standalone service's ``replica_count`` is its scale on the Docker
+    runtime. Keep that meaning on Kubernetes until an operation sets an
+    explicit replica count or an autoscaler.
+    """
+    operations = _desired_operations(session, service.id)
+    if (
+        "replicas" not in operations
+        and "autoscaling" not in operations
+        and service.replica_count > 1
+    ):
+        operations["replicas"] = service.replica_count
+    return operations
+
+
+async def _release_on_kubernetes(
+    deployment: Deployment,
+    service: Service,
+    *,
+    project_id: UUID,
+    build_members: MemberBuilder,
+    session: Session,
+    store: BuildLogStore,
+    settings: Settings,
+) -> DeployOutcome:
+    """Apply a release, wait for readiness, persist LIVE, then promote traffic.
+
+    Shared by imported graphs and standalone services. Kubernetes owns pod
+    placement and readiness. The ``Instance`` schema still requires a node
+    reference, so a managed cluster uses an accounting-only virtual node;
     neither it nor any legacy Rudder agent schedules individual pods.
     """
     deployment.status = DeploymentStatus.DEPLOYING
@@ -758,7 +1016,7 @@ async def _deploy_imported_kubernetes(
         )
     api: AsyncKubernetesApi | None = None
     runtime: KubernetesRuntime | None = None
-    mappings: list[GitHubImportService] = []
+    members: list[_ReleaseMember] = []
     namespace = ""
     permanent_domain: Domain | None = None
     try:
@@ -768,88 +1026,8 @@ async def _deploy_imported_kubernetes(
         permanent_domain = await domains.create_deployment_domain(
             session, deployment=deployment
         )
-        app_env = await variables.resolve_service_env(session, service.id)
-        manifest = await _compose_runtime_manifest(
-            session,
-            imported=imported,
-            app_service=service,
-            image=deployment.image_tag or "",
-            app_env=app_env,
-            docker_network=settings.docker_network,
-        )
-        document = yaml.safe_load(manifest)
-        if not isinstance(document, dict) or not isinstance(document.get("services"), dict):
-            raise ValueError("stored manifest has no services mapping")
-        services_document = document["services"]
-        mappings = session.exec(
-            select(GitHubImportService).where(GitHubImportService.github_import_id == imported.id)
-        ).all()
-        if not mappings:
-            raise ValueError("the imported application has no service graph")
-        members: list[KubernetesComposeService] = []
-        for mapping in mappings:
-            raw = services_document.get(mapping.compose_service)
-            member_service = session.get(Service, mapping.service_id)
-            if not isinstance(raw, dict) or member_service is None:
-                raise ValueError(f"stored manifest is missing {mapping.compose_service!r}")
-            image = raw.get("image")
-            if not isinstance(image, str) or not image:
-                raise ValueError(f"Kubernetes release has no image for {mapping.compose_service!r}")
-            command = _compose_command(raw.get("command"))
-            volume = session.exec(
-                select(Volume).where(Volume.service_id == member_service.id)
-            ).first()
-            port = member_service.container_port or _compose_exposed_port(raw)
-            member_environment = _merge_compose_environment(
-                raw.get("environment"),
-                await variables.resolve_service_env(session, member_service.id),
-            )
-            public_domain = None
-            if mapping.is_public:
-                public_domain = session.exec(
-                    select(Domain)
-                    .where(Domain.service_id == member_service.id)
-                    .order_by(Domain.is_system.desc(), Domain.created_at)
-                ).first()
-            operations_state = session.exec(
-                select(ServiceOperationsState).where(
-                    ServiceOperationsState.service_id == member_service.id
-                )
-            ).first()
-            capability = session.exec(
-                select(ServiceManagedCapabilities).where(
-                    ServiceManagedCapabilities.service_id == member_service.id
-                )
-            ).first()
-            managed_database_engine = (
-                "postgres"
-                if capability is not None
-                and capability.source == "catalog"
-                and capability.database_engine == "postgres"
-                and capability.data_role == "primary"
-                else None
-            )
-            members.append(
-                KubernetesComposeService(
-                    name=mapping.compose_service,
-                    image=image,
-                    port=port,
-                    command=command,
-                    environment=member_environment,
-                    public=mapping.is_public,
-                    public_host=public_domain.hostname if public_domain is not None else None,
-                    permanent_public_host=(
-                        permanent_domain.hostname
-                        if mapping.service_id == service.id and mapping.is_public
-                        else None
-                    ),
-                    stateful=mapping.role
-                    in {"database", "cache", "broker", "search", "storage"},
-                    volume_mount_path=volume.mount_path if volume is not None else None,
-                    managed_database_engine=managed_database_engine,
-                    operations=operations_state.desired if operations_state is not None else {},
-                )
-            )
+        built = await build_members(permanent_domain)
+        members = [member for member, _ in built]
         namespace = dns_label(environment_namespace(settings, service.environment_id))
         runtime_settings = runtime_settings_from(settings)
         api = await load_kubernetes_client(settings)
@@ -859,7 +1037,7 @@ async def _deploy_imported_kubernetes(
             backup_identity_broker=backup_identity_broker_from(settings),
         )
         mark_runtime_operations_progressing(
-            session, service_ids=[mapping.service_id for mapping in mappings]
+            session, service_ids=[member.service_id for member in members]
         )
         await _append_release_log(
             store,
@@ -870,9 +1048,9 @@ async def _deploy_imported_kubernetes(
             KubernetesRelease(
                 namespace=namespace,
                 release_id=str(deployment.id),
-                services=tuple(members),
+                services=tuple(spec for _, spec in built),
             ),
-            project_id=str(imported.project_id),
+            project_id=str(project_id),
             environment_id=str(service.environment_id),
             on_progress=lambda text: _append_release_log(store, deployment.id, text),
             # A Kubernetes Ingress is the user-visible commit.  Do not shift
@@ -896,10 +1074,10 @@ async def _deploy_imported_kubernetes(
                 )
         if permanent_domain is not None:
             session.delete(permanent_domain)
-        if mappings:
+        if members:
             mark_runtime_operations_failed(
                 session,
-                service_ids=[mapping.service_id for mapping in mappings],
+                service_ids=[member.service_id for member in members],
                 reason=f"Kubernetes release failed before readiness: {exc}",
             )
         if api is not None:
@@ -909,24 +1087,25 @@ async def _deploy_imported_kubernetes(
                 await api.close()
         return _fail(session, deployment, f"Could not apply Kubernetes release. {exc}")
 
-    for mapping in mappings:
-        pod_id = result.pod_ids[mapping.compose_service]
-        mapping.container_id = pod_id
-        session.add(mapping)
+    for member in members:
+        pod_id = result.pod_ids[member.name]
+        if member.mapping is not None:
+            member.mapping.container_id = pod_id
+            session.add(member.mapping)
         session.add(
             Instance(
                 deployment_id=deployment.id,
                 node_id=anchor_node.id,
                 container_id=pod_id,
-                compose_service=mapping.compose_service,
+                compose_service=member.name,
                 status=InstanceStatus.HEALTHY,
                 started_at=datetime.now(UTC),
             )
         )
         reconcile_runtime_operations(
             session,
-            service_id=mapping.service_id,
-            runtime_observed=result.operation_observed.get(mapping.compose_service, {}),
+            service_id=member.service_id,
+            runtime_observed=result.operation_observed.get(member.name, {}),
         )
     deployment.status = DeploymentStatus.LIVE
     deployment.became_live_at = datetime.now(UTC)
@@ -946,10 +1125,10 @@ async def _deploy_imported_kubernetes(
             persisted_domain = session.get(Domain, permanent_domain.id)
             if persisted_domain is not None:
                 session.delete(persisted_domain)
-        if mappings:
+        if members:
             mark_runtime_operations_failed(
                 session,
-                service_ids=[mapping.service_id for mapping in mappings],
+                service_ids=[member.service_id for member in members],
                 reason=f"Kubernetes release state could not be persisted: {exc}",
             )
         if api is not None:
@@ -963,6 +1142,13 @@ async def _deploy_imported_kubernetes(
         )
     try:
         assert runtime is not None
+        # Private names first: once the public route moves, the candidate can
+        # already reach its siblings by their stable names.
+        await runtime.promote_stable_services(
+            namespace,
+            result.stable_services,
+            on_progress=lambda text: _append_release_log(store, deployment.id, text),
+        )
         await runtime.promote_public_routes(
             namespace,
             result.public_routes,
@@ -970,25 +1156,31 @@ async def _deploy_imported_kubernetes(
         )
     except Exception as exc:
         # A route update can fail after one stable Ingress has already been
-        # replaced. Restore every previous stable route before deleting the
-        # candidate-labelled resources; otherwise an ingress failure would
-        # leave the database and traffic pointing at different releases.
+        # replaced. Restore every previous stable route and private name
+        # before deleting the candidate-labelled resources; otherwise an
+        # ingress failure would leave the database and traffic pointing at
+        # different releases.
         restore_error: Exception | None = None
+        previous_services = _previous_kubernetes_stable_services(
+            result.stable_services, previous_live=previous_live, namespace=namespace
+        )
         previous_routes = _previous_kubernetes_public_routes(
             result.public_routes,
             previous_live=previous_live,
             namespace=namespace,
-            mappings=mappings,
+            members=members,
         )
-        if previous_routes:
-            try:
+        try:
+            if previous_services:
+                await runtime.promote_stable_services(namespace, previous_services)
+            if previous_routes:
                 await runtime.promote_public_routes(
                     namespace,
                     previous_routes,
                     on_progress=lambda text: _append_release_log(store, deployment.id, text),
                 )
-            except Exception as rollback_exc:
-                restore_error = rollback_exc
+        except Exception as rollback_exc:
+            restore_error = rollback_exc
         if restore_error is None:
             try:
                 assert api is not None
@@ -1019,10 +1211,10 @@ async def _deploy_imported_kubernetes(
                 persisted_domain = session.get(Domain, permanent_domain.id)
                 if persisted_domain is not None:
                     session.delete(persisted_domain)
-            if mappings:
+            if members:
                 mark_runtime_operations_failed(
                     session,
-                    service_ids=[mapping.service_id for mapping in mappings],
+                    service_ids=[member.service_id for member in members],
                     reason=f"Kubernetes public-route promotion failed: {exc}",
                 )
             session.commit()
@@ -1134,17 +1326,19 @@ def _previous_kubernetes_public_routes(
     *,
     previous_live: Deployment | None,
     namespace: str,
-    mappings: list[GitHubImportService],
+    members: list[_ReleaseMember],
 ) -> tuple[PublicRouteSpec, ...]:
     """Rebuild stable route intents for the release that served before this one.
 
     Immutable deployment URLs are not part of the stable handoff: they retain
     their original release-qualified Ingress.  Only the shared ``route-*``
-    resources are restored after a partial promotion failure.
+    resources are restored after a partial promotion failure. The restored
+    route carries the previous release's label, so removing the failed
+    candidate by its release label cannot delete it.
     """
     if previous_live is None:
         return ()
-    by_compose_service = {mapping.compose_service: mapping for mapping in mappings}
+    by_name = {dns_label(member.name): member for member in members}
     previous_release = KubernetesRelease(
         namespace=namespace,
         release_id=str(previous_live.id),
@@ -1156,17 +1350,66 @@ def _previous_kubernetes_public_routes(
         route_kind = labels.get("rudder.route", "")
         if route_kind.endswith("-deployment"):
             continue
-        compose_service = labels.get("rudder.service")
-        mapping = by_compose_service.get(compose_service)
-        if mapping is None:
+        member = by_name.get(labels.get("rudder.service", ""))
+        if member is None:
             continue
         backend = (
-            dns_label(mapping.compose_service)
-            if mapping.role in {"database", "cache", "broker", "search", "storage"}
-            else previous_release.resource_name(mapping.compose_service)
+            dns_label(member.name)
+            if member.stateful
+            else previous_release.resource_name(member.name)
         )
-        restored.append(replace(route, backend_service_name=backend))
+        restored.append(
+            replace(
+                route,
+                backend_service_name=backend,
+                labels=_previous_release_labels(labels, previous_live, backend, member),
+            )
+        )
     return tuple(restored)
+
+
+def _previous_kubernetes_stable_services(
+    candidate_services: tuple[ServiceSpec, ...],
+    *,
+    previous_live: Deployment | None,
+    namespace: str,
+) -> tuple[ServiceSpec, ...]:
+    """Point each stable private name back at the release that served before."""
+    if previous_live is None:
+        return ()
+    previous_release = KubernetesRelease(
+        namespace=namespace, release_id=str(previous_live.id), services=()
+    )
+    restored: list[ServiceSpec] = []
+    for spec in candidate_services:
+        member_label = spec.labels.get("rudder.alias") or spec.name
+        workload = previous_release.resource_name(member_label)
+        restored.append(
+            replace(
+                spec,
+                workload_name=workload,
+                labels={
+                    **spec.labels,
+                    "rudder.release": dns_label(str(previous_live.id)),
+                    "rudder.workload": workload,
+                },
+            )
+        )
+    return tuple(restored)
+
+
+def _previous_release_labels(
+    labels: Mapping[str, str],
+    previous_live: Deployment,
+    backend: str,
+    member: _ReleaseMember,
+) -> dict[str, str]:
+    restored = dict(labels)
+    restored["rudder.release"] = (
+        "stateful" if member.stateful else dns_label(str(previous_live.id))
+    )
+    restored["rudder.workload"] = backend
+    return restored
 
 
 def _supersede_older(session: Session, current: Deployment) -> None:
@@ -1378,6 +1621,94 @@ def _merge_compose_environment(
                 environment[key] = value
     environment.update(overrides)
     return environment
+
+
+_KUBERNETES_STATEFUL_ROLES = DATA_ROLES
+# Data directories of official images whose Compose service may declare no
+# volume at all.  Keyed by image repository without registry, ``library/`` or
+# tag, so ``docker.io/library/postgres:16`` and ``postgres:16-alpine`` match
+# but a differently laid out image (``bitnami/postgresql``) does not.
+_WELL_KNOWN_DATA_DIRECTORIES = {
+    "postgres": "/var/lib/postgresql/data",
+    "redis": "/data",
+    "valkey/valkey": "/data",
+    "mysql": "/var/lib/mysql",
+    "mariadb": "/var/lib/mysql",
+    "mongo": "/data/db",
+}
+
+
+def _kubernetes_data_mount_path(
+    compose_service: str,
+    raw_service: dict[object, object],
+    *,
+    image: str,
+    recorded_mount_path: str | None,
+) -> str:
+    """Return where a stateful Compose member's PersistentVolumeClaim mounts.
+
+    Kubernetes renders a stateful member as a StatefulSet with one PVC, so it
+    needs a data directory.  In order of authority: the ``Volume`` row Rudder
+    recorded (catalog add-ons), the target of the first named volume the
+    reviewed Compose service declares, then the documented data directory of a
+    recognised official image.  Anything else is refused with an actionable
+    message instead of starting a database whose data would not persist.
+    """
+    if recorded_mount_path:
+        return recorded_mount_path
+    named = _compose_named_volume_target(raw_service.get("volumes"))
+    if named is not None:
+        return named
+    well_known = _WELL_KNOWN_DATA_DIRECTORIES.get(_image_repository(image))
+    if well_known is not None:
+        return well_known
+    raise ValueError(
+        f"Stateful service {compose_service} ({image}) has no data directory to keep on a "
+        f"persistent volume. Declare a named volume for its data in the Compose file, for "
+        f"example `volumes: [{compose_service}-data:/path/to/its/data]`, then deploy again."
+    )
+
+
+def _compose_named_volume_target(volumes: object) -> str | None:
+    """Return the container path of the first named volume, if any.
+
+    Compose validation already refuses host bind mounts, so a short entry is
+    ``name:/path[:mode]`` and a long entry is ``{type: volume, source, target}``.
+    """
+    if not isinstance(volumes, list):
+        return None
+    for entry in volumes:
+        source: object = None
+        target: object = None
+        if isinstance(entry, str):
+            parts = entry.split(":")
+            if len(parts) >= 2:
+                source, target = parts[0], parts[1]
+        elif isinstance(entry, dict) and entry.get("type", "volume") == "volume":
+            source, target = entry.get("source"), entry.get("target")
+        if (
+            isinstance(source, str)
+            and source
+            and not source.startswith(("/", ".", "~"))
+            and isinstance(target, str)
+            and target.startswith("/")
+        ):
+            return target
+    return None
+
+
+def _image_repository(image: str) -> str:
+    """Return an image reference's repository without registry, tag or digest."""
+    name = image.split("@", 1)[0].lower()
+    tag_separator = name.rfind(":")
+    if tag_separator > name.rfind("/"):
+        name = name[:tag_separator]
+    parts = name.split("/")
+    if len(parts) > 1 and ("." in parts[0] or ":" in parts[0] or parts[0] == "localhost"):
+        parts = parts[1:]
+    if len(parts) > 1 and parts[0] == "library":
+        parts = parts[1:]
+    return "/".join(parts)
 
 
 def _compose_exposed_port(raw_service: dict[object, object]) -> int | None:

@@ -20,6 +20,7 @@ from rudder_cp.services.compose import (
 )
 from rudder_cp.services.github_app import GitHubAppError
 from rudder_cp.services.imports import (
+    NO_IMPORTABLE_APP_MESSAGE,
     detect_node_addons,
     import_progress,
     provision_import,
@@ -205,14 +206,24 @@ async def github_import_preview(
         GeneratedProcess(role=process.role, command=process.command)
         for process in detect_processes(package_json, procfile)
     )
-    compose_plan = await resolve_compose_plan(
-        request.app.state.github,
-        installation_id=payload.installation_id,
-        repository=payload.repository,
-        branch=payload.branch,
-        selected_addons=reviewed_addons,
-        generated_processes=processes,
-    )
+    try:
+        compose_plan = await resolve_compose_plan(
+            request.app.state.github,
+            installation_id=payload.installation_id,
+            repository=payload.repository,
+            branch=payload.branch,
+            selected_addons=reviewed_addons,
+            generated_processes=processes,
+        )
+    except GitHubAppError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except ComposeValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    # The same rule the confirm step enforces: without a repository Compose
+    # file, Rudder can only generate a plan for a Node.js Express app. Refuse
+    # here so the review screen never offers an import that cannot be created.
+    if not proposal.is_node_app and compose_plan.source != "repository":
+        raise HTTPException(status_code=422, detail=NO_IMPORTABLE_APP_MESSAGE)
     return GitHubImportPreview(
         is_node_app=proposal.is_node_app,
         addons=sorted(reviewed_addons),

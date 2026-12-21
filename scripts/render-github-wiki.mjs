@@ -36,6 +36,7 @@ const pages = [
   ["evidence/phase-4-controlled-beta.md", "Phase-4-Evidence.md"],
   ["evidence/kind-local-2026-12-20.md", "Kind-Evidence-2026-12-20.md"],
   ["evidence/kind-local-2026-12-21.md", "Kind-Evidence-2026-12-21.md"],
+  ["evidence/kind-local-2026-12-21-standalone.md", "Kind-Evidence-2026-12-21-Standalone.md"],
   ["multi-cloud.md", "Multi-Cloud.md"],
   ["conclusion.md", "Conclusion.md"],
   ["wiki-publishing.md", "Wiki-Publishing.md"],

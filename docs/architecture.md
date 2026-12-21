@@ -82,8 +82,9 @@ candidate failed  → persist error → clean candidate → keep existing stable
 ```
 
 For imported repositories, Rudder prefers a validated, normalized Compose
-subset. If Compose is absent, it can detect supported application conventions
-and generate a constrained plan. The operator reviews the import before it is
+subset; a Compose file alone is enough, with or without a `package.json`. If
+Compose is absent, it can detect supported application conventions (today a
+Node.js Express `package.json`) and generate a constrained plan. The operator reviews the import before it is
 created; Advisor proposals are even more conservative and must be accepted
 item-by-item.
 
@@ -134,7 +135,8 @@ services.
 
 **Implemented.** Kind is Verified locally
 ([2026-12-20](evidence/kind-local-2026-12-20.md),
-[2026-12-21](evidence/kind-local-2026-12-21.md)); GKE is Verified
+[2026-12-21](evidence/kind-local-2026-12-21.md); directly created services:
+[2026-12-21](evidence/kind-local-2026-12-21-standalone.md)); GKE is Verified
 (historical) by the [controlled-beta evidence](evidence/phase-4-controlled-beta.md)
 through 2026-08-15 and is paused for cost; EKS and AKS are Implemented
 (contract-tested), not Verified. Each environment gets a namespace derived from
@@ -150,6 +152,13 @@ its immutable environment identifier. The adapter renders:
 | service graph isolation | namespace + default-deny NetworkPolicy |
 | environment identity | dedicated tokenless workload ServiceAccount |
 
+A stateful Compose member mounts its PVC at the volume Rudder recorded for a
+catalog add-on, else at the target of the first named volume its Compose
+service declares, else at the data directory of a recognised official image
+(Postgres, Redis, Valkey, MySQL, MariaDB, MongoDB). A stateful member with none
+of these is refused before anything is applied, with a message asking for a
+named volume (`deploy.py`, `_kubernetes_data_mount_path`).
+
 Candidate and stable routing are managed as a small transaction-like sequence:
 the candidate has to be ready; route writes are compensated on failure; a
 release route gives the immutable deployment URL; and the stable route moves
@@ -157,17 +166,67 @@ only during promotion. Database state and route state are deliberately kept in
 agreement as far as failures permit, with rollback/cleanup paths tested using
 fakes.
 
-**Scope: GitHub-imported service graphs only.** The Kubernetes runtime releases
-the application of a GitHub import together with its Compose graph. A service
-created directly (`POST /environments/{id}/services`, `rudder service create`,
-or a database template) has no Kubernetes release path. With
-`RUDDER_RUNTIME=kubernetes`, `POST /services/{id}/deploy` refuses it with
-`422 kubernetes_requires_import`. The deploy worker fails any such deployment
-queued another way (push webhook, PR environment, rollback, recovery) before
-building, with the same message. It never falls back to a Docker node agent,
-which would run the service outside its namespace, quota, and NetworkPolicy.
-Operation requests (backup, scale, and so on) on such a service are accepted
-but still reconcile only for imported graphs.
+**Scope: imported graphs and directly created services.** With
+`RUDDER_RUNTIME=kubernetes` every deployment is a Kubernetes release in the
+environment's namespace; nothing is ever sent to a Docker node agent. There are
+two release shapes, rendered from the same member model
+(`runtime/models.py` `ComposeService`) by the same adapter
+(`services/kubernetes_releases.py` documents the rules):
+
+- **Imported graph.** The application of a GitHub import is released together
+  with every member of its Compose graph. A member's Kubernetes name is its
+  Compose service name.
+- **Standalone service.** A service created directly (`POST
+  /environments/{id}/services`, `rudder service create`, or a Postgres, Redis or
+  MySQL template) is released on its own, as a one-member release
+  (`deploy._deploy_standalone_kubernetes`), under its Rudder service name. A
+  repository service is built once, a Docker-image service runs its
+  `build_config.managed_image`, and a template runs its catalog image. It gets
+  the same namespace, ResourceQuota, LimitRange, default-deny NetworkPolicy,
+  tokenless workload ServiceAccount, readiness gate, permanent deployment URL
+  and Ingress promotion as an imported graph. Together, an environment's
+  standalone services form one implicit graph rooted in the environment:
+  - an application (`kind` app, not a data role, with a port) gets a public
+    Ingress at its system domain; a database or other data role stays private;
+  - a service with a volume is a StatefulSet + PVC under its plain name
+    (`redis`, `mysql`); the catalog Postgres template is a CloudNativePG
+    Cluster, reachable as `postgres` and `postgres-read`, exactly as the same
+    add-on in an imported graph. Both are ClusterIP Services that select the
+    operator's primary (`cnpg.io/instanceRole=primary`) and replica Pods; they
+    were `ExternalName` aliases to `postgres-rw`/`postgres-ro`, which cluster DNS
+    answers with an unqualified CNAME that never resolves, so `postgres:5432`
+    in a template's `DATABASE_URL` did not connect (found by the standalone
+    Kind run);
+  - a stateless service runs as a release-qualified Deployment (`api-1a2b3c4d`)
+    so the previous release keeps serving, plus a stable private Service under
+    its plain name (`api`) whose selector moves to the candidate only after
+    readiness, just before the public route. Every service therefore reaches
+    the others by service name, which is what template connection strings
+    (`postgres:5432`, `redis:6379`) and the Docker runtime's network aliases
+    already assume;
+  - `replica_count` is the default scale until an operation sets replicas or an
+    autoscaler; CPU and memory come from resource operations or the namespace
+    LimitRange defaults, not from `cpu_limit`/`memory_limit_mb`.
+
+`POST /services/{id}/deploy` refuses only what the runtime genuinely cannot
+release, with a `422` and nothing queued (`kubernetes_release_refusal`); the
+deploy worker fails a deployment queued another way (push webhook, PR
+environment, rollback, recovery) with the same reason before building:
+
+| Code | When |
+|---|---|
+| `kubernetes_managed_by_import` | the service is a member of an imported graph; deploy its application |
+| `kubernetes_service_name_conflict` | an imported member in the same environment already uses the service's Kubernetes name |
+| `kubernetes_image_not_allowed` | GKE, EKS or AKS, and a Docker-image service whose image is not an immutable digest from the provider's registry (catalog templates run their reviewed tag, as in an imported graph) |
+
+Rollback moves the stable route and, for a stateless standalone service, its
+stable private name back to the restored release. Deleting a service removes
+every Kubernetes object labelled with its member name (`rudder.service`) from
+the namespace; PersistentVolumeClaims are retained, as for a failed candidate,
+because the control plane has no PVC delete grant (deleting the environment
+deletes the namespace and its claims). Old releases are kept as immutable
+rollback targets for standalone services exactly as for imported graphs, so
+they count against the namespace's 30-Pod quota.
 
 #### The cloud-provider seam
 
@@ -268,11 +327,14 @@ otherwise the request endpoint answers `422` with the reason instead of
 recording intent that would stay `pending` forever. Restoring an immutable
 release (`rollback`) is applied on every runtime. Every other kind (scale,
 resources, autoscaling, placement, rollout, jobs, schedules, observability,
-backup, read replicas, storage) is applied only by a Kubernetes release of a
-service from a GitHub-imported graph: the Docker runtime never applies them,
-and on Kubernetes a service outside an import is refused. The rule lives in
-one predicate, `kubernetes_operations_supported` in
-`services/operation_capabilities.py`. Data operations also need a
+backup, read replicas, storage) is applied only by a Kubernetes release: the
+application release of a GitHub-imported graph for its members, or the
+service's own release for a directly created (standalone) service. The Docker
+runtime never applies them. On Kubernetes only a service the runtime refuses
+to release (see the table above) is refused, with that reason. The rule lives
+in one predicate, `kubernetes_operations_blocker` in
+`services/operation_capabilities.py`, which delegates to
+`services/kubernetes_releases.py`. Data operations also need a
 catalog-managed PostgreSQL primary with CloudNativePG, and backups a configured
 destination. `GET /services/{id}/operations?format=envelope` returns one flag
 per dashboard control (`operations_available`, `rollback_available`,
@@ -299,8 +361,9 @@ rewritten in the database:
   accounting for those Pods (`Instance.node_id` is still required).
 - `instances` and `current_instance_count` include only current instances: a
   status of starting, healthy, unhealthy or draining on a live or deploying
-  release. Under Kubernetes the release must also belong to a GitHub-imported
-  graph, so Docker-era rows left on the agent are history.
+  release. Under Kubernetes the row must also be a Kubernetes release: of a
+  GitHub-imported graph, or of a standalone service (recorded with its member
+  name), so Docker-era rows left on the agent are history.
   `historical_instance_count` counts the rest. `healthy_instance_count` is 0 on
   a Docker workload host that is not effectively healthy, because nothing has
   confirmed its containers since the heartbeats stopped.
