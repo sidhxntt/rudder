@@ -658,7 +658,19 @@ describe("main", () => {
     ]);
   });
 
-  it("explains the Kubernetes runtime's import-only deploy refusal", () => {
+  it("explains a Kubernetes release refusal in the server's words", () => {
+    const message = "A GitHub-imported service in this environment already uses the Kubernetes name 'worker'.";
+    const refusal = new ApiError(422, message, {
+      code: "kubernetes_service_name_conflict",
+      message,
+      details: { runtime: "kubernetes" },
+    });
+
+    expect(humanErrorMessage(refusal)).toBe(`Not deployable on the Kubernetes runtime. ${message}`);
+    expect(toErrorEnvelope(refusal).code).toBe("kubernetes_service_name_conflict");
+  });
+
+  it("points an older control plane's import-only refusal at an upgrade or a GitHub import", () => {
     const refusal = new ApiError(422, "The Kubernetes runtime deploys GitHub-imported service graphs only.", {
       code: "kubernetes_requires_import",
       message: "The Kubernetes runtime deploys GitHub-imported service graphs only.",
@@ -666,9 +678,8 @@ describe("main", () => {
     });
 
     expect(humanErrorMessage(refusal)).toBe(
-      'Not deployable on the Kubernetes runtime. The Kubernetes runtime deploys GitHub-imported service graphs only. In the terminal, run `rudder` and choose "Create new from GitHub" to import the repository.',
+      'Not deployable on the Kubernetes runtime. The Kubernetes runtime deploys GitHub-imported service graphs only. Upgrade the control plane, or in the terminal run `rudder` and choose "Create new from GitHub" to import the repository.',
     );
-    expect(toErrorEnvelope(refusal).code).toBe("kubernetes_requires_import");
   });
 
   it("adds a sign-in hint to 401 responses in human output", () => {

@@ -89,25 +89,28 @@ export function addServiceRequest(
 }
 
 /**
- * The Kubernetes runtime releases GitHub-imported service graphs only: a
- * service added here is saved, but `POST /services/{id}/deploy` refuses it
- * with `422 kubernetes_requires_import`. Say so before the operator adds one.
+ * On the Kubernetes runtime a service added here is released on its own in the
+ * environment's namespace, with the same quota, network policy and public
+ * route rules as an imported graph. Say where it will run, and, on a managed
+ * cluster, that a Docker image must be an immutable registry digest.
  */
-export function KubernetesImportNotice({ runtime }: { runtime: RuntimeTarget | undefined }) {
+export function KubernetesRuntimeNotice({ runtime }: { runtime: RuntimeTarget | undefined }) {
   if (runtime?.runtime !== "kubernetes") return null;
   return (
     <section
       aria-label="Kubernetes runtime notice"
       className="border-b border-hairline bg-surface-inset px-lg py-md"
     >
-      <p className="text-micro font-medium text-status-building">
-        {runtime.label} deploys GitHub-imported services only
+      <p className="text-micro font-medium text-ink">
+        Deploys to {runtime.label} in this environment&apos;s namespace
       </p>
       <p className="pt-xxs text-micro text-ink-secondary">
-        This control plane runs the Kubernetes runtime, which releases the service graph of a GitHub
-        import. A service added here is saved to this environment, but deploying it is refused and
-        nothing is built or started. To run a repository on {runtime.label}, use Import from GitHub on
-        the workspace page.
+        The service runs under the environment&apos;s quota and private network policy. An
+        application gets a public route at its system domain; a database stays private. Services in
+        this environment reach each other by name, for example postgres or redis.
+        {runtime.target === "kind"
+          ? null
+          : " On this managed cluster a Docker image must be an immutable digest from its registry; catalog databases are exempt."}
       </p>
     </section>
   );
@@ -152,7 +155,7 @@ export function AddServicePanel({
 
   return (
     <div className="rd-scroll min-h-0 flex-1 overflow-auto">
-      <KubernetesImportNotice runtime={runtime.data} />
+      <KubernetesRuntimeNotice runtime={runtime.data} />
       <form onSubmit={(event) => void submit(event)} className="px-lg py-lg">
         <fieldset>
           <legend className="text-caption font-medium text-ink">Source</legend>

@@ -16,6 +16,7 @@
 - [Phase 4 evidence](Phase-4-Evidence)
 - [Kind evidence 2026-12-20](Kind-Evidence-2026-12-20)
 - [Kind evidence 2026-12-21](Kind-Evidence-2026-12-21)
+- [Kind evidence 2026-12-21: standalone services](Kind-Evidence-2026-12-21-Standalone)
 - [Multi-cloud mapping](Multi-Cloud)
 - [Conclusion](Conclusion)
 

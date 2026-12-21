@@ -98,6 +98,7 @@ render and push updates without maintaining a second hand-edited copy.
 | [Phase 4 evidence](evidence/phase-4-controlled-beta.md) | Dated controlled-beta acceptance evidence and remaining gates. |
 | [Kind local evidence (2026-12-20)](evidence/kind-local-2026-12-20.md) | Dated end-to-end `make verify-kind` run on a fresh arm64 Kind cluster, and what it did not prove. |
 | [Kind local evidence (2026-12-21)](evidence/kind-local-2026-12-21.md) | Fresh `make verify-kind` run adding a CNPG point-in-time recovery from the MinIO backup, plus the `make verify-kind-gcs` emulator drill; Rudder itself has no restore API. |
+| [Kind local evidence: directly created services (2026-12-21)](evidence/kind-local-2026-12-21-standalone.md) | `make verify-kind-standalone`: a Docker-image service and a Postgres template, created without a GitHub import, live on Kind with ingress, name-based reachability, a scale operation, a backup, and deletion. |
 | [Multi-cloud mapping](multi-cloud.md) | Status by target, the GCP reference, the EKS and AKS providers (Implemented, not Verified), and the `CloudProvider` interface. |
 | Architecture decisions | Why key alternatives such as WireGuard and direct cluster ownership were rejected; see the Phase 2–4 narratives. |
 | Operational handoff | GKE operational context is consolidated in the Phase 4 and multi-cloud narratives. |
@@ -139,6 +140,7 @@ point-in-time evidence rather than a blanket production guarantee.
 - [Phase 4 controlled-beta evidence](evidence/phase-4-controlled-beta.md)
 - [Kind local evidence, 2026-12-20](evidence/kind-local-2026-12-20.md)
 - [Kind local evidence, 2026-12-21](evidence/kind-local-2026-12-21.md)
+- [Kind local evidence: directly created services, 2026-12-21](evidence/kind-local-2026-12-21-standalone.md)
 - [Phase 6 operations](phases/phase-6.md)
 
 ## Finding a specific capability

@@ -175,7 +175,7 @@ Two CNPG 1.26.3 details matter for any future product restore:
 A product restore would need more than this drill: an API that selects a
 backup or time, a recovery cluster per request, the GKE backup-identity broker
 binding for the recovery cluster's ServiceAccount, a verified cutover of the
-`postgres` Service (`ExternalName` to `<cluster>-rw`) and app credentials, and
+`postgres` Service (a selector for the cluster's primary Pods) and app credentials, and
 retention of the old cluster until the operator confirms. None of this is
 implemented.
 

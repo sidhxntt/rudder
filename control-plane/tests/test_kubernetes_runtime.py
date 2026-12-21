@@ -564,9 +564,15 @@ async def test_rudder_managed_postgres_becomes_a_private_cnpg_cluster_with_stand
     assert postgres.app_user == "rudder"
     assert not [value for name, value in api.calls if name == "workload"]
     aliases = [value for name, value in api.calls if name == "service"]
-    assert [(alias.name, alias.external_name) for alias in aliases] == [
-        ("postgres", "postgres-rw"),
-        ("postgres-read", "postgres-ro"),
+    # Plain names select the operator's Pods. An ExternalName to the bare
+    # ``postgres-rw`` would be a CNAME that cluster DNS cannot resolve.
+    assert [(alias.name, alias.external_name, dict(alias.selector)) for alias in aliases] == [
+        ("postgres", None, {"cnpg.io/cluster": "postgres", "cnpg.io/instanceRole": "primary"}),
+        (
+            "postgres-read",
+            None,
+            {"cnpg.io/cluster": "postgres", "cnpg.io/instanceRole": "replica"},
+        ),
     ]
     assert result.pod_ids == {"postgres": "pod-postgres-1"}
     assert result.operation_observed["postgres"]["read_replicas"] == {

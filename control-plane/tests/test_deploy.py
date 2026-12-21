@@ -421,66 +421,6 @@ async def test_imported_kubernetes_uses_cnpg_only_for_catalog_managed_postgres(
     assert "postgres" not in {value for name, value in api.calls if name == "workload"}
 
 
-async def test_kubernetes_runtime_refuses_a_service_that_was_not_imported(
-    engine, service, settings
-):
-    """A directly created service must never fall back to the Docker agent.
-
-    On Kind the fallback reached a node agent that is not part of the cluster,
-    so the service would have run outside its namespace and NetworkPolicy.
-    """
-    from rudder_cp.logs.store import BuildLogStore
-    from rudder_cp.services.deploy import KUBERNETES_REQUIRES_IMPORT_MESSAGE
-
-    settings.runtime = "kubernetes"
-    agent = FakeAgent()
-    builds: list[object] = []
-
-    async def recording_builder(request, store, settings):
-        builds.append(request)
-        return await _ok_builder(request, store, settings)
-
-    store = BuildLogStore(settings.build_log_dir)
-    outcome = await _run(
-        engine, _queue(engine, service.id), agent, settings, recording_builder, store=store
-    )
-
-    assert outcome.status is DeploymentStatus.FAILED
-    assert outcome.detail == KUBERNETES_REQUIRES_IMPORT_MESSAGE
-    assert builds == []
-    assert agent.created == []
-    with Session(engine) as session:
-        failed = session.get(Deployment, outcome.deployment_id)
-        assert failed is not None
-        assert failed.error_message == KUBERNETES_REQUIRES_IMPORT_MESSAGE
-        assert failed.image_tag is None
-        assert session.exec(select(Instance)).all() == []
-    assert KUBERNETES_REQUIRES_IMPORT_MESSAGE in store.path_for(outcome.deployment_id).read_text()
-
-
-async def test_kubernetes_runtime_refuses_a_managed_template_that_was_not_imported(
-    engine, service, settings
-):
-    """A database template created with ``service template`` is refused too."""
-    with Session(engine) as session:
-        managed = session.get(Service, service.id)
-        assert managed is not None
-        managed.name = "postgres"
-        managed.source_repo = None
-        managed.build_config = {"managed_image": "postgres:16-alpine"}
-        session.add(managed)
-        session.commit()
-    settings.runtime = "kubernetes"
-    agent = FakeAgent()
-
-    outcome = await _run(engine, _queue(engine, service.id), agent, settings, _ok_builder)
-
-    assert outcome.status is DeploymentStatus.FAILED
-    assert outcome.detail is not None
-    assert "GitHub-imported service graphs only" in outcome.detail
-    assert agent.created == []
-
-
 def _use_kubernetes_api(monkeypatch, *apis: FakeKubernetesApi) -> None:
     pending = list(apis)
 
@@ -1107,6 +1047,181 @@ async def test_imported_kubernetes_restore_reuses_the_recorded_image_without_a_b
     assert any(
         name == "workload" and value.startswith("app-") for name, value in api.calls
     )
+
+
+def _configure_repository_compose_import(
+    engine, service: Service, db_compose: str, *, recorded_mount_path: str | None = None
+) -> None:
+    """Persist a repository-Compose import: ``web`` plus a private ``db`` child.
+
+    Repository Compose children get no ``Volume`` row at import time, which is
+    exactly the graph a Kind import of ``db: image: postgres:16`` produced.
+    """
+    with Session(engine) as session:
+        app = session.get(Service, service.id)
+        assert app is not None
+        environment = session.get(Environment, app.environment_id)
+        assert environment is not None
+        app.build_config = {"compose_service": "web", "managed_image": "nginx:alpine"}
+        db = Service(
+            environment_id=environment.id,
+            name="db",
+            container_port=5432,
+            build_config={"compose_service": "db", "compose_role": "database"},
+        )
+        session.add_all([app, db])
+        session.commit()
+        session.refresh(db)
+        if recorded_mount_path is not None:
+            session.add(Volume(service_id=db.id, mount_path=recorded_mount_path))
+        imported = GitHubImport(
+            installation_id=7,
+            repository="acme/compose-only",
+            branch="main",
+            compose_source="repository",
+            compose_manifest=(
+                "services:\n  web:\n    build: .\n    expose: ['8080']\n" + db_compose
+            ),
+            compose_project_name="rudder-compose-only",
+            project_id=environment.project_id,
+            app_service_id=app.id,
+        )
+        session.add(imported)
+        session.commit()
+        session.add_all(
+            [
+                GitHubImportService(
+                    github_import_id=imported.id,
+                    service_id=app.id,
+                    compose_service="web",
+                    role="web",
+                    is_public=True,
+                ),
+                GitHubImportService(
+                    github_import_id=imported.id,
+                    service_id=db.id,
+                    compose_service="db",
+                    role="database",
+                ),
+            ]
+        )
+        session.commit()
+
+
+@pytest.mark.parametrize(
+    ("db_compose", "recorded_mount_path", "expected_mount_path"),
+    [
+        # A bare official image falls back to its documented data directory.
+        ("  db:\n    image: postgres:16\n", None, "/var/lib/postgresql/data"),
+        # A declared named volume (short syntax, with mode) wins over the image.
+        (
+            "  db:\n    image: postgres:16\n    volumes: ['pgdata:/srv/pg:rw']\n",
+            None,
+            "/srv/pg",
+        ),
+        # Long syntax names the target explicitly.
+        (
+            "  db:\n    image: postgres:16\n    volumes:\n"
+            "      - {type: volume, source: pgdata, target: /srv/long}\n",
+            None,
+            "/srv/long",
+        ),
+        # An unrecognised image is fine once it declares a named volume.
+        (
+            "  db:\n    image: ghcr.io/acme/custom-db:2\n    volumes: ['dbdata:/state']\n",
+            None,
+            "/state",
+        ),
+        # A recorded Volume row stays authoritative.
+        (
+            "  db:\n    image: postgres:16\n    volumes: ['pgdata:/srv/pg']\n",
+            "/recorded",
+            "/recorded",
+        ),
+    ],
+    ids=["well-known-image", "named-short", "named-long", "custom-image-named", "volume-row"],
+)
+async def test_imported_kubernetes_mounts_repository_compose_stateful_data(
+    engine,
+    service,
+    settings,
+    monkeypatch,
+    db_compose: str,
+    recorded_mount_path: str | None,
+    expected_mount_path: str,
+):
+    _configure_repository_compose_import(
+        engine, service, db_compose, recorded_mount_path=recorded_mount_path
+    )
+    settings.runtime = "kubernetes"
+    api = FakeKubernetesApi()
+    _use_kubernetes_api(monkeypatch, api)
+
+    outcome = await _run(engine, _queue(engine, service.id), FakeAgent(), settings, _ok_builder)
+
+    assert outcome.status is DeploymentStatus.LIVE, outcome.detail
+    assert api.workloads["db"].stateful is True
+    assert api.workloads["db"].volume_mount_path == expected_mount_path
+    assert api.workloads["web"].stateful is False
+
+
+async def test_imported_kubernetes_refuses_unknown_stateful_image_without_a_volume(
+    engine, service, settings, monkeypatch
+):
+    _configure_repository_compose_import(
+        engine, service, "  db:\n    image: ghcr.io/acme/custom-db:2\n"
+    )
+    settings.runtime = "kubernetes"
+    api = FakeKubernetesApi()
+    _use_kubernetes_api(monkeypatch, api)
+
+    outcome = await _run(engine, _queue(engine, service.id), FakeAgent(), settings, _ok_builder)
+
+    assert outcome.status is DeploymentStatus.FAILED
+    assert outcome.detail is not None
+    assert outcome.detail.startswith("Could not apply Kubernetes release. Stateful service db ")
+    assert "Declare a named volume for its data in the Compose file" in outcome.detail
+    assert not any(name == "workload" for name, _ in api.calls)
+
+
+@pytest.mark.parametrize(
+    ("image", "expected"),
+    [
+        ("postgres:16", "/var/lib/postgresql/data"),
+        ("docker.io/library/postgres:16-alpine", "/var/lib/postgresql/data"),
+        ("postgres@sha256:abc", "/var/lib/postgresql/data"),
+        ("redis:7", "/data"),
+        ("valkey/valkey:8", "/data"),
+        ("mysql:8", "/var/lib/mysql"),
+        ("localhost:5000/mariadb:11", "/var/lib/mysql"),
+        ("mongo:8", "/data/db"),
+        ("bitnami/postgresql:16", None),
+    ],
+)
+def test_well_known_data_directory_matches_the_image_repository(
+    image: str, expected: str | None
+) -> None:
+    if expected is None:
+        with pytest.raises(ValueError, match="Declare a named volume"):
+            deploy_service._kubernetes_data_mount_path(
+                "db", {}, image=image, recorded_mount_path=None
+            )
+        return
+    assert (
+        deploy_service._kubernetes_data_mount_path("db", {}, image=image, recorded_mount_path=None)
+        == expected
+    )
+
+
+def test_named_volume_target_ignores_entries_without_a_named_source() -> None:
+    volumes = [
+        {"type": "tmpfs", "target": "/tmp"},
+        "anonymous",
+        {"type": "volume", "source": "cache", "target": "/cache"},
+        "later:/later",
+    ]
+    assert deploy_service._compose_named_volume_target(volumes) == "/cache"
+    assert deploy_service._compose_named_volume_target(None) is None
 
 
 async def test_imported_compose_start_failure_releases_its_node_reservation(

@@ -23,12 +23,22 @@ from rudder_cp.models import (
     Instance,
     InstanceStatus,
     Service,
+    Volume,
 )
-from rudder_cp.runtime.kubernetes import PublicRouteSpec
-from rudder_cp.runtime.models import dns_label
-from rudder_cp.runtime.targets import cloud_provider, load_kubernetes_client
+from rudder_cp.runtime.kubernetes import PublicRouteSpec, ServiceSpec
+from rudder_cp.runtime.models import KubernetesRelease, dns_label
+from rudder_cp.runtime.targets import (
+    cloud_provider,
+    load_kubernetes_client,
+    runtime_settings_from,
+)
 from rudder_cp.services import traefik
 from rudder_cp.services.kubernetes_namespace import environment_namespace
+from rudder_cp.services.kubernetes_releases import (
+    DATA_ROLES,
+    is_standalone,
+    standalone_is_public,
+)
 
 
 async def restore_immutable_deployment(
@@ -88,8 +98,9 @@ async def _restore_kubernetes_public_route(
 
     Kubernetes candidates deliberately keep their immutable workloads after a
     later release becomes live.  A rollback therefore replaces only the
-    stable, per-service Ingress backend.  It must never invoke the build
-    system, create a new Deployment, or restart the restored pods.
+    stable, per-service Ingress backend (and, for a standalone stateless
+    service, its stable private name). It must never invoke the build system,
+    create a new Deployment, or restart the restored pods.
     """
     service = session.get(Service, source.service_id)
     if service is None:
@@ -97,38 +108,81 @@ async def _restore_kubernetes_public_route(
     mapping = session.exec(
         select(GitHubImportService).where(GitHubImportService.service_id == service.id)
     ).first()
-    if mapping is None or not mapping.is_public:
-        # Private workers and data services have no public traffic pointer to
-        # move. Their immutable release metadata is still restored above.
+    standalone = mapping is None and is_standalone(session, service)
+    if mapping is not None:
+        member = mapping.compose_service
+        public = mapping.is_public
+        stateful = mapping.role in DATA_ROLES
+    elif standalone:
+        member = service.name
+        public = standalone_is_public(service)
+        stateful = (
+            session.exec(select(Volume.id).where(Volume.service_id == service.id)).first()
+            is not None
+        )
+    else:
         return
-    if service.container_port <= 0:
-        raise HTTPException(status_code=422, detail="Public rollback service has no container port")
-    domain = session.exec(
-        select(Domain)
-        .where(Domain.service_id == service.id)
-        .order_by(Domain.is_system.desc(), Domain.created_at)
-    ).first()
-    if domain is None:
-        raise HTTPException(status_code=422, detail="Public rollback service has no domain")
+    if stateful:
+        # A stateful member keeps one stable workload across releases; there
+        # is no release-qualified backend to move traffic to.
+        return
     environment = session.get(Environment, service.environment_id)
     if environment is None:
         raise HTTPException(status_code=404, detail="Rollback environment no longer exists")
-
     namespace = dns_label(environment_namespace(settings, environment.id))
-    workload_name = dns_label(f"{mapping.compose_service}-{str(source.id)[:8]}")
-    route = PublicRouteSpec(
-        name=dns_label(f"route-{mapping.compose_service}"),
-        host=domain.hostname,
-        backend_service_name=workload_name,
-        backend_port=service.container_port,
-        labels={
-            "rudder.service": dns_label(str(service.id)),
-            "rudder.release": dns_label(str(source.id)),
-            "rudder.route": dns_label(mapping.compose_service),
-        },
-    )
+    workload_name = KubernetesRelease(
+        namespace=namespace, release_id=str(source.id), services=()
+    ).resource_name(member)
+    labels = {
+        "app.kubernetes.io/managed-by": "rudder",
+        "rudder.service": dns_label(member),
+        "rudder.release": dns_label(str(source.id)),
+        "rudder.workload": workload_name,
+    }
+    alias: ServiceSpec | None = None
+    if standalone and service.container_port > 0:
+        alias = ServiceSpec(
+            name=dns_label(member),
+            workload_name=workload_name,
+            port=service.container_port,
+            labels={**labels, "rudder.alias": dns_label(member)},
+        )
+    route: PublicRouteSpec | None = None
+    if public:
+        # Private workers and data services have no public traffic pointer to
+        # move. Their immutable release metadata is still restored above.
+        if service.container_port <= 0:
+            raise HTTPException(
+                status_code=422, detail="Public rollback service has no container port"
+            )
+        domain = session.exec(
+            select(Domain)
+            .where(Domain.service_id == service.id)
+            .order_by(Domain.is_system.desc(), Domain.created_at)
+        ).first()
+        if domain is None:
+            raise HTTPException(status_code=422, detail="Public rollback service has no domain")
+        issuer = runtime_settings_from(settings).certificate_issuer
+        route = PublicRouteSpec(
+            name=dns_label(f"route-{member}"),
+            host=domain.hostname,
+            backend_service_name=workload_name,
+            backend_port=service.container_port,
+            labels={**labels, "rudder.route": dns_label(member)},
+            tls_secret_name=(
+                dns_label(f"route-{member}-tls")
+                if issuer
+                else None
+            ),
+            certificate_issuer=issuer or None,
+        )
+    if alias is None and route is None:
+        return
     api = await load_kubernetes_client(settings)
     try:
-        await api.promote_public_service(namespace, route)
+        if alias is not None:
+            await api.apply_service(namespace, alias)
+        if route is not None:
+            await api.promote_public_service(namespace, route)
     finally:
         await api.close()
