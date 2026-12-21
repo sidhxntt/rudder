@@ -38,6 +38,38 @@ docker compose -f docker-compose.dev.yml run --rm control-plane alembic upgrade 
 docker compose -f docker-compose.dev.yml restart control-plane
 ```
 
+### Log storage
+
+The control plane writes two kinds of log file to its own filesystem:
+
+| Logs | Setting (default) | Written by |
+|---|---|---|
+| Build and deploy logs, one file per deployment | `RUDDER_BUILD_LOG_DIR` (`/var/log/rudder/builds`) | the deploy worker (`logs/store.py`) |
+| Runtime logs, one bounded file per service plus one rotated `.log.1` | `RUDDER_RUNTIME_LOG_DIR` (`/var/log/rudder/runtime`) | the worker's runtime-log collector (`services/runtime_logs.py`, `logs/runtime.py`) |
+
+Where they survive:
+
+- **Local Compose (`docker-compose.dev.yml`, and with the Kind override
+  `docker-compose.kind.yml`).** Both directories are named Docker volumes,
+  `buildlogs` and `runtimelogs`, so recreating or rebuilding the
+  `control-plane` container keeps them. The Kind override adds only the
+  kubeconfig mount; Compose merges it with these volumes. `docker compose down
+  -v` deletes them. Runtime logs were not on a volume before, so logs collected
+  before this change were lost when the container was recreated.
+- **Single-VM Compose (`deploy/gcp/control-plane.compose.yml`).** The same two
+  directories are named volumes (`build-logs`, `runtime-logs`) on the VM's
+  disk.
+- **Managed clusters (`infra/kubernetes/platform/control-plane.yaml` for GKE,
+  `infra/aws/kubernetes/control-plane.yaml`, `infra/azure/kubernetes/control-plane.yaml`).**
+  These manifests mount no volume at either path, so both directories are in
+  the Pod's writable container layer. They are **ephemeral**: a restart,
+  reschedule or rollout of the control-plane Pod loses them. The manifests
+  also run two replicas, and each replica's worker writes its own files: a
+  build log exists only on the replica that ran that build, and a log read
+  can be answered from either copy. Rudder does not add persistent storage
+  there (it would be a paid volume or file share). These manifests are on
+  paper only and have not been applied.
+
 ## Unsafe default secrets on public deployments
 
 > **Status:** Implemented and covered by unit tests
@@ -370,12 +402,20 @@ to `secret`). Stop the tunnel when you finish testing.
 This is what the code does for each step. You can use either relay.
 
 1. **Connect a test repository.** Install the App on a private test repository
-   and import it into a project. A PR only produces an environment when the
-   project's **production** environment holds a service whose `source_repo`
-   equals the repository's `owner/name`. The PR comment additionally needs the
-   App import record for that project and repository. Open the PR from a
-   branch of that repository, not from a fork: fork PRs never get an
-   environment.
+   and import it into a project. A PR only produces an environment in a
+   project whose **production** environment holds a service whose
+   `source_repo` equals the repository's `owner/name` **and** whose
+   `source_branch` equals the PR's base branch (`pull_request.base.ref`, the
+   branch it merges into). If two projects imported `main` and `develop` of
+   the same repository, a PR into `main` previews only the first. When no
+   project tracks the base branch the delivery returns `202` with
+   `"detail": "ignored: no production service tracks the pull request's base branch"`.
+   A project that already has an environment for that PR number keeps it
+   updated on later deliveries (pushes, redelivery, a changed base branch),
+   and `closed` removes it, whatever branch its production tracks. The PR
+   comment additionally needs the App import record for that project and
+   repository. Open the PR from a branch of that repository, not from a fork:
+   fork PRs never get an environment.
 2. **Open a PR.** The `pull_request` `opened` delivery clones the production
    service graph into a new environment named
    `pr-<number>-<first 8 hex characters of the project id>`. The clone uses the

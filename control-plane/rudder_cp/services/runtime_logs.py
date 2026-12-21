@@ -11,6 +11,7 @@ from rudder_cp.config import Settings
 from rudder_cp.logs.runtime import RuntimeLogStore
 from rudder_cp.models import (
     Deployment,
+    DeploymentStatus,
     GitHubImport,
     GitHubImportService,
     Instance,
@@ -27,6 +28,19 @@ log = logging.getLogger(__name__)
 _ACTIVE = (InstanceStatus.HEALTHY, InstanceStatus.UNHEALTHY, InstanceStatus.DRAINING)
 
 
+def _current(statement):
+    """Only instances of the live release: history rows are never collected.
+
+    An instance of a superseded or failed release can still be recorded
+    ``healthy`` (rows written before releases were stopped). Its container or
+    Pod is gone, so asking for its logs only warns on every tick.
+    """
+    return statement.where(
+        Deployment.status == DeploymentStatus.LIVE,
+        Instance.status.in_(_ACTIVE),  # type: ignore[attr-defined]
+    )
+
+
 async def collect_runtime_logs(
     session: Session, agent: AgentClient, settings: Settings, store: RuntimeLogStore
 ) -> int:
@@ -36,10 +50,11 @@ async def collect_runtime_logs(
     if settings.runtime != "docker":
         return 0
     rows = session.exec(
-        select(Instance, Deployment, Node)
-        .join(Deployment, Deployment.id == Instance.deployment_id)  # type: ignore[arg-type]
-        .join(Node, Node.id == Instance.node_id)  # type: ignore[arg-type]
-        .where(Instance.status.in_(_ACTIVE))  # type: ignore[attr-defined]
+        _current(
+            select(Instance, Deployment, Node)
+            .join(Deployment, Deployment.id == Instance.deployment_id)  # type: ignore[arg-type]
+            .join(Node, Node.id == Instance.node_id)  # type: ignore[arg-type]
+        )
     ).all()
     written = 0
     for instance, deployment, node in rows:
@@ -62,10 +77,11 @@ async def _collect_kubernetes_runtime_logs(
 ) -> int:
     """Collect Pod tails through the cluster API, never through a node agent."""
     rows = session.exec(
-        select(Instance, Deployment, Service)
-        .join(Deployment, Deployment.id == Instance.deployment_id)  # type: ignore[arg-type]
-        .join(Service, Service.id == Deployment.service_id)  # type: ignore[arg-type]
-        .where(Instance.status.in_(_ACTIVE))  # type: ignore[attr-defined]
+        _current(
+            select(Instance, Deployment, Service)
+            .join(Deployment, Deployment.id == Instance.deployment_id)  # type: ignore[arg-type]
+            .join(Service, Service.id == Deployment.service_id)  # type: ignore[arg-type]
+        )
     ).all()
     api = None
     written = 0

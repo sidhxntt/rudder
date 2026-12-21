@@ -77,6 +77,20 @@ _KUBERNETES_OBSERVED_STATUSES = (
     InstanceStatus.UNREACHABLE,
 )
 
+# Instances of a release that is no longer live (superseded, failed, or an old
+# row from before releases were stopped). Such a release is history: its rows
+# are settled to ``stopped`` unless its own Pods are seen running, so a row
+# recorded ``healthy`` months ago does not stay ``healthy`` forever.
+_KUBERNETES_RETIRED_RELEASE_STATUSES = (
+    DeploymentStatus.SUPERSEDED,
+    DeploymentStatus.FAILED,
+)
+# Rows of a retired release that a cluster observation may only ever move to
+# ``stopped``: a draining row belongs to a release that is being stopped right
+# now, and a starting row to one whose start was abandoned. Seeing their Pods
+# is not a reason to call them healthy.
+_KUBERNETES_SETTLE_ONLY_STATUSES = (InstanceStatus.DRAINING, InstanceStatus.STARTING)
+
 KubernetesClientLoader = Callable[[Settings], Awaitable[Any]]
 
 
@@ -143,11 +157,11 @@ async def reconcile_kubernetes_instances(
     *,
     load_client: KubernetesClientLoader | None = None,
 ) -> int:
-    """Record what the cluster actually runs for every live Kubernetes release.
+    """Record what the cluster actually runs for every Kubernetes release.
 
-    Runs at control-plane start and on every worker tick. The Docker agent
-    cannot observe Pods, so Kubernetes rows are checked here, through the
-    cluster API, read-only. For each instance of a live Kubernetes release:
+    Runs on every worker tick. The Docker agent cannot observe Pods, so
+    Kubernetes rows are checked here, through the cluster API, read-only.
+    For each instance of a live Kubernetes release:
 
     * the environment namespace is gone                   -> ``stopped``
     * a Pod of the member exists (by recorded Pod UID, or by the release's
@@ -157,6 +171,21 @@ async def reconcile_kubernetes_instances(
       Cluster exists  -> ``healthy`` when intentionally scaled to zero,
       otherwise ``unhealthy``
     * no Pod and no workload                              -> ``stopped``
+
+    Instances of a release that is no longer live (``superseded`` or
+    ``failed``) and not yet ``stopped`` are settled too, because a superseded
+    release is scaled to zero and kept only as a rollback target:
+
+    * a Pod carrying the release's own ``rudder.workload`` name exists
+      -> ``healthy`` if one is Ready, otherwise ``unhealthy`` (a release that is
+      being restored, or one that was never stopped)
+    * anything else -> ``stopped``. A retained release has zero replicas, and
+      stateful members (StatefulSets, CloudNativePG clusters) belong to the
+      live release, so neither is evidence that this old release runs.
+
+    A ``draining`` or ``starting`` row of such a release is only ever moved to
+    ``stopped``. Only ``status`` changes on these history rows; ``stopped_at``
+    and every other field are left as recorded.
 
     Rows are only updated, never deleted, so the release history survives.
     A cluster that cannot be reached, or a listing that fails, is uncertainty
@@ -190,26 +219,37 @@ async def reconcile_kubernetes_instances(
             if snapshot is None:
                 continue
             member = instance.compose_service or member_name(session, service)
-            observed = snapshot.observe(
-                member=member,
-                release_id=str(deployment.id),
-                pod_uid=instance.container_id,
-            )
+            live = deployment.status is DeploymentStatus.LIVE
+            if live:
+                observed = snapshot.observe(
+                    member=member,
+                    release_id=str(deployment.id),
+                    pod_uid=instance.container_id,
+                )
+            else:
+                observed = snapshot.observe_retired(member=member, release_id=str(deployment.id))
+                if (
+                    instance.status in _KUBERNETES_SETTLE_ONLY_STATUSES
+                    and observed is not InstanceStatus.STOPPED
+                ):
+                    continue
             if observed is instance.status:
                 continue
             log.info(
-                "instance %s (%s/%s): %s -> %s (observed in Kubernetes)",
+                "instance %s (%s/%s, %s release): %s -> %s (observed in Kubernetes)",
                 instance.id,
                 namespace,
                 member,
+                deployment.status.value,
                 instance.status.value,
                 observed.value,
             )
             instance.status = observed
-            if observed is InstanceStatus.STOPPED:
-                instance.stopped_at = datetime.now(UTC)
-            elif observed is InstanceStatus.HEALTHY:
-                instance.stopped_at = None
+            if live:
+                if observed is InstanceStatus.STOPPED:
+                    instance.stopped_at = datetime.now(UTC)
+                elif observed is InstanceStatus.HEALTHY:
+                    instance.stopped_at = None
             session.add(instance)
             changed += 1
         if changed:
@@ -227,21 +267,34 @@ class _Uncertain(Exception):
 
 
 def _kubernetes_rows(session: Session) -> list[tuple[Instance, Deployment, Service]]:
+    """Live-release rows, then not-yet-stopped rows of retired releases.
+
+    Releases in flight (``queued``, ``building``, ``deploying``) are owned by
+    the deploy path and never read here.
+    """
     owners = kubernetes_release_owner_ids(session)
     if not owners:
         return []
-    return list(
-        session.exec(
-            select(Instance, Deployment, Service)
-            .join(Deployment, Deployment.id == Instance.deployment_id)  # type: ignore[arg-type]
-            .join(Service, Service.id == Deployment.service_id)  # type: ignore[arg-type]
-            .where(
-                Deployment.status == DeploymentStatus.LIVE,
-                Deployment.service_id.in_(owners),  # type: ignore[attr-defined]
-                Instance.status.in_(_KUBERNETES_OBSERVED_STATUSES),  # type: ignore[attr-defined]
-            )
-        ).all()
+    rows = (
+        select(Instance, Deployment, Service)
+        .join(Deployment, Deployment.id == Instance.deployment_id)  # type: ignore[arg-type]
+        .join(Service, Service.id == Deployment.service_id)  # type: ignore[arg-type]
     )
+    live = session.exec(
+        rows.where(
+            Deployment.status == DeploymentStatus.LIVE,
+            Deployment.service_id.in_(owners),  # type: ignore[attr-defined]
+            Instance.status.in_(_KUBERNETES_OBSERVED_STATUSES),  # type: ignore[attr-defined]
+        )
+    ).all()
+    retired = session.exec(
+        rows.where(
+            Deployment.status.in_(_KUBERNETES_RETIRED_RELEASE_STATUSES),  # type: ignore[attr-defined]
+            Deployment.service_id.in_(owners),  # type: ignore[attr-defined]
+            Instance.status != InstanceStatus.STOPPED,
+        )
+    ).all()
+    return [*live, *retired]
 
 
 @dataclass(frozen=True)
@@ -286,6 +339,30 @@ class _NamespaceSnapshot:
         if member_label in self.postgres_clusters:
             return InstanceStatus.UNHEALTHY
         return InstanceStatus.STOPPED
+
+    def observe_retired(self, *, member: str, release_id: str) -> InstanceStatus:
+        """What a release that is no longer live runs: only its own Pods count.
+
+        A recorded Pod UID, a bare member name, a scaled-to-zero workload or a
+        CloudNativePG cluster all describe objects the live release shares or
+        that are intentionally idle, so none of them keeps a history row
+        ``healthy``. Only Pods of the release-qualified workload do.
+        """
+        if not self.exists:
+            return InstanceStatus.STOPPED
+        release = KubernetesRelease(namespace="", release_id=release_id, services=())
+        own = release.resource_name(member)
+        pods = [
+            pod
+            for pod in self.pods
+            if getattr(getattr(pod, "metadata", None), "deletion_timestamp", None) is None
+            and _pod_labels(pod).get("rudder.workload") == own
+        ]
+        if not pods:
+            return InstanceStatus.STOPPED
+        if any(_pod_ready(pod) for pod in pods):
+            return InstanceStatus.HEALTHY
+        return InstanceStatus.UNHEALTHY
 
 
 async def _snapshot(api: Any, namespace: str) -> _NamespaceSnapshot:

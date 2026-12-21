@@ -49,6 +49,7 @@ from rudder_cp.services.kubernetes_namespace import environment_namespace
 ENVIRONMENT_NAME_TAKEN = "environment_name_taken"
 FORK_IGNORED_DETAIL = "ignored: pull request from a fork"
 LIMIT_IGNORED_DETAIL = "ignored: PR environment limit reached"
+NO_TRACKING_PROJECT_DETAIL = "ignored: no production service tracks the pull request's base branch"
 FORK_PR_COMMENT = (
     "Rudder did not create a preview environment for this pull request because "
     "it comes from a fork. A preview environment is a copy of production, "
@@ -438,6 +439,10 @@ async def handle_pull_request(
     environment.  A fork's head commit is code from outside the project, and a
     PR environment is a clone of production *including its variables*, so a
     fork PR is acknowledged and ignored rather than built.
+
+    A new environment is created only in projects whose production service
+    tracks the PR's base branch (``pull_request.base.ref``); see
+    :func:`_pull_request_source_services`.
     """
     action = str(payload.get("action", ""))
     pull_request = payload.get("pull_request")
@@ -492,14 +497,24 @@ async def handle_pull_request(
         return {"environments": [], "detail": "ignored pull_request without a head branch"}
     branch = str(head["ref"])
     sha = str(head.get("sha") or "") or None
+    base = pull_request.get("base")
+    base_ref = base.get("ref") if isinstance(base, dict) else None
 
-    source_services = list(
-        session.exec(
-            select(Service)
-            .join(Environment, Environment.id == Service.environment_id)  # type: ignore[arg-type]
-            .where(Service.source_repo == repo, Environment.is_production.is_(True))
-        ).all()
+    source_services = _pull_request_source_services(
+        session,
+        repo=repo,
+        base_ref=base_ref if isinstance(base_ref, str) and base_ref else None,
+        number=number,
     )
+    if not source_services:
+        # Acknowledged, not an error: GitHub must not retry it.
+        log.info(
+            "pull_request %s#%s into %s: no project's production tracks that branch",
+            repo,
+            number,
+            base_ref,
+        )
+        return {"environments": [], "detail": NO_TRACKING_PROJECT_DETAIL}
     created: list[str] = []
     updated: list[str] = []
     limited: set[uuid.UUID] = set()
@@ -637,6 +652,45 @@ async def handle_pull_request(
             "limit": settings.github_pr_environment_limit,
         }
     return {"environments": created, "detail": "updated"}
+
+
+def _pull_request_source_services(
+    session: Session, *, repo: str, base_ref: str | None, number: int
+) -> list[Service]:
+    """Production services a pull request into ``base_ref`` previews.
+
+    A project previews a PR only when its production service is built from the
+    branch the PR merges into: a project that imported ``develop`` of the same
+    repository is not asked to preview a PR into ``main``. A project that
+    already has an environment for this PR number keeps it updated (redelivery,
+    a push, or a PR whose base branch was changed), whatever its branch.
+    """
+    production = list(
+        session.exec(
+            select(Service)
+            .join(Environment, Environment.id == Service.environment_id)  # type: ignore[arg-type]
+            .where(Service.source_repo == repo, Environment.is_production.is_(True))
+        ).all()
+    )
+    if not production:
+        return []
+    projects_with_environment = set(
+        session.exec(
+            select(Environment.project_id)
+            .join(Service, Service.environment_id == Environment.id)  # type: ignore[arg-type]
+            .where(Environment.github_pr_number == number, Service.source_repo == repo)
+        ).all()
+    )
+    selected: list[Service] = []
+    for service in production:
+        source = session.get(Environment, service.environment_id)
+        if source is None:
+            continue
+        if source.project_id in projects_with_environment or (
+            base_ref is not None and service.source_branch == base_ref
+        ):
+            selected.append(service)
+    return selected
 
 
 def _is_same_repository_pull_request(

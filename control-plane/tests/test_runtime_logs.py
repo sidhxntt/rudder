@@ -223,3 +223,74 @@ async def test_kubernetes_runtime_logs_are_collected_without_a_node_agent(
         assert store.path_for(service_id).read_text() == "kubernetes ready\\n"
     finally:
         SQLModel.metadata.drop_all(engine)
+
+
+class _RecordingAgent(_Agent):
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    async def runtime_logs(self, container_id: str) -> RuntimeLogSnapshot:
+        self.calls.append(container_id)
+        return await super().runtime_logs(container_id)
+
+
+@pytest.mark.parametrize("runtime", ["docker", "kubernetes"])
+async def test_only_instances_of_the_live_release_are_collected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runtime: str
+) -> None:
+    """History rows still recorded ``healthy`` must not be asked for logs every tick."""
+    engine = create_engine(f"sqlite:///{tmp_path / 'current-only.db'}")
+    SQLModel.metadata.create_all(engine)
+    try:
+        with Session(engine) as session:
+            user = User(email="current@example.test", password_hash="unused")
+            session.add(user)
+            session.commit()
+            project = Project(name="current", owner_id=user.id)
+            session.add(project)
+            session.commit()
+            environment = Environment(project_id=project.id, name="production")
+            node = Node(hostname="platform", ip_address="10.0.0.1")
+            session.add_all([environment, node])
+            session.commit()
+            service = Service(environment_id=environment.id, name="app")
+            session.add(service)
+            session.commit()
+            for status, container in [
+                (DeploymentStatus.LIVE, "current"),
+                (DeploymentStatus.SUPERSEDED, "august"),
+                (DeploymentStatus.FAILED, "failed"),
+                (DeploymentStatus.DEPLOYING, "candidate"),
+            ]:
+                deployment = Deployment(service_id=service.id, status=status)
+                session.add(deployment)
+                session.commit()
+                session.add(
+                    Instance(
+                        deployment_id=deployment.id,
+                        node_id=node.id,
+                        container_id=container,
+                        status=InstanceStatus.HEALTHY,
+                    )
+                )
+            session.commit()
+
+        kubernetes = _KubernetesLogs()
+
+        async def load_client(_settings: Settings) -> _KubernetesLogs:
+            return kubernetes
+
+        monkeypatch.setattr(runtime_logs_service, "load_kubernetes_client", load_client)
+        agent = _RecordingAgent()
+        with Session(engine) as session:
+            await collect_runtime_logs(
+                session,
+                agent,  # type: ignore[arg-type]
+                Settings(secret_keys="", runtime=runtime),
+                RuntimeLogStore(tmp_path / "runtime-logs"),
+            )
+
+        collected = agent.calls if runtime == "docker" else [uid for _, uid in kubernetes.calls]
+        assert collected == ["current"]
+    finally:
+        SQLModel.metadata.drop_all(engine)

@@ -506,3 +506,190 @@ def _dir(settings: Settings):
     from pathlib import Path
 
     return Path(settings.traefik_dynamic_dir)
+
+
+# --------------------------------------------------------------------------
+# Kubernetes rows of releases that are no longer live.
+# --------------------------------------------------------------------------
+
+
+def _old_release(
+    engine,
+    kubernetes_live,
+    *,
+    deployment_status: DeploymentStatus = DeploymentStatus.SUPERSEDED,
+    instance_status: InstanceStatus = InstanceStatus.HEALTHY,
+    container_id: str = "pod-uid-old",
+) -> dict:
+    """A history release of the same service with a row still claiming a status."""
+    august = datetime(2026, 8, 3, 9, 30)
+    with Session(engine) as session:
+        node = session.exec(select(Node)).one()
+        deployment = Deployment(
+            service_id=kubernetes_live["service_id"],
+            status=deployment_status,
+            commit_sha="b" * 40,
+        )
+        session.add(deployment)
+        session.commit()
+        instance = Instance(
+            deployment_id=deployment.id,
+            node_id=node.id,
+            container_id=container_id,
+            compose_service="api",
+            status=instance_status,
+            started_at=august,
+        )
+        session.add(instance)
+        session.commit()
+        workload = KubernetesRelease(
+            namespace="", release_id=str(deployment.id), services=()
+        ).resource_name("api")
+        return {"instance_id": instance.id, "deployment_id": deployment.id, "workload": workload}
+
+
+def _live_pods(kubernetes_live) -> list:
+    return [_pod("pod-uid-1", labels={"rudder.workload": kubernetes_live["workload"]})]
+
+
+async def test_a_retained_stopped_release_is_settled_stopped(engine, settings, kubernetes_live):
+    """The E2E gap: rows of superseded releases stayed ``healthy`` after #172."""
+    old = _old_release(engine, kubernetes_live)
+    with Session(engine) as session:
+        before = session.get(Instance, old["instance_id"]).model_dump()
+    api = FakeKubernetes(
+        {
+            kubernetes_live["namespace"]: {
+                "pods": _live_pods(kubernetes_live),
+                # A retained release is scaled to zero, not deleted.
+                "deployments": {kubernetes_live["workload"]: 1, old["workload"]: 0},
+            }
+        }
+    )
+    assert (
+        await reconcile_kubernetes_instances(Session(engine), settings, load_client=_loader(api))
+        == 1
+    )
+    with Session(engine) as session:
+        after = session.get(Instance, old["instance_id"]).model_dump()
+    assert after["status"] is InstanceStatus.STOPPED
+    # Only the status of a history row changes.
+    assert {key: value for key, value in after.items() if key != "status"} == {
+        key: value for key, value in before.items() if key != "status"
+    }
+    assert _status(engine, kubernetes_live["instance_id"]) is InstanceStatus.HEALTHY
+    # Idempotent.
+    assert (
+        await reconcile_kubernetes_instances(Session(engine), settings, load_client=_loader(api))
+        == 0
+    )
+
+
+async def test_a_retired_row_is_not_kept_healthy_by_shared_or_recorded_pods(
+    engine, settings, kubernetes_live
+):
+    """A shared stateful Pod, its recorded UID or a CNPG cluster belong to the live release."""
+    old = _old_release(engine, kubernetes_live, container_id="pod-uid-stateful")
+    api = FakeKubernetes(
+        {
+            kubernetes_live["namespace"]: {
+                "pods": [
+                    *_live_pods(kubernetes_live),
+                    _pod("pod-uid-stateful", labels={"rudder.workload": "api"}),
+                    _pod("cnpg-1", labels={"cnpg.io/cluster": "api"}),
+                ],
+                "stateful_sets": {"api": 1},
+                "clusters": ["api"],
+            }
+        }
+    )
+    await reconcile_kubernetes_instances(Session(engine), settings, load_client=_loader(api))
+    assert _status(engine, old["instance_id"]) is InstanceStatus.STOPPED
+
+
+async def test_a_retired_release_whose_own_pods_run_is_recorded_from_them(
+    engine, settings, kubernetes_live
+):
+    old = _old_release(engine, kubernetes_live, instance_status=InstanceStatus.UNREACHABLE)
+    namespace = kubernetes_live["namespace"]
+    running = FakeKubernetes(
+        {namespace: {"pods": [_pod("old-1", labels={"rudder.workload": old["workload"]})]}}
+    )
+    assert (
+        await reconcile_kubernetes_instances(
+            Session(engine), settings, load_client=_loader(running)
+        )
+        >= 1
+    )
+    assert _status(engine, old["instance_id"]) is InstanceStatus.HEALTHY
+
+    not_ready = FakeKubernetes(
+        {
+            namespace: {
+                "pods": [
+                    _pod("old-1", labels={"rudder.workload": old["workload"]}, ready=False)
+                ]
+            }
+        }
+    )
+    await reconcile_kubernetes_instances(Session(engine), settings, load_client=_loader(not_ready))
+    assert _status(engine, old["instance_id"]) is InstanceStatus.UNHEALTHY
+
+
+async def test_a_failed_release_row_is_stopped_when_its_namespace_is_gone(
+    engine, settings, kubernetes_live
+):
+    old = _old_release(engine, kubernetes_live, deployment_status=DeploymentStatus.FAILED)
+    api = FakeKubernetes({})
+    await reconcile_kubernetes_instances(Session(engine), settings, load_client=_loader(api))
+    assert _status(engine, old["instance_id"]) is InstanceStatus.STOPPED
+
+
+async def test_a_draining_retired_row_only_ever_moves_to_stopped(
+    engine, settings, kubernetes_live
+):
+    """A release being drained right now is not called healthy by the observer."""
+    old = _old_release(engine, kubernetes_live, instance_status=InstanceStatus.DRAINING)
+    namespace = kubernetes_live["namespace"]
+    draining = FakeKubernetes(
+        {
+            namespace: {
+                "pods": [
+                    *_live_pods(kubernetes_live),
+                    _pod("old-1", labels={"rudder.workload": old["workload"]}),
+                ]
+            }
+        }
+    )
+    assert (
+        await reconcile_kubernetes_instances(
+            Session(engine), settings, load_client=_loader(draining)
+        )
+        == 0
+    )
+    assert _status(engine, old["instance_id"]) is InstanceStatus.DRAINING
+
+    drained = FakeKubernetes({namespace: {"pods": _live_pods(kubernetes_live)}})
+    assert (
+        await reconcile_kubernetes_instances(
+            Session(engine), settings, load_client=_loader(drained)
+        )
+        == 1
+    )
+    assert _status(engine, old["instance_id"]) is InstanceStatus.STOPPED
+
+
+async def test_rows_of_a_release_in_flight_are_never_observed(engine, settings, kubernetes_live):
+    """The deploy path owns a release until it reaches a terminal status."""
+    candidate = _old_release(
+        engine,
+        kubernetes_live,
+        deployment_status=DeploymentStatus.DEPLOYING,
+        instance_status=InstanceStatus.STARTING,
+    )
+    api = FakeKubernetes({kubernetes_live["namespace"]: {"pods": _live_pods(kubernetes_live)}})
+    assert (
+        await reconcile_kubernetes_instances(Session(engine), settings, load_client=_loader(api))
+        == 0
+    )
+    assert _status(engine, candidate["instance_id"]) is InstanceStatus.STARTING

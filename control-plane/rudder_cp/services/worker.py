@@ -16,6 +16,7 @@ from rudder_cp.config import Settings
 from rudder_cp.logs.runtime import RuntimeLogStore
 from rudder_cp.logs.store import BuildLogStore
 from rudder_cp.models import Deployment, DeploymentStatus
+from rudder_cp.services import traefik
 from rudder_cp.services.agent_client import AgentClient
 from rudder_cp.services.data_operations import reconcile_pending_data_operations
 from rudder_cp.services.deploy import run_deployment
@@ -27,6 +28,7 @@ from rudder_cp.services.operation_dispatch import (
     queue_pending_operation_reconciliations,
     reconcile_pending_rollbacks,
 )
+from rudder_cp.services.release_retention import remove_private_data_pinned_domains
 from rudder_cp.services.runtime_logs import collect_runtime_logs
 
 log = logging.getLogger("rudder_cp.worker")
@@ -55,6 +57,10 @@ async def run_worker(
         )
     except Exception:
         log.exception("interrupted deployment recovery failed")
+    try:
+        await remove_stale_private_data_domains(engine=engine, settings=settings)
+    except Exception:
+        log.exception("removing pinned domains of private data services failed")
 
     while not stop.is_set():
         try:
@@ -73,6 +79,23 @@ async def run_worker(
             await asyncio.wait_for(stop.wait(), timeout=poll_interval)
         except TimeoutError:
             continue
+
+
+async def remove_stale_private_data_domains(*, engine: Engine, settings: Settings) -> int:
+    """One startup pass over rows written before private data stopped being routed.
+
+    Deployment-pinned ``d-`` domains of private data services (#174) are
+    removed; see :func:`release_retention.remove_private_data_pinned_domains`.
+    On the Docker runtime Traefik's files are rendered from Domain rows, so
+    they are re-rendered when a row went away.
+    """
+    with Session(engine) as session:
+        removed = remove_private_data_pinned_domains(session)
+        if removed and settings.runtime == "docker":
+            await traefik.render_all(session, settings)
+    if removed:
+        log.info("removed %d pinned domain(s) of private data services", len(removed))
+    return len(removed)
 
 
 async def recover_interrupted_deployments(
