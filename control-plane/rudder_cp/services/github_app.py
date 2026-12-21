@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import re
 import time
 from dataclasses import dataclass
@@ -16,6 +17,9 @@ from rudder_cp.config import Settings
 
 class GitHubAppError(RuntimeError):
     pass
+
+
+INVALID_PACKAGE_JSON_MESSAGE = "Repository package.json on this branch is not a valid JSON object."
 
 
 # Hidden first line of a comment Rudder keeps up to date instead of reposting.
@@ -110,15 +114,23 @@ class GitHubAppClient:
         return [str(branch["name"]) for branch in payload]
 
     async def package_json(self, installation_id: int, repo: str, branch: str) -> dict[str, Any]:
+        """Return the branch's ``package.json``, or ``{}`` when it has none.
+
+        A missing manifest is not an error: a repository can be imported from
+        its Compose file alone, and an empty manifest simply proposes no Node
+        add-ons or processes. A manifest that exists but is not a JSON object
+        is refused, because silently ignoring it would hide a broken branch.
+        """
         content = await self.file_at_ref(installation_id, repo, branch, "package.json")
         if content is None:
-            raise GitHubAppError("Repository has no valid package.json on this branch.")
+            return {}
         try:
-            import json
-
-            return json.loads(content)
+            manifest = json.loads(content)
         except ValueError as exc:
-            raise GitHubAppError("Repository has no valid package.json on this branch.") from exc
+            raise GitHubAppError(INVALID_PACKAGE_JSON_MESSAGE) from exc
+        if not isinstance(manifest, dict):
+            raise GitHubAppError(INVALID_PACKAGE_JSON_MESSAGE)
+        return manifest
 
     async def file_at_ref(
         self, installation_id: int, repo: str, branch: str, path: str

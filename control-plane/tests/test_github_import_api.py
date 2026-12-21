@@ -14,6 +14,8 @@ from rudder_cp.db import get_session
 from rudder_cp.models import User
 from rudder_cp.routers import imports as imports_router
 from rudder_cp.routers.auth import get_current_user
+from rudder_cp.services.github_app import GitHubAppClient, GitHubAppError
+from rudder_cp.services.imports import NO_IMPORTABLE_APP_MESSAGE
 
 
 class FakeGitHub:
@@ -252,3 +254,147 @@ def test_github_installations_lists_app_connections(import_client: TestClient) -
             "repository_selection": "selected",
         }
     ]
+
+
+COMPOSE_ONLY_MANIFEST = """\
+services:
+  web:
+    build: .
+    ports:
+      - "8080:8080"
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_PASSWORD: example
+"""
+
+
+class RepositoryFilesGitHub(FakeGitHub):
+    """A GitHub fake backed by a file map and the real package.json parsing."""
+
+    def __init__(self, files: dict[str, str]) -> None:
+        self.files = files
+
+    package_json = GitHubAppClient.package_json
+
+    async def file_at_ref(
+        self, installation_id: int, repository: str, branch: str, path: str
+    ) -> str | None:
+        assert (installation_id, repository, branch) == (42, "acme/store-api", "main")
+        return self.files.get(path)
+
+
+def _use_repository_files(client: TestClient, files: dict[str, str]) -> None:
+    client.app.state.github = RepositoryFilesGitHub(files)
+
+
+async def test_missing_package_json_is_an_empty_manifest() -> None:
+    github = RepositoryFilesGitHub({})
+
+    assert await github.package_json(42, "acme/store-api", "main") == {}
+
+
+@pytest.mark.parametrize("content", ["{not json", "[]", '"express"'])
+async def test_present_but_invalid_package_json_is_refused(content: str) -> None:
+    github = RepositoryFilesGitHub({"package.json": content})
+
+    with pytest.raises(GitHubAppError, match="not a valid JSON object"):
+        await github.package_json(42, "acme/store-api", "main")
+
+
+def test_compose_only_repository_previews_its_compose_graph(import_client: TestClient) -> None:
+    _use_repository_files(import_client, {"compose.yaml": COMPOSE_ONLY_MANIFEST})
+
+    response = import_client.post(
+        "/github/import/preview",
+        json={"installation_id": 42, "repository": "acme/store-api", "branch": "main"},
+    )
+
+    assert response.status_code == 200, response.text
+    preview = response.json()
+    assert preview["is_node_app"] is False
+    assert preview["addons"] == []
+    assert preview["processes"] == []
+    assert preview["compose_source"] == "repository"
+    assert [(row["name"], row["role"], row["is_public"]) for row in preview["services"]] == [
+        ("web", "web", True),
+        ("db", "database", False),
+    ]
+
+
+def test_compose_only_repository_can_be_imported(import_client: TestClient) -> None:
+    _use_repository_files(import_client, {"compose.yaml": COMPOSE_ONLY_MANIFEST})
+
+    response = import_client.post(
+        "/github/imports",
+        json={
+            "installation_id": 42,
+            "repository": "acme/store-api",
+            "branch": "main",
+            "addons": [],
+        },
+    )
+
+    assert response.status_code == 201, response.text
+    progress = import_client.get(f"/github/imports/{response.json()['import_id']}")
+    assert progress.status_code == 200, progress.text
+    assert {step["service_name"] for step in progress.json()["steps"]} >= {"db"}
+
+
+def test_invalid_package_json_is_refused_even_beside_a_compose_file(
+    import_client: TestClient,
+) -> None:
+    _use_repository_files(
+        import_client,
+        {"compose.yaml": COMPOSE_ONLY_MANIFEST, "package.json": "{not json"},
+    )
+
+    for path, body in (
+        ("/github/import/preview", {}),
+        ("/github/imports", {"addons": []}),
+    ):
+        response = import_client.post(
+            path,
+            json={"installation_id": 42, "repository": "acme/store-api", "branch": "main", **body},
+        )
+        assert response.status_code == 422, response.text
+        assert "package.json" in response.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {},
+        {"package.json": '{"dependencies": {"left-pad": "1"}}'},
+    ],
+    ids=["no-manifest", "non-express-package-json"],
+)
+def test_repository_without_compose_or_node_app_is_refused_clearly(
+    import_client: TestClient, files: dict[str, str]
+) -> None:
+    _use_repository_files(import_client, files)
+
+    for path, body in (
+        ("/github/import/preview", {}),
+        ("/github/imports", {"addons": []}),
+    ):
+        response = import_client.post(
+            path,
+            json={"installation_id": 42, "repository": "acme/store-api", "branch": "main", **body},
+        )
+        assert response.status_code == 422, response.text
+        assert response.json()["detail"] == NO_IMPORTABLE_APP_MESSAGE
+
+
+def test_invalid_repository_compose_is_a_preview_422_not_a_500(
+    import_client: TestClient,
+) -> None:
+    _use_repository_files(import_client, {"compose.yaml": "services: [not, a, mapping]"})
+
+    response = import_client.post(
+        "/github/import/preview",
+        json={"installation_id": 42, "repository": "acme/store-api", "branch": "main"},
+    )
+
+    assert response.status_code == 422, response.text
+    assert "Compose" in response.json()["detail"]

@@ -44,6 +44,27 @@ repository Compose file or generates a conservative plan from supported source
 signals. The resulting services can be deployed manually, with build and
 runtime evidence available afterward.
 
+A repository Compose file (`compose.yaml`, `compose.yml`, `docker-compose.yaml`
+or `docker-compose.yml`) is enough on its own: a branch with a `Dockerfile` and
+a Compose file but no `package.json` previews and imports its Compose graph. A
+missing `package.json` only means no Node add-ons or processes are proposed; a
+`package.json` that exists but is not a valid JSON object is refused. Without a
+Compose file, Rudder generates a plan only for a Node.js Express app, so a
+branch with neither is refused with `422` at preview and at confirm, and an
+invalid Compose file is a `422` at preview too.
+
+On the Kubernetes runtime, a stateful Compose member (role database, cache,
+broker, search or storage) runs as a StatefulSet with a PersistentVolumeClaim.
+Its data directory is, in order: the volume Rudder recorded for a catalog
+add-on, the target of the first named volume the Compose service declares
+(`name:/path` or `{type: volume, source, target}`), or the documented data
+directory of a recognised official image (`postgres` →
+`/var/lib/postgresql/data`, `redis` and `valkey/valkey` → `/data`, `mysql` and
+`mariadb` → `/var/lib/mysql`, `mongo` → `/data/db`). Any other stateful image
+without a named volume fails its release with a message asking for a named
+volume for its data. The Docker runtime is unchanged: it runs the reviewed
+Compose file, volumes included.
+
 Why confirmation matters: repository analysis is helpful, but an automatic
 guess should not create a database, expose a route, or commit deployment intent
 without a person reviewing it.
