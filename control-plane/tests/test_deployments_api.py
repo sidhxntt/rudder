@@ -174,6 +174,52 @@ def test_deploying_a_compose_child_points_to_its_owning_release(
     assert response.json()["details"]["release_service_id"] == seed["service"]
 
 
+def test_kubernetes_runtime_refuses_to_queue_a_service_that_was_not_imported(
+    client: TestClient, engine: Engine, seed: dict[str, str]
+) -> None:
+    settings = Settings(secret_keys="", runtime="kubernetes")
+    client.app.dependency_overrides[get_settings] = lambda: settings  # type: ignore[attr-defined]
+
+    response = client.post(f"/services/{seed['service']}/deploy", json={})
+
+    assert response.status_code == 422
+    assert response.json()["code"] == "kubernetes_requires_import"
+    assert "GitHub-imported service graphs only" in response.json()["message"]
+    assert response.json()["details"] == {"service_id": seed["service"], "runtime": "kubernetes"}
+    with Session(engine) as session:
+        assert session.exec(select(Deployment)).all() == []
+
+
+def test_kubernetes_runtime_still_queues_an_imported_application(
+    client: TestClient, engine: Engine, seed: dict[str, str]
+) -> None:
+    with Session(engine) as session:
+        service = session.get(Service, UUID(seed["service"]))
+        assert service is not None
+        environment = session.get(Environment, service.environment_id)
+        assert environment is not None
+        session.add(
+            GitHubImport(
+                installation_id=1,
+                repository="me/shop-api",
+                branch="main",
+                compose_source="repository",
+                compose_manifest="services: {}",
+                compose_project_name="rudder-shop-api",
+                project_id=environment.project_id,
+                app_service_id=service.id,
+            )
+        )
+        session.commit()
+    settings = Settings(secret_keys="", runtime="kubernetes")
+    client.app.dependency_overrides[get_settings] = lambda: settings  # type: ignore[attr-defined]
+
+    response = client.post(f"/services/{seed['service']}/deploy", json={})
+
+    assert response.status_code == 202
+    assert response.json()["status"] == "queued"
+
+
 def test_deploying_an_unknown_service_is_404(client: TestClient) -> None:
     response = client.post(f"/services/{uuid4()}/deploy", json={})
     assert response.status_code == 404

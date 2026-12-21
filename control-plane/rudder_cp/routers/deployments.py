@@ -18,6 +18,7 @@ from rudder_cp.db import get_session
 from rudder_cp.models import Deployment, DeploymentStatus, Instance, InstanceStatus, Service
 from rudder_cp.routers.auth import CurrentUser
 from rudder_cp.services import services as service_ops
+from rudder_cp.services.deploy import KUBERNETES_REQUIRES_IMPORT_MESSAGE, requires_github_import
 from rudder_cp.services.rollbacks import restore_immutable_deployment
 
 router = APIRouter(tags=["deployments"])
@@ -74,6 +75,7 @@ async def create_deployment(
     service_id: uuid.UUID,
     session: SessionDep,
     user: CurrentUser,
+    settings: SettingsDep,
     body: DeployRequest | None = None,
 ) -> Deployment:
     service = await service_ops.get_service(session, service_id, owner_id=user.id)
@@ -95,6 +97,15 @@ async def create_deployment(
                 "code": "no_source_repo",
                 "message": "This service has no source_repo or managed image to deploy.",
                 "details": {"service_id": str(service_id)},
+            },
+        )
+    if requires_github_import(session, service, settings):
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "kubernetes_requires_import",
+                "message": KUBERNETES_REQUIRES_IMPORT_MESSAGE,
+                "details": {"service_id": str(service_id), "runtime": settings.runtime},
             },
         )
     deployment = Deployment(
