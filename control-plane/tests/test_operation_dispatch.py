@@ -261,3 +261,72 @@ async def test_kubernetes_rollback_repoints_only_the_stable_ingress(
         assert route.backend_service_name == f"app-{str(source.id)[:8]}"
         assert route.backend_port == 8080
         render.assert_not_awaited()
+
+
+def _pending(session: Session, service: Service, kind: OperationKind, requested: dict):
+    state = ServiceOperationsState(service_id=service.id, version=1, pending_reconciliation=True)
+    operation = ServiceOperation(
+        service_id=service.id, kind=kind, status=OperationStatus.PENDING, requested=requested
+    )
+    session.add_all((state, operation))
+    session.commit()
+    if kind is OperationKind.BACKUP:
+        state.desired = {"backups": {**requested, "operation_id": str(operation.id)}}
+        session.add(state)
+        session.commit()
+    return state, operation
+
+
+def test_pending_operation_outside_an_import_is_failed_on_kubernetes(engine) -> None:
+    """Regression: a backup accepted for a non-imported service stayed pending forever."""
+    with Session(engine) as session:
+        app, _node = _imported_app(session)
+        loose = Service(environment_id=app.environment_id, name="postgres")
+        session.add(loose)
+        session.commit()
+        state, operation = _pending(session, loose, OperationKind.BACKUP, {"retention_days": 7})
+        _imported_state, imported_op = _pending(session, app, OperationKind.SCALE, {"replicas": 2})
+
+        failed = operation_dispatch.fail_unreconcilable_operations(
+            session, settings=Settings(runtime="kubernetes", secret_keys="")
+        )
+
+        assert failed == 1
+        session.refresh(operation)
+        session.refresh(state)
+        session.refresh(imported_op)
+        assert operation.status is OperationStatus.FAILED
+        assert "GitHub import" in (operation.error_message or "")
+        assert operation.completed_at is not None
+        assert state.pending_reconciliation is False
+        assert "backups" not in state.desired
+        assert state.observed["reconciliation"]["status"] == "failed"
+        # The imported service's intent is untouched and still reconciles.
+        assert imported_op.status is OperationStatus.PENDING
+
+
+def test_docker_runtime_fails_pending_intent_instead_of_redeploying_forever(engine) -> None:
+    with Session(engine) as session:
+        app, _node = _imported_app(session)
+        session.add(
+            Deployment(
+                service_id=app.id,
+                status=DeploymentStatus.LIVE,
+                image_tag="registry.local/app:immutable-sha",
+            )
+        )
+        session.commit()
+        state, operation = _pending(session, app, OperationKind.SCALE, {"replicas": 3})
+
+        failed = operation_dispatch.fail_unreconcilable_operations(
+            session, settings=Settings(runtime="docker", secret_keys="")
+        )
+        queued = operation_dispatch.queue_pending_operation_reconciliations(session)
+
+        assert failed == 1
+        assert queued == []
+        session.refresh(operation)
+        session.refresh(state)
+        assert operation.status is OperationStatus.FAILED
+        assert "Docker runtime" in (operation.error_message or "")
+        assert state.pending_reconciliation is False

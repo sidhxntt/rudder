@@ -31,6 +31,7 @@ from rudder_cp.schemas.operations import (
     ServiceOperationsStateRead,
     StorageResizeRequest,
 )
+from rudder_cp.services import operation_capabilities
 from rudder_cp.services import operations as operation_ops
 
 router = APIRouter(tags=["service-operations"])
@@ -50,58 +51,47 @@ def _state_read(state: object) -> ServiceOperationsStateRead:
     return ServiceOperationsStateRead.model_validate(state)
 
 
-def _cnpg_controls_available(
-    session: Session, *, service_id: UUID, user: User, settings: Settings
-) -> bool:
-    """Return true only for the database runtime that can perform the action.
+def _require_supported(
+    session: Session,
+    *,
+    service_id: UUID,
+    user: User,
+    settings: Settings,
+    kind: OperationKind,
+    data_operation: bool = False,
+) -> None:
+    """Refuse a request that the active runtime would never reconcile.
 
-    UI capability flags are useful guidance, but the API must enforce the same
-    boundary.  Otherwise a caller could persist replica/storage intent for an
-    arbitrary Compose Postgres container that Rudder cannot operate safely.
+    Accepting it would leave a ``pending`` audit row forever. UI capability
+    flags come from the same ``operation_capabilities`` module, so the API
+    and the dashboard cannot disagree. For ordinary kinds only the runtime
+    boundary is checked here; service-kind and allowlist validation keep
+    their existing messages in ``services.operations``. Data operations also
+    need the operator and backup target, checked in full.
     """
-    capabilities = operation_ops.get_managed_capabilities(
-        session, service_id, owner_id=user.id
-    )
-    return bool(
-        capabilities is not None
-        and capabilities.database_engine == "postgres"
-        and capabilities.data_role == "primary"
-        and capabilities.source == "catalog"
-        and settings.runtime == "kubernetes"
-        and settings.kubernetes_postgres_operator == "cloudnativepg"
-    )
-
-
-def _require_cnpg_controls(
-    session: Session, *, service_id: UUID, user: User, settings: Settings
-) -> None:
-    if not _cnpg_controls_available(
-        session, service_id=service_id, user=user, settings=settings
-    ):
+    with translate_errors():
+        service = operation_ops.get_service(session, service_id, owner_id=user.id)
+    if data_operation:
+        reason = operation_capabilities.operation_support(session, service, settings)[kind].reason
+    else:
+        reason = operation_capabilities.reconcile_blocker(session, service, settings, kind)
+    if reason is not None:
         raise InvalidRequestError(
-            "Read replicas and storage expansion require a catalog-managed PostgreSQL "
-            "service on Kubernetes with CloudNativePG enabled."
+            reason,
+            details={
+                "service_id": str(service_id),
+                "kind": kind.value,
+                "runtime": settings.runtime,
+            },
         )
 
 
-def _backup_controls_available(
-    session: Session, *, service_id: UUID, user: User, settings: Settings
-) -> bool:
-    return _cnpg_controls_available(
-        session, service_id=service_id, user=user, settings=settings
-    ) and settings.kubernetes_backup_configured
-
-
-def _require_backup_controls(
-    session: Session, *, service_id: UUID, user: User, settings: Settings
-) -> None:
-    if not _backup_controls_available(
-        session, service_id=service_id, user=user, settings=settings
-    ):
-        raise InvalidRequestError(
-            "Backups require catalog-managed PostgreSQL on Kubernetes with CloudNativePG "
-            "and a configured backup destination."
-        )
+_DATA_INTENT_KINDS = {
+    "backups": OperationKind.BACKUP,
+    "read_replicas": OperationKind.READ_REPLICA,
+    "storage": OperationKind.STORAGE,
+    "restore": OperationKind.RESTORE,
+}
 
 
 def _version_from_if_match(value: str) -> int:
@@ -127,7 +117,16 @@ async def _submit(
     idempotency_key: str,
     database_only: bool = False,
     user: User,
+    settings: Settings,
 ) -> ServiceOperationRead:
+    _require_supported(
+        session,
+        service_id=service_id,
+        user=user,
+        settings=settings,
+        kind=kind,
+        data_operation=database_only,
+    )
     with translate_errors():
         operation = operation_ops.create_operation(
             session,
@@ -165,38 +164,43 @@ async def list_service_operations(
     capabilities = operation_ops.get_managed_capabilities(
         session, service_id, owner_id=user.id
     )
-    cnpg_available = bool(
-        capabilities is not None
-        and capabilities.database_engine == "postgres"
-        and capabilities.data_role == "primary"
-        and capabilities.source == "catalog"
-        and settings is not None
-        and settings.runtime == "kubernetes"
-        and settings.kubernetes_postgres_operator == "cloudnativepg"
-    )
+    active = settings or get_settings()
+    service = operation_ops.get_service(session, service_id, owner_id=user.id)
+    support = operation_capabilities.operation_support(session, service, active)
+    # One flag per dashboard control, each with the reason it is off. Every
+    # flag is derived from the same table the request endpoints enforce, so a
+    # control is never offered for a request that would be refused or would
+    # stay pending forever.
+    flags = {
+        "operations": support[OperationKind.CONFIGURE],
+        "rollback": support[OperationKind.ROLLBACK],
+        "jobs": support[OperationKind.JOB],
+        "backup": support[OperationKind.BACKUP],
+        "restore": support[OperationKind.RESTORE],
+        "read_replicas": support[OperationKind.READ_REPLICA],
+        "storage_expansion": support[OperationKind.STORAGE],
+    }
     return ServiceOperationsEnvelope(
         **_state_read(state).model_dump(),
         capabilities=ServiceOperationCapabilitiesRead(
             database_engine=capabilities.database_engine if capabilities else None,
             data_role=capabilities.data_role if capabilities else None,
-            job_commands_available=bool(capabilities and capabilities.allowed_job_commands),
-            # Data controls remain unavailable until a runtime-specific
-            # operator advertises them. Keeping these explicit, rather than
-            # inferring them from a Docker image name, prevents the UI from
-            # offering operations that only persist intent today.
-            storage_expansion_available=cnpg_available,
-            # Restore remains intentionally false: a safe physical recovery
-            # needs a new recovery cluster and explicit cutover, not an
-            # in-place overwrite of a live primary. Backup is independently
-            # available and is surfaced to newer clients below.
+            operations_available=flags["operations"].available,
+            rollback_available=flags["rollback"].available,
+            job_commands_available=flags["jobs"].available,
+            storage_expansion_available=flags["storage_expansion"].available,
+            # Restore is always false: a safe physical recovery needs a new
+            # recovery cluster and an explicit cutover, not an in-place
+            # overwrite of a live primary.
             backup_restore_available=False,
-            backup_available=bool(
-                cnpg_available
-                and settings is not None
-                and settings.kubernetes_backup_configured
-            ),
+            backup_available=flags["backup"].available,
             restore_available=False,
-            read_replicas_available=cnpg_available,
+            read_replicas_available=flags["read_replicas"].available,
+            unavailable_reasons={
+                name: flag.reason
+                for name, flag in flags.items()
+                if not flag.available and flag.reason is not None
+            },
         ),
         history=history,
     )
@@ -215,7 +219,21 @@ async def update_service_operations(
     session: SessionDep,
     user: CurrentUser,
     response: Response,
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> ServiceOperationsStateRead:
+    _require_supported(
+        session, service_id=service_id, user=user, settings=settings, kind=OperationKind.CONFIGURE
+    )
+    for field, kind in _DATA_INTENT_KINDS.items():
+        if field in payload:
+            _require_supported(
+                session,
+                service_id=service_id,
+                user=user,
+                settings=settings,
+                kind=kind,
+                data_operation=True,
+            )
     with translate_errors():
         state = operation_ops.update_operations_intent(
             session,
@@ -240,7 +258,11 @@ async def request_scale(
     idempotency_key: IdempotencyKey,
     session: SessionDep,
     user: CurrentUser,
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> ServiceOperationRead:
+    _require_supported(
+        session, service_id=service_id, user=user, settings=settings, kind=OperationKind.SCALE
+    )
     with translate_errors():
         service = operation_ops.get_service(session, service_id, owner_id=user.id)
         requested = operation_ops.normalize_scale_request(session, service, payload)
@@ -267,6 +289,7 @@ async def request_resources(
     idempotency_key: IdempotencyKey,
     session: SessionDep,
     user: CurrentUser,
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> ServiceOperationRead:
     return await _submit(
         session,
@@ -275,6 +298,7 @@ async def request_resources(
         payload=payload,
         idempotency_key=idempotency_key,
         user=user,
+        settings=settings,
     )
 
 
@@ -290,6 +314,7 @@ async def request_autoscaling(
     idempotency_key: IdempotencyKey,
     session: SessionDep,
     user: CurrentUser,
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> ServiceOperationRead:
     return await _submit(
         session,
@@ -298,6 +323,7 @@ async def request_autoscaling(
         payload=payload,
         idempotency_key=idempotency_key,
         user=user,
+        settings=settings,
     )
 
 
@@ -313,6 +339,7 @@ async def request_placement(
     idempotency_key: IdempotencyKey,
     session: SessionDep,
     user: CurrentUser,
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> ServiceOperationRead:
     return await _submit(
         session,
@@ -321,6 +348,7 @@ async def request_placement(
         payload=payload,
         idempotency_key=idempotency_key,
         user=user,
+        settings=settings,
     )
 
 
@@ -336,6 +364,7 @@ async def request_rollout(
     idempotency_key: IdempotencyKey,
     session: SessionDep,
     user: CurrentUser,
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> ServiceOperationRead:
     return await _submit(
         session,
@@ -344,6 +373,7 @@ async def request_rollout(
         payload=payload,
         idempotency_key=idempotency_key,
         user=user,
+        settings=settings,
     )
 
 
@@ -359,8 +389,12 @@ async def request_rollback(
     idempotency_key: IdempotencyKey,
     session: SessionDep,
     user: CurrentUser,
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> ServiceOperationRead:
     """Record rollback intent only; the immutable deployment switch is a later reconciler action."""
+    _require_supported(
+        session, service_id=service_id, user=user, settings=settings, kind=OperationKind.ROLLBACK
+    )
     with translate_errors():
         service = operation_ops.get_service(session, service_id, owner_id=user.id)
         requested = operation_ops.normalize_rollback_request(
@@ -398,7 +432,6 @@ async def request_backup(
     user: CurrentUser,
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> ServiceOperationRead:
-    _require_backup_controls(session, service_id=service_id, user=user, settings=settings)
     return await _submit(
         session,
         service_id=service_id,
@@ -407,6 +440,7 @@ async def request_backup(
         idempotency_key=idempotency_key,
         database_only=True,
         user=user,
+        settings=settings,
     )
 
 
@@ -470,7 +504,6 @@ async def request_read_replica(
     user: CurrentUser,
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> ServiceOperationRead:
-    _require_cnpg_controls(session, service_id=service_id, user=user, settings=settings)
     return await _submit(
         session,
         service_id=service_id,
@@ -479,6 +512,7 @@ async def request_read_replica(
         idempotency_key=idempotency_key,
         database_only=True,
         user=user,
+        settings=settings,
     )
 
 
@@ -503,7 +537,6 @@ async def request_storage(
     user: CurrentUser,
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> ServiceOperationRead:
-    _require_cnpg_controls(session, service_id=service_id, user=user, settings=settings)
     return await _submit(
         session,
         service_id=service_id,
@@ -512,6 +545,7 @@ async def request_storage(
         idempotency_key=idempotency_key,
         database_only=True,
         user=user,
+        settings=settings,
     )
 
 
@@ -527,6 +561,7 @@ async def request_schedule(
     idempotency_key: IdempotencyKey,
     session: SessionDep,
     user: CurrentUser,
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> ServiceOperationRead:
     return await _submit(
         session,
@@ -535,6 +570,7 @@ async def request_schedule(
         payload=payload,
         idempotency_key=idempotency_key,
         user=user,
+        settings=settings,
     )
 
 
@@ -557,6 +593,7 @@ async def request_job(
     idempotency_key: IdempotencyKey,
     session: SessionDep,
     user: CurrentUser,
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> ServiceOperationRead:
     return await _submit(
         session,
@@ -565,6 +602,7 @@ async def request_job(
         payload=payload,
         idempotency_key=idempotency_key,
         user=user,
+        settings=settings,
     )
 
 
@@ -580,6 +618,7 @@ async def request_observability(
     idempotency_key: IdempotencyKey,
     session: SessionDep,
     user: CurrentUser,
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> ServiceOperationRead:
     return await _submit(
         session,
@@ -588,6 +627,7 @@ async def request_observability(
         payload=payload,
         idempotency_key=idempotency_key,
         user=user,
+        settings=settings,
     )
 
 

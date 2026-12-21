@@ -2,6 +2,7 @@
 
 import uuid
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi import Depends, FastAPI
@@ -11,13 +12,18 @@ from sqlmodel import Session, SQLModel, create_engine, select
 
 from rudder_cp.config import Settings
 from rudder_cp.db import get_session
-from rudder_cp.models import Deployment, Instance, Node
+from rudder_cp.models import Deployment, GitHubImport, Instance, Node
 from rudder_cp.models.base import DeploymentStatus
 from rudder_cp.models.base import InstanceStatus as ModelInstanceStatus
 from rudder_cp.routers import nodes as nodes_router
 from rudder_cp.routers.nodes import list_nodes
 from rudder_cp.schemas.nodes import ContainerState, InstanceStatus
-from rudder_cp.services.nodes import UnknownNodeError, process_heartbeat, register_node
+from rudder_cp.services.nodes import (
+    UnknownNodeError,
+    fleet_view,
+    process_heartbeat,
+    register_node,
+)
 
 
 def test_registration_records_the_reachable_agent_address_and_heartbeat_state() -> None:
@@ -135,6 +141,166 @@ async def test_list_nodes_includes_instances_without_duplicate_schema_fields() -
             assert len(response) == 1
             assert response[0].hostname == "node-a"
             assert response[0].instances == []
+            # Registered but never heartbeated: not reported healthy.
+            assert response[0].status == "healthy"
+            assert response[0].effective_status == "stale"
+    finally:
+        SQLModel.metadata.drop_all(engine)
+
+
+# --- fleet honesty: computed liveness and current instances -------------------
+
+_NOW = datetime(2026, 12, 21, 12, 0, tzinfo=UTC)
+
+
+def _fleet_fixture(session: Session, *, heartbeat_age_seconds: int | None) -> dict[str, object]:
+    """One agent node with a mix of current and historical instance rows."""
+    node = Node(
+        hostname="localhost",
+        ip_address="127.0.0.1",
+        last_heartbeat_at=(
+            _NOW - timedelta(seconds=heartbeat_age_seconds)
+            if heartbeat_age_seconds is not None
+            else None
+        ),
+    )
+    imported_app = uuid.uuid4()
+    loose_app = uuid.uuid4()
+    session.add(node)
+    session.add(
+        GitHubImport(
+            installation_id=1,
+            repository="owner/app",
+            branch="main",
+            compose_source="generated",
+            compose_manifest="services: {}\n",
+            compose_project_name="fleet-test",
+            project_id=uuid.uuid4(),
+            app_service_id=imported_app,
+        )
+    )
+    imported_live = Deployment(service_id=imported_app, status=DeploymentStatus.LIVE)
+    imported_old = Deployment(service_id=imported_app, status=DeploymentStatus.SUPERSEDED)
+    loose_live = Deployment(service_id=loose_app, status=DeploymentStatus.LIVE)
+    session.add_all((imported_live, imported_old, loose_live))
+    session.commit()
+    healthy = ModelInstanceStatus.HEALTHY
+    rows = [
+        (imported_live, healthy),
+        (imported_live, ModelInstanceStatus.STARTING),
+        (imported_live, ModelInstanceStatus.STOPPED),  # terminal: history
+        (imported_old, healthy),  # superseded release: history
+        (loose_live, healthy),  # not an imported graph
+    ]
+    for deployment, status in rows:
+        session.add(Instance(deployment_id=deployment.id, node_id=node.id, status=status))
+    session.commit()
+    return {"node": node}
+
+
+@pytest.mark.parametrize(
+    ("age", "expected"),
+    (
+        (5, "healthy"),
+        (30, "healthy"),
+        (31, "stale"),
+        (60 * 60 * 24 * 120, "stale"),
+        (None, "stale"),
+    ),
+)
+def test_a_node_with_an_old_heartbeat_is_reported_stale_not_healthy(
+    age: int | None, expected: str
+) -> None:
+    engine = create_engine("sqlite://")
+    SQLModel.metadata.create_all(engine)
+    try:
+        with Session(engine) as session:
+            _fleet_fixture(session, heartbeat_age_seconds=age)
+            [view] = fleet_view(session, runtime="docker", stale_after_seconds=30, now=_NOW)
+            assert view.node.status.value == "healthy"  # the stored row is not rewritten
+            assert view.effective_status == expected
+            assert view.heartbeat_age_seconds == age
+    finally:
+        SQLModel.metadata.drop_all(engine)
+
+
+def test_docker_fleet_counts_only_current_instances_and_none_healthy_when_stale() -> None:
+    engine = create_engine("sqlite://")
+    SQLModel.metadata.create_all(engine)
+    try:
+        with Session(engine) as session:
+            _fleet_fixture(session, heartbeat_age_seconds=5)
+            [fresh] = fleet_view(session, runtime="docker", stale_after_seconds=30, now=_NOW)
+            assert fresh.role == "workload_host"
+            # Docker runs every live release, imported or not.
+            assert len(fresh.current_instances) == 3
+            assert fresh.healthy_instance_count == 2
+            assert fresh.historical_instance_count == 2
+
+            later = _NOW + timedelta(days=120)
+            [stale] = fleet_view(session, runtime="docker", stale_after_seconds=30, now=later)
+            assert stale.effective_status == "stale"
+            # Nothing has confirmed those containers since heartbeats stopped.
+            assert stale.healthy_instance_count == 0
+    finally:
+        SQLModel.metadata.drop_all(engine)
+
+
+def test_kubernetes_fleet_marks_the_docker_agent_local_and_ignores_docker_era_rows() -> None:
+    """Regression: Kind showed `localhost` healthy with stale 12/27 instances."""
+    engine = create_engine("sqlite://")
+    SQLModel.metadata.create_all(engine)
+    try:
+        with Session(engine) as session:
+            _fleet_fixture(session, heartbeat_age_seconds=60 * 60 * 24 * 120)
+            [view] = fleet_view(session, runtime="kubernetes", stale_after_seconds=30, now=_NOW)
+            assert view.role == "local_agent"
+            assert view.effective_status == "stale"
+            # Only the imported graph's live release is current; Kubernetes,
+            # not the agent heartbeat, owns that Pod accounting.
+            assert len(view.current_instances) == 2
+            assert view.healthy_instance_count == 1
+            assert view.historical_instance_count == 3
+    finally:
+        SQLModel.metadata.drop_all(engine)
+
+
+def test_managed_cluster_accounting_node_is_labelled_accounting_only() -> None:
+    engine = create_engine("sqlite://")
+    SQLModel.metadata.create_all(engine)
+    try:
+        with Session(engine) as session:
+            session.add(
+                Node(
+                    hostname="gke-runtime",
+                    ip_address="0.0.0.0",
+                    reported_state={"runtime": "kubernetes", "accounting_only": True},
+                )
+            )
+            session.commit()
+            [view] = fleet_view(session, runtime="kubernetes", stale_after_seconds=30, now=_NOW)
+            assert view.role == "accounting_only"
+            assert view.effective_status == "healthy"
+    finally:
+        SQLModel.metadata.drop_all(engine)
+
+
+@pytest.mark.asyncio
+async def test_list_nodes_reports_computed_status_and_counts() -> None:
+    engine = create_engine("sqlite://")
+    SQLModel.metadata.create_all(engine)
+    try:
+        with Session(engine) as session:
+            _fleet_fixture(session, heartbeat_age_seconds=60 * 60 * 24 * 120)
+            settings = Settings(_env_file=None, runtime="kubernetes")  # type: ignore[call-arg]
+            [node] = await list_nodes(session, object(), settings)
+            assert node.status == "healthy"
+            assert node.effective_status == "stale"
+            assert node.role == "local_agent"
+            assert node.stale_after_seconds == 30
+            assert node.current_instance_count == 2 == len(node.instances)
+            assert node.healthy_instance_count == 1
+            assert node.historical_instance_count == 3
     finally:
         SQLModel.metadata.drop_all(engine)
 

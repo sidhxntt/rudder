@@ -53,19 +53,78 @@ from rudder_cp.runtime.targets import runtime_settings_from
 from rudder_cp.services.deploy import run_deployment
 from rudder_cp.services.operation_dispatch import reconcile_pending_rollbacks
 
+# How long a Kubernetes workload, the CloudNativePG cluster, or a CNPG backup
+# may take to become ready. On a loaded laptop the CNPG operator can lose its
+# leader lease and stall for minutes before the cluster turns healthy, so the
+# default is generous and the value can be raised without editing this file.
+TIMEOUT_ENV = "RUDDER_VERIFY_KIND_TIMEOUT_SECONDS"
+DEFAULT_TIMEOUT_SECONDS = 300
+
+# Failure messages that mean "a readiness wait ran out", as opposed to a
+# wrong rendered object or a denied request.
+_TIMEOUT_MARKERS = (
+    "did not become ready",
+    "did not complete",
+    "did not reach",
+    "timed out",
+)
+
+
+def timeout_seconds(environ: dict[str, str] | None = None) -> int:
+    """The readiness timeout, from ``RUDDER_VERIFY_KIND_TIMEOUT_SECONDS``."""
+    raw = (os.environ if environ is None else environ).get(TIMEOUT_ENV, "").strip()
+    if not raw:
+        return DEFAULT_TIMEOUT_SECONDS
+    try:
+        value = int(raw)
+    except ValueError:
+        raise SystemExit(
+            f"{TIMEOUT_ENV} must be a whole number of seconds, got {raw!r}."
+        ) from None
+    if value < 30:
+        raise SystemExit(f"{TIMEOUT_ENV} must be at least 30 seconds, got {value}.")
+    return value
+
+
+def timeout_hint(
+    exc: BaseException, seconds: int, *, command: str = "make verify-kind"
+) -> str | None:
+    """Explain a readiness timeout, or None when ``exc`` is some other failure."""
+    message = str(exc).lower()
+    if not isinstance(exc, TimeoutError) and not any(
+        marker in message for marker in _TIMEOUT_MARKERS
+    ):
+        return None
+    return (
+        f"A readiness wait gave up after {seconds} s. This can be host load rather "
+        "than a Rudder bug: on a busy laptop the CloudNativePG operator can lose its "
+        "leader lease and the cluster becomes healthy minutes later (check with "
+        "`kubectl get clusters.postgresql.cnpg.io -A`). Free up CPU and memory, or "
+        f"raise the limit and rerun, for example: {TIMEOUT_ENV}=600 {command}"
+    )
+
 
 async def main() -> None:
     suffix = uuid.uuid4().hex[:8]
+    seconds = timeout_seconds()
     with tempfile.TemporaryDirectory(prefix="rudder-kind-e2e-") as temporary_directory:
-        await _verify_imported_release(Path(temporary_directory), suffix)
+        try:
+            await _verify_imported_release(Path(temporary_directory), suffix, seconds)
+        except Exception as exc:
+            hint = timeout_hint(exc, seconds)
+            if hint is None:
+                raise
+            raise RuntimeError(f"{exc}\n{hint}") from exc
 
 
-async def _verify_imported_release(temp_dir: Path, suffix: str) -> None:
+async def _verify_imported_release(
+    temp_dir: Path, suffix: str, readiness_timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS
+) -> None:
     settings = Settings(
         runtime="kubernetes",
         kubernetes_kubeconfig=os.environ.get("RUDDER_KUBERNETES_KUBECONFIG", ""),
         kubernetes_local_domain="localhost",
-        kubernetes_readiness_timeout_seconds=180,
+        kubernetes_readiness_timeout_seconds=readiness_timeout_seconds,
         build_log_dir=str(temp_dir / "logs"),
         secret_keys="",
     )
@@ -146,7 +205,11 @@ async def _verify_imported_release(temp_dir: Path, suffix: str) -> None:
         )
         if settings.kubernetes_s3_backup_configured:
             summary = await _assert_database_restore_from_backup(
-                api, namespace, suffix, kubeconfig=settings.kubernetes_kubeconfig
+                api,
+                namespace,
+                suffix,
+                kubeconfig=settings.kubernetes_kubeconfig,
+                wait_seconds=readiness_timeout_seconds,
             )
             _step(
                 "CNPG point-in-time recovery from the MinIO backup restored the marker "
@@ -1074,6 +1137,7 @@ async def _assert_database_restore_from_backup(
     *,
     kubeconfig: str,
     recovery_env: tuple[dict[str, str], ...] = (),
+    wait_seconds: int = DEFAULT_TIMEOUT_SECONDS,
 ) -> str:
     """Recover a scratch CNPG cluster from MinIO to a point in time.
 
@@ -1124,7 +1188,7 @@ async def _assert_database_restore_from_backup(
     )
     await api.apply_cloudnative_postgres_backup(namespace, backup)
     if not await api.wait_cloudnative_postgres_backup(
-        namespace, backup, timeout_seconds=180, poll_seconds=2
+        namespace, backup, timeout_seconds=wait_seconds, poll_seconds=2
     ):
         raise RuntimeError("restore drill base backup did not complete")
     await _psql(
@@ -1197,7 +1261,7 @@ async def _assert_database_restore_from_backup(
             ),
         )
         started = time.monotonic()
-        deadline = started + 300
+        deadline = started + max(300, wait_seconds)
         phase = ""
         while time.monotonic() < deadline:
             restored = await api.custom.get_namespaced_custom_object(

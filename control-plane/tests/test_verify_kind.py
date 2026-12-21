@@ -402,3 +402,32 @@ def test_restore_psql_uses_local_socket_and_optional_kubeconfig() -> None:
 
 async def _async(value):
     return value
+
+
+def test_readiness_timeout_defaults_and_is_overridable_by_env() -> None:
+    verifier = _verifier_module()
+    assert verifier.timeout_seconds({}) == verifier.DEFAULT_TIMEOUT_SECONDS == 300
+    assert verifier.timeout_seconds({verifier.TIMEOUT_ENV: " 900 "}) == 900
+    with pytest.raises(SystemExit, match="whole number"):
+        verifier.timeout_seconds({verifier.TIMEOUT_ENV: "ten minutes"})
+    with pytest.raises(SystemExit, match="at least 30"):
+        verifier.timeout_seconds({verifier.TIMEOUT_ENV: "5"})
+
+
+def test_readiness_timeout_failure_names_host_load_and_the_override() -> None:
+    verifier = _verifier_module()
+    cnpg = RuntimeError(
+        "Managed PostgreSQL cluster postgres did not become ready. "
+        "Verify that the CloudNativePG operator is installed and healthy."
+    )
+    hint = verifier.timeout_hint(cnpg, 300)
+    assert hint is not None
+    assert "host load" in hint
+    assert "300 s" in hint
+    assert f"{verifier.TIMEOUT_ENV}=600 make verify-kind" in hint
+    assert verifier.timeout_hint(TimeoutError(), 300) is not None
+    assert "make verify-kind-gcs" in verifier.timeout_hint(
+        cnpg, 300, command="make verify-kind-gcs"
+    )
+    # A wrong object or a denied request is not explained away as load.
+    assert verifier.timeout_hint(RuntimeError("cross-namespace request was allowed"), 300) is None

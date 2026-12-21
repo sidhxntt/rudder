@@ -1,11 +1,14 @@
 """Service layer for node management.
 """
 
+from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Literal
+from uuid import UUID
 
 from sqlmodel import Session, select
 
-from rudder_cp.models import Deployment, Instance, Node, Service
+from rudder_cp.models import Deployment, GitHubImport, Instance, Node, Service
 from rudder_cp.models.base import DeploymentStatus, InstanceStatus, NodeStatus
 from rudder_cp.schemas.nodes import ContainerState
 
@@ -150,14 +153,145 @@ def _recalculate_allocated_capacity(db: Session, node: Node) -> None:
     db.add(node)
 
 
-def get_all_nodes_with_instances(db: Session) -> list[tuple[Node, list[Instance]]]:
-    """Retrieve all nodes with their instances."""
+NodeRole = Literal["workload_host", "local_agent", "accounting_only"]
+EffectiveNodeStatus = Literal["healthy", "stale", "unreachable", "draining"]
+
+# An instance is *current* only while it can still be serving: a non-terminal
+# status on a release that is live or being deployed. Rows of superseded or
+# failed releases, and stopped or unreachable rows, are history.
+_CURRENT_INSTANCE_STATUSES = frozenset(
+    {
+        InstanceStatus.STARTING,
+        InstanceStatus.HEALTHY,
+        InstanceStatus.UNHEALTHY,
+        InstanceStatus.DRAINING,
+    }
+)
+_CURRENT_DEPLOYMENT_STATUSES = frozenset({DeploymentStatus.LIVE, DeploymentStatus.DEPLOYING})
+
+
+@dataclass(frozen=True)
+class NodeView:
+    """A node as the fleet API reports it: stored row plus computed truth.
+
+    Nothing here is written back. ``effective_status`` and the instance counts
+    are derived on every read from the heartbeat age, the active runtime, and
+    deployment state, so stale rows never need a destructive migration.
+    """
+
+    node: Node
+    role: NodeRole
+    effective_status: EffectiveNodeStatus
+    heartbeat_age_seconds: int | None
+    stale_after_seconds: int
+    current_instances: list[Instance]
+    healthy_instance_count: int
+    historical_instance_count: int
+
+
+def _as_utc(value: datetime) -> datetime:
+    # SQLite returns naive datetimes for timezone-aware columns.
+    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+
+
+def _node_role(node: Node, runtime: str) -> NodeRole:
+    if isinstance(node.reported_state, dict) and node.reported_state.get("accounting_only") is True:
+        return "accounting_only"
+    # Under the Kubernetes runtime, workloads run as Pods scheduled by the
+    # cluster. A registered Docker agent is only the local host agent; on Kind
+    # its row also anchors Instance accounting for those Pods.
+    return "local_agent" if runtime == "kubernetes" else "workload_host"
+
+
+def _effective_status(
+    node: Node, *, role: NodeRole, age_seconds: int | None, stale_after_seconds: int
+) -> EffectiveNodeStatus:
+    if node.status is not NodeStatus.HEALTHY:
+        return node.status.value  # type: ignore[return-value]
+    if role == "accounting_only":
+        # A virtual accounting row never heartbeats; Kubernetes owns liveness.
+        return "healthy"
+    if age_seconds is None or age_seconds > stale_after_seconds:
+        return "stale"
+    return "healthy"
+
+
+def fleet_view(
+    db: Session,
+    *,
+    runtime: str,
+    stale_after_seconds: int,
+    now: datetime | None = None,
+) -> list[NodeView]:
+    """Every node with computed liveness and only its current instances.
+
+    Definitions (also documented in docs/architecture.md, "Fleet status"):
+
+    * ``stale``: the stored status is healthy but the last heartbeat is older
+      than ``stale_after_seconds`` or never arrived. A stale node is never
+      reported healthy.
+    * current instance: status starting, healthy, unhealthy or draining, on a
+      live or deploying release. Under the Kubernetes runtime the release must
+      also belong to a GitHub-imported service graph, the only thing that
+      runtime deploys; Docker-era rows left on an agent are history.
+    * healthy instance count: current instances reporting healthy. On a Docker
+      workload host that is not effectively healthy it is 0, because nothing
+      has confirmed those containers since the heartbeats stopped.
+    """
+    current_time = now or datetime.now(UTC)
     nodes = db.exec(select(Node).order_by(Node.hostname)).all()
-    instances = db.exec(select(Instance)).all()
+    rows = db.exec(
+        select(Instance, Deployment).join(
+            Deployment, Deployment.id == Instance.deployment_id  # type: ignore[arg-type]
+        )
+    ).all()
+    kubernetes_owners: set[UUID] = (
+        set(db.exec(select(GitHubImport.app_service_id)).all())
+        if runtime == "kubernetes"
+        else set()
+    )
 
-    # Group instances by node_id
-    instances_by_node_id = {}
-    for instance in instances:
-        instances_by_node_id.setdefault(instance.node_id, []).append(instance)
+    by_node: dict[UUID, list[tuple[Instance, Deployment]]] = {}
+    for instance, deployment in rows:
+        by_node.setdefault(instance.node_id, []).append((instance, deployment))
 
-    return [(node, instances_by_node_id.get(node.id, [])) for node in nodes]
+    views: list[NodeView] = []
+    for node in nodes:
+        role = _node_role(node, runtime)
+        age = (
+            max(0, int((current_time - _as_utc(node.last_heartbeat_at)).total_seconds()))
+            if node.last_heartbeat_at is not None
+            else None
+        )
+        effective = _effective_status(
+            node, role=role, age_seconds=age, stale_after_seconds=stale_after_seconds
+        )
+        current: list[Instance] = []
+        historical = 0
+        for instance, deployment in by_node.get(node.id, []):
+            is_current = (
+                instance.status in _CURRENT_INSTANCE_STATUSES
+                and deployment.status in _CURRENT_DEPLOYMENT_STATUSES
+                and (runtime != "kubernetes" or deployment.service_id in kubernetes_owners)
+            )
+            if is_current:
+                current.append(instance)
+            else:
+                historical += 1
+        healthy = sum(1 for instance in current if instance.status is InstanceStatus.HEALTHY)
+        if role == "workload_host" and effective != "healthy":
+            healthy = 0
+        views.append(
+            NodeView(
+                node=node,
+                role=role,
+                effective_status=effective,
+                heartbeat_age_seconds=age,
+                stale_after_seconds=stale_after_seconds,
+                current_instances=current,
+                healthy_instance_count=healthy,
+                historical_instance_count=historical,
+            )
+        )
+    return views
+

@@ -128,7 +128,12 @@ memory samples, and deployment history. It offers durable operation requests
 for actions such as scale, resources, rollout, rollback, scheduled and one-off
 jobs, backup, and observability configuration. There is no restart
 operation. Operations are executed by the control plane/reconciler, not by
-a browser making privileged infrastructure calls.
+a browser making privileged infrastructure calls. A request the active runtime
+would never apply is refused with `422` and its reason, and the dashboard
+disables that control and shows the same reason: on the Docker runtime only
+restoring a release takes effect, and on Kubernetes only services from a GitHub
+import are operated (see
+[Architecture: observability and operations](architecture.md#observability-and-operations)).
 
 Runtime logs are readable in both clients. The web's service panel has a
 **Runtime logs** tab beside **Build logs**: while the service has a running

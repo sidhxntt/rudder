@@ -81,11 +81,29 @@ export interface Project {
 }
 
 /** `GET /nodes` → NodeReadWithInstances. */
+/** Computed on every read: `stale` means no heartbeat within `stale_after_seconds`. */
+export type EffectiveNodeStatus = NodeStatus | "stale";
+
+/**
+ * What a node is for under the active runtime.
+ * - `workload_host`: a Docker agent that runs workloads (Docker runtime).
+ * - `local_agent`: a Docker agent while the Kubernetes runtime is active.
+ *   Workloads run as Pods the cluster schedules; on Kind its row only anchors
+ *   instance accounting for those Pods.
+ * - `accounting_only`: a virtual row for a managed cluster (GKE, EKS, AKS).
+ */
+export type NodeRole = "workload_host" | "local_agent" | "accounting_only";
+
 export interface Node {
   id: string;
   hostname: string;
   ip_address: string;
+  /** The stored value. Use `effective_status` for display. */
   status: NodeStatus;
+  effective_status: EffectiveNodeStatus;
+  role: NodeRole;
+  heartbeat_age_seconds: number | null;
+  stale_after_seconds: number;
   cpu_total: number;
   memory_total_mb: number;
   cpu_allocated: number;
@@ -93,7 +111,12 @@ export interface Node {
   last_heartbeat_at: string | null;
   created_at: string;
   reported_state: Record<string, unknown> | null;
+  /** Current instances only: non-terminal, on a live or deploying release. */
   instances: Instance[];
+  current_instance_count: number;
+  healthy_instance_count: number;
+  /** Rows kept for history that are not running anything now. */
+  historical_instance_count: number;
 }
 
 export interface Environment {
@@ -376,9 +399,26 @@ export interface ServiceOperationsEnvelope {
   etag: string | null;
 }
 
+/** Keys of `ServiceOperationCapabilities.unavailable_reasons`. */
+export type OperationCapabilityName =
+  | "operations"
+  | "rollback"
+  | "jobs"
+  | "backup"
+  | "restore"
+  | "read_replicas"
+  | "storage_expansion";
+
 export interface ServiceOperationCapabilities {
   database_engine: string | null;
   data_role: string | null;
+  /**
+   * False when the active runtime would never apply scale, resources,
+   * autoscaling, placement, rollout or observability intent for this service.
+   */
+  operations_available?: boolean;
+  /** Restoring an immutable release through the operations API. */
+  rollback_available?: boolean;
   job_commands_available: boolean;
   /** Only true when the control plane can expand this service's PVC safely. */
   storage_expansion_available?: boolean;
@@ -390,6 +430,8 @@ export interface ServiceOperationCapabilities {
   restore_available?: boolean;
   /** Only true when the configured primary supports managed SQL replicas. */
   read_replicas_available?: boolean;
+  /** Why each control that is off is off, in words the dashboard can show. */
+  unavailable_reasons?: Partial<Record<OperationCapabilityName, string>>;
 }
 
 export interface ServiceOperationsState {

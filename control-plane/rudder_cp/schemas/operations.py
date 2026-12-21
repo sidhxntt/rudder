@@ -338,6 +338,14 @@ class ServiceOperationCapabilitiesRead(BaseModel):
 
     database_engine: str | None = None
     data_role: str | None = None
+    # False when the active runtime would never reconcile scale, resources,
+    # autoscaling, placement, rollout or observability intent for this
+    # service: the Docker runtime, or a service that is not part of a
+    # GitHub-imported graph on Kubernetes.
+    operations_available: bool = False
+    # Restoring an immutable release through the operations API.
+    rollback_available: bool = False
+    # Approved one-off/scheduled commands exist and the runtime runs them.
     job_commands_available: bool = False
     # These are deliberately server-authored feature flags. A managed
     # database alone does not guarantee that its active runtime has a safe
@@ -350,6 +358,11 @@ class ServiceOperationCapabilitiesRead(BaseModel):
     backup_available: bool = False
     restore_available: bool = False
     read_replicas_available: bool = False
+    # For every flag above that is false because of the runtime, the service
+    # or a missing operator/target: why, in words a dashboard can show. Keys:
+    # operations, rollback, jobs, backup, restore, read_replicas,
+    # storage_expansion.
+    unavailable_reasons: dict[str, str] = Field(default_factory=dict)
 
 
 class ServiceOperationsEnvelope(ServiceOperationsStateRead):

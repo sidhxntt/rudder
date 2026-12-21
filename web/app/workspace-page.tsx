@@ -7,6 +7,7 @@ import { useEffect } from "react";
 import { useNodes, useProjects } from "@/lib/queries";
 import { useSession } from "@/lib/session";
 import { shortAgo } from "@/lib/status";
+import type { Node } from "@/lib/types";
 
 import { CreateProjectDialog } from "./create-project-dialog";
 import { RuntimeBadge } from "./runtime-badge";
@@ -36,6 +37,37 @@ function SignalDot({ healthy }: { healthy: boolean }) {
   return <span aria-hidden="true" className={`h-2 w-2 rounded-full ${healthy ? "bg-status-live" : "bg-status-failed"}`} />;
 }
 
+const nodeStatusTone: Record<Node["effective_status"], { text: string; dot: string }> = {
+  healthy: { text: "text-status-live", dot: "bg-status-live" },
+  stale: { text: "text-status-building", dot: "bg-status-building" },
+  unreachable: { text: "text-status-failed", dot: "bg-status-failed" },
+  draining: { text: "text-status-building", dot: "bg-status-building" },
+};
+
+/** What this node is for under the active runtime, in one line. */
+const nodeRoleNote: Record<Node["role"], string | null> = {
+  workload_host: null,
+  local_agent:
+    "Local Docker agent. Workloads run as Pods in the Kubernetes cluster, not on this host; on Kind this row only records instance accounting for them.",
+  accounting_only: "Accounting record for the managed Kubernetes cluster, not a host. Kubernetes owns Pod health.",
+};
+
+function heartbeatText(node: Node): string {
+  if (!node.last_heartbeat_at) return "No heartbeat received";
+  const last = `Last heartbeat ${shortAgo(node.last_heartbeat_at)}`;
+  return node.effective_status === "stale"
+    ? `${last} · stale after ${node.stale_after_seconds}s without one`
+    : last;
+}
+
+function instanceText(node: Node): string {
+  const noun = node.role === "workload_host" ? "instances" : "Kubernetes instances";
+  const current = `${node.healthy_instance_count}/${node.current_instance_count} ${noun} healthy`;
+  return node.historical_instance_count > 0
+    ? `${current} · ${node.historical_instance_count} past not counted`
+    : current;
+}
+
 /** The signed-in landing surface: current work, runtime signal, and the next deploy. */
 export default function WorkspacePage() {
   const router = useRouter();
@@ -47,7 +79,10 @@ export default function WorkspacePage() {
     (left, right) => new Date(right.created_at).getTime() - new Date(left.created_at).getTime(),
   );
   const nodeList = nodes.data ?? [];
-  const healthyNodeCount = nodeList.filter((node) => node.status === "healthy").length;
+  // effective_status is computed by the API: a node whose heartbeat is older
+  // than its stale threshold is "stale", never "healthy".
+  const healthyNodeCount = nodeList.filter((node) => node.effective_status === "healthy").length;
+  const kubernetesFleet = nodeList.some((node) => node.role !== "workload_host");
   const userName = session.state.status === "authenticated"
     ? session.state.user.github_login ?? session.state.user.email.split("@")[0]
     : "there";
@@ -225,7 +260,11 @@ export default function WorkspacePage() {
           <div className="flex items-end justify-between gap-lg border-b border-hairline pb-md">
             <div>
               <h2 id="fleet-title" className="text-heading-lg text-ink">Fleet</h2>
-              <p className="mt-xxs text-caption text-ink-mute">Hosts registered to run your applications.</p>
+              <p className="mt-xxs text-caption text-ink-mute">
+                {kubernetesFleet
+                  ? "Agents registered with this control plane. Workloads run as Pods in the Kubernetes cluster."
+                  : "Hosts registered to run your applications."}
+              </p>
             </div>
             {nodes.isSuccess ? <span className="font-mono text-micro text-ink-faint">{nodeList.length} total</span> : null}
           </div>
@@ -240,21 +279,28 @@ export default function WorkspacePage() {
           {nodes.isSuccess && nodeList.length > 0 ? (
             <ul className="divide-y divide-hairline">
               {nodeList.map((node) => {
-                const healthyInstances = node.instances.filter((instance) => instance.status === "healthy").length;
+                const tone = nodeStatusTone[node.effective_status] ?? nodeStatusTone.unreachable;
+                const roleNote = nodeRoleNote[node.role];
                 return (
                   <li key={node.id} className="grid gap-sm py-lg sm:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_auto] sm:items-center sm:gap-lg">
                     <div className="min-w-0">
                       <p className="truncate text-button text-ink">{node.hostname}</p>
                       <p className="mt-xxs font-mono text-micro text-ink-faint">{node.ip_address}</p>
+                      {roleNote ? <p className="mt-xxs text-micro text-ink-mute">{roleNote}</p> : null}
                     </div>
                     <p className="text-caption text-ink-mute">
-                      {node.last_heartbeat_at ? `Last heartbeat ${shortAgo(node.last_heartbeat_at)}` : "Awaiting first heartbeat"}
+                      {node.role === "accounting_only" ? "Does not heartbeat" : heartbeatText(node)}
                     </p>
                     <div className="flex items-center gap-md sm:justify-end">
-                      <span className={`inline-flex items-center gap-xs font-mono text-micro ${node.status === "healthy" ? "text-status-live" : "text-status-failed"}`}>
-                        <SignalDot healthy={node.status === "healthy"} />{node.status}
-                      </span>
-                      <span className="font-mono text-micro text-ink-faint">{healthyInstances}/{node.instances.length} instances</span>
+                      {node.role === "accounting_only" ? (
+                        <span className="font-mono text-micro text-ink-faint">accounting only</span>
+                      ) : (
+                        <span className={`inline-flex items-center gap-xs font-mono text-micro ${tone.text}`}>
+                          <span aria-hidden="true" className={`h-2 w-2 rounded-full ${tone.dot}`} />
+                          {node.effective_status}
+                        </span>
+                      )}
+                      <span className="font-mono text-micro text-ink-faint">{instanceText(node)}</span>
                     </div>
                   </li>
                 );

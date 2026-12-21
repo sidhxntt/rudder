@@ -22,6 +22,7 @@ from rudder_cp.services.imports import app_dependency_state
 from rudder_cp.services.metrics import collect_runtime_metrics, compact_runtime_metrics
 from rudder_cp.services.monitor import reconcile_instances
 from rudder_cp.services.operation_dispatch import (
+    fail_unreconcilable_operations,
     queue_pending_operation_reconciliations,
     reconcile_pending_rollbacks,
 )
@@ -151,6 +152,7 @@ async def tick(
         # select work, and restore requested immutable releases directly.  No
         # path here imports the build service or checks out a repository.
         await reconcile_pending_rollbacks(session, settings=settings)
+        fail_unreconcilable_operations(session, settings=settings)
         queue_pending_operation_reconciliations(session)
         queued = session.exec(
             select(Deployment)

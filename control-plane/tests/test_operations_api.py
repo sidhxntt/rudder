@@ -25,6 +25,8 @@ from rudder_cp.models import (
     Deployment,
     DeploymentStatus,
     Environment,
+    GitHubImport,
+    GitHubImportService,
     OperationKind,
     Project,
     Service,
@@ -116,6 +118,31 @@ def seed_fixture(engine: Engine) -> dict[str, str]:
             )
         )
         session.commit()
+        # The Kubernetes runtime reconciles operations only for services of a
+        # GitHub-imported graph, so the default fixture is one.
+        imported = GitHubImport(
+            installation_id=1,
+            repository="owner/operations",
+            branch="main",
+            compose_source="generated",
+            compose_manifest="services: {}\n",
+            compose_project_name="operations-api-test",
+            project_id=project.id,
+            app_service_id=app.id,
+        )
+        session.add(imported)
+        session.commit()
+        session.add_all(
+            GitHubImportService(
+                github_import_id=imported.id,
+                service_id=service.id,
+                compose_service=service.name,
+                role="app" if service is app else "database",
+                is_public=service is app,
+            )
+            for service in (app, primary, replica)
+        )
+        session.commit()
         return {
             "token": issue_token(user.id).token,
             "intruder_token": issue_token(intruder.id).token,
@@ -128,6 +155,8 @@ def seed_fixture(engine: Engine) -> dict[str, str]:
 @pytest.fixture(name="client")
 def client_fixture(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
     monkeypatch.setenv("RUDDER_JWT_SECRET", "operations-api-test-secret")
+    # Operations are reconciled only by the Kubernetes runtime.
+    monkeypatch.setenv("RUDDER_RUNTIME", "kubernetes")
     get_settings.cache_clear()
 
     app = FastAPI()
@@ -148,6 +177,20 @@ def client_fixture(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> Iterator[
             yield test_client
     finally:
         get_settings.cache_clear()
+
+
+def add_to_import(session: Session, service: Service) -> None:
+    """Map a test-created service into the seeded GitHub import graph."""
+    imported = session.exec(sa.select(GitHubImport)).scalars().one()
+    session.add(
+        GitHubImportService(
+            github_import_id=imported.id,
+            service_id=service.id,
+            compose_service=service.name,
+            role="app" if service.kind is ServiceKind.APP else "database",
+        )
+    )
+    session.commit()
 
 
 def headers(seed: dict[str, str], key: str = "request-1") -> dict[str, str]:
@@ -631,9 +674,15 @@ def test_operations_envelope_exposes_only_safe_server_managed_capabilities(
 
     assert app_response.status_code == 200, app_response.text
     assert database_response.status_code == 200, database_response.text
-    assert app_response.json()["capabilities"] == {
+    app_capabilities = app_response.json()["capabilities"]
+    database_capabilities = database_response.json()["capabilities"]
+    app_reasons = app_capabilities.pop("unavailable_reasons")
+    database_reasons = database_capabilities.pop("unavailable_reasons")
+    assert app_capabilities == {
         "database_engine": None,
         "data_role": None,
+        "operations_available": True,
+        "rollback_available": True,
         "job_commands_available": True,
         "storage_expansion_available": False,
         "backup_restore_available": False,
@@ -641,9 +690,11 @@ def test_operations_envelope_exposes_only_safe_server_managed_capabilities(
         "restore_available": False,
         "read_replicas_available": False,
     }
-    assert database_response.json()["capabilities"] == {
+    assert database_capabilities == {
         "database_engine": "postgres",
         "data_role": "primary",
+        "operations_available": True,
+        "rollback_available": False,
         "job_commands_available": False,
         # A managed database is not enough. These actions stay hidden until
         # the active runtime has a real operator/backend for them.
@@ -653,6 +704,18 @@ def test_operations_envelope_exposes_only_safe_server_managed_capabilities(
         "restore_available": False,
         "read_replicas_available": False,
     }
+    # Every control that is off says why.
+    assert set(app_reasons) == {"backup", "restore", "read_replicas", "storage_expansion"}
+    assert set(database_reasons) == {
+        "rollback",
+        "jobs",
+        "backup",
+        "restore",
+        "read_replicas",
+        "storage_expansion",
+    }
+    assert "CloudNativePG" in database_reasons["backup"]
+    assert "recovery-cluster cutover" in database_reasons["restore"]
     assert "allowed_job_commands" not in app_response.json()["capabilities"]
 
 
@@ -930,6 +993,7 @@ def test_manual_scale_and_autoscaling_are_mutually_exclusive_on_typed_endpoints(
         second = Service(environment_id=environment_id, name="worker", kind=ServiceKind.APP)
         session.add(second)
         session.commit()
+        add_to_import(session, second)
         second_id = str(second.id)
     hpa = client.post(
         f"/services/{second_id}/operations/autoscaling",
@@ -1008,6 +1072,9 @@ def test_user_writable_build_config_cannot_grant_privileged_operation_capabiliti
         )
         session.add_all((untrusted_app, untrusted_database))
         session.commit()
+        # Imported, so the refusals below are about capabilities, not runtime.
+        add_to_import(session, untrusted_app)
+        add_to_import(session, untrusted_database)
         app_id = str(untrusted_app.id)
         database_id = str(untrusted_database.id)
 
@@ -1077,6 +1144,7 @@ def test_sql_data_operations_use_persisted_engine_metadata(
             )
         )
         session.commit()
+        add_to_import(session, data_service)
         service_id = str(data_service.id)
     response = client.post(
         f"/services/{service_id}/operations/data/read-replicas",
@@ -1315,3 +1383,165 @@ def test_concurrent_initial_state_reads_create_one_row_without_errors(tmp_path: 
         assert count == 1
     finally:
         engine.dispose()
+
+
+def _catalog_postgres_with_backups(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch, seed: dict[str, str]
+) -> None:
+    with Session(engine) as session:
+        capability = session.exec(
+            sa.select(ServiceManagedCapabilities).where(
+                ServiceManagedCapabilities.service_id == UUID(seed["primary"])
+            )
+        ).scalar_one()
+        capability.source = "catalog"
+        session.add(capability)
+        session.commit()
+    monkeypatch.setenv("RUDDER_KUBERNETES_POSTGRES_OPERATOR", "cloudnativepg")
+    monkeypatch.setenv("RUDDER_KUBERNETES_BACKUP_S3_ENDPOINT", "http://minio:9000")
+    monkeypatch.setenv("RUDDER_KUBERNETES_BACKUP_S3_BUCKET", "rudder-backups")
+    monkeypatch.setenv("RUDDER_KUBERNETES_BACKUP_S3_ACCESS_KEY", "minio")
+    monkeypatch.setenv("RUDDER_KUBERNETES_BACKUP_S3_SECRET_KEY", "test-secret")
+    get_settings.cache_clear()
+
+
+def _remove_from_import(engine: Engine, service_id: str) -> None:
+    with Session(engine) as session:
+        session.execute(
+            sa.delete(GitHubImportService).where(
+                GitHubImportService.service_id == UUID(service_id)
+            )
+        )
+        session.commit()
+
+
+def test_backup_is_not_advertised_or_accepted_for_a_service_outside_an_import(
+    client: TestClient, engine: Engine, seed: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regression: Kind advertised backup, accepted it with 202, and it stayed pending.
+
+    The Kubernetes runtime reconciles operations only for GitHub-imported
+    graphs, so a catalog Postgres outside one must neither offer nor accept a
+    backup, even with CloudNativePG and a backup target configured.
+    """
+    _catalog_postgres_with_backups(engine, monkeypatch, seed)
+    _remove_from_import(engine, seed["primary"])
+
+    envelope = client.get(
+        f"/services/{seed['primary']}/operations?format=envelope", headers=headers(seed)
+    )
+    assert envelope.status_code == 200, envelope.text
+    capabilities = envelope.json()["capabilities"]
+    for flag in (
+        "operations_available",
+        "backup_available",
+        "read_replicas_available",
+        "storage_expansion_available",
+    ):
+        assert capabilities[flag] is False, flag
+    assert "GitHub import" in capabilities["unavailable_reasons"]["backup"]
+    assert "GitHub import" in capabilities["unavailable_reasons"]["operations"]
+
+    for path, body in (
+        ("/operations/data/backups", {"retention_days": 7}),
+        ("/operations/data/read-replicas", {"replicas": 1}),
+        ("/operations/data/storage", {"current_size_mb": 1024, "requested_size_mb": 2048}),
+        ("/operations/scale", {"replicas": 1}),
+        ("/operations/resources", {"cpu_limit": "1"}),
+        ("/operations/observability", {"prometheus": True}),
+    ):
+        response = client.post(
+            f"/services/{seed['primary']}{path}", headers=headers(seed, path), json=body
+        )
+        assert response.status_code == 422, (path, response.text)
+        assert "GitHub import" in response.json()["message"], path
+        assert response.json()["details"]["runtime"] == "kubernetes"
+
+    patched = client.patch(
+        f"/services/{seed['primary']}/operations",
+        headers={"Authorization": f"Bearer {seed['token']}", "If-Match": '"0"'},
+        json={"storage": {"current_size_mb": 1024, "requested_size_mb": 2048}},
+    )
+    assert patched.status_code == 422, patched.text
+
+    history = client.get(f"/services/{seed['primary']}/operations", headers=headers(seed))
+    assert history.json() == []
+
+
+def test_docker_runtime_refuses_every_operation_except_release_restore(
+    client: TestClient, engine: Engine, seed: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Docker never applies operation intent; accepting it left rows pending forever."""
+    monkeypatch.setenv("RUDDER_RUNTIME", "docker")
+    get_settings.cache_clear()
+
+    envelope = client.get(
+        f"/services/{seed['app']}/operations?format=envelope", headers=headers(seed)
+    )
+    capabilities = envelope.json()["capabilities"]
+    assert capabilities["operations_available"] is False
+    assert capabilities["job_commands_available"] is False
+    assert capabilities["rollback_available"] is True
+    assert "Docker runtime" in capabilities["unavailable_reasons"]["operations"]
+    assert "Docker runtime" in capabilities["unavailable_reasons"]["jobs"]
+
+    for path, body in (
+        ("/operations/scale", {"replicas": 2}),
+        ("/operations/resources", {"cpu_limit": "1"}),
+        ("/operations/autoscaling", {"min_replicas": 1, "max_replicas": 3}),
+        ("/operations/placement", {"topology_spread": True}),
+        ("/operations/rollout", {"strategy": "rolling"}),
+        ("/operations/observability", {"prometheus": True}),
+        ("/operations/jobs/run", {"command": ["python", "cleanup.py"]}),
+        ("/operations/schedules", {"cron": "0 * * * *", "command": ["python", "cleanup.py"]}),
+    ):
+        response = client.post(
+            f"/services/{seed['app']}{path}", headers=headers(seed, path), json=body
+        )
+        assert response.status_code == 422, (path, response.text)
+        assert "Docker runtime" in response.json()["message"], path
+
+    backup = client.post(
+        f"/services/{seed['primary']}/operations/data/backups",
+        headers=headers(seed, "docker-backup"),
+        json={"retention_days": 7},
+    )
+    assert backup.status_code == 422, backup.text
+    assert "Docker runtime" in backup.json()["message"]
+
+
+def test_rollback_on_kubernetes_requires_an_imported_service(
+    client: TestClient, engine: Engine, seed: dict[str, str]
+) -> None:
+    """Without an import mapping the Kubernetes restore moves no traffic."""
+    with Session(engine) as session:
+        deployment = Deployment(
+            service_id=UUID(seed["app"]),
+            status=DeploymentStatus.SUPERSEDED,
+            image_tag="registry.local/api:immutable",
+        )
+        session.add(deployment)
+        session.commit()
+        deployment_id = str(deployment.id)
+    _remove_from_import(engine, seed["app"])
+
+    response = client.post(
+        f"/services/{seed['app']}/operations/rollback",
+        headers=headers(seed, "rollback-outside-import"),
+        json={"deployment_id": deployment_id},
+    )
+    assert response.status_code == 422, response.text
+    assert "GitHub import" in response.json()["message"]
+
+
+def test_refusals_still_hide_other_users_services(
+    client: TestClient, seed: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("RUDDER_RUNTIME", "docker")
+    get_settings.cache_clear()
+    response = client.post(
+        f"/services/{seed['app']}/operations/scale",
+        headers={"Authorization": f"Bearer {seed['intruder_token']}", "Idempotency-Key": "x"},
+        json={"replicas": 2},
+    )
+    assert response.status_code == 404, response.text

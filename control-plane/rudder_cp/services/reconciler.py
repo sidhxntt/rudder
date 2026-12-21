@@ -51,7 +51,13 @@ async def reconcile_state(
     - Deletes containers that are on a node but not in the database.
     """
     kubernetes_release_owners = _kubernetes_release_owners(db, settings)
-    await _reconcile_unresponsive_nodes(db, kubernetes_release_owners)
+    await _reconcile_unresponsive_nodes(
+        db,
+        kubernetes_release_owners,
+        stale_after_seconds=(
+            settings.node_heartbeat_stale_seconds if settings is not None else 30
+        ),
+    )
     await _reconcile_running_instances(db, agent_client, kubernetes_release_owners)
     _queue_replacements_for_lost_instances(db, kubernetes_release_owners)
 
@@ -61,11 +67,14 @@ async def reconcile_state(
 
 
 async def _reconcile_unresponsive_nodes(
-    db: Session, kubernetes_release_owners: set[UUID]
+    db: Session, kubernetes_release_owners: set[UUID], *, stale_after_seconds: int = 30
 ) -> None:
-    """Finds nodes that have missed their heartbeat and marks them UNREACHABLE."""
-    # TODO: Make threshold configurable
-    unresponsive_threshold = datetime.now(UTC) - timedelta(seconds=30)
+    """Finds nodes that have missed their heartbeat and marks them UNREACHABLE.
+
+    The threshold is ``RUDDER_NODE_HEARTBEAT_STALE_SECONDS``, the same one
+    ``GET /nodes`` uses to report a node as stale.
+    """
+    unresponsive_threshold = datetime.now(UTC) - timedelta(seconds=stale_after_seconds)
     unresponsive_nodes_stmt = select(Node).where(
         Node.status == NodeStatus.HEALTHY,
         Node.last_heartbeat_at < unresponsive_threshold,

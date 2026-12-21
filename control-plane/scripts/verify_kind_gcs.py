@@ -96,6 +96,17 @@ def _list_objects(emulator_url: str, prefix: str) -> list[tuple[str, int]]:
 
 
 async def main() -> None:
+    seconds = verify_kind.timeout_seconds()
+    try:
+        await _verify_gcs_drill(seconds)
+    except Exception as exc:
+        hint = verify_kind.timeout_hint(exc, seconds, command="make verify-kind-gcs")
+        if hint is None:
+            raise
+        raise RuntimeError(f"{exc}\n{hint}") from exc
+
+
+async def _verify_gcs_drill(wait_seconds: int) -> None:
     emulator_host = os.environ["RUDDER_KIND_GCS_EMULATOR_HOST"]
     emulator_url = os.environ["RUDDER_KIND_GCS_EMULATOR_URL"].rstrip("/")
     suffix = uuid.uuid4().hex[:8]
@@ -149,7 +160,7 @@ async def main() -> None:
         )
         await api.apply_cloudnative_postgres(namespace, spec)
         await api.wait_cloudnative_postgres_ready(
-            namespace, spec, timeout_seconds=300, poll_seconds=3
+            namespace, spec, timeout_seconds=wait_seconds, poll_seconds=3
         )
         cluster = await api.custom.get_namespaced_custom_object(
             group="postgresql.cnpg.io",
@@ -183,6 +194,7 @@ async def main() -> None:
             suffix,
             kubeconfig=settings.kubernetes_kubeconfig,
             recovery_env=(emulator_env,),
+            wait_seconds=wait_seconds,
         )
         prefix = f"rudder/{namespace}/postgres/postgres/"
         objects = await asyncio.to_thread(_list_objects, emulator_url, prefix)
