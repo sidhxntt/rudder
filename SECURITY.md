@@ -49,5 +49,6 @@ the one on their own personal account (matched by immutable GitHub user ID),
 and organization installations are admin-only. This is access scoping inside
 one self-hosted install, not tenant isolation. Treat imported source,
 Compose input, AI prompts, logs, and webhook content as untrusted data. See
-the [GitHub Wiki](https://github.com/sidhxntt/rudder/wiki) for architecture and
-operational boundaries.
+[the architecture guide](docs/architecture.md#network-and-security-boundaries)
+(also rendered to the GitHub Wiki) for architecture and operational
+boundaries.

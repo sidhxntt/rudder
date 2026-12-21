@@ -39,8 +39,9 @@ heartbeat/intent generations to fence delayed reports.
 
 ### Failure policy
 
-After 30 seconds without a heartbeat, the node and its instances are marked
-unreachable. Rudder never commands an unreachable host. It automatically
+After 30 seconds without a heartbeat (`RUDDER_NODE_HEARTBEAT_STALE_SECONDS`,
+configurable since #166), the node and its instances are marked unreachable,
+and `GET /nodes` reports the node as `stale` rather than healthy. Rudder never commands an unreachable host. It automatically
 replaces only stateless services (no `Volume` records); stateful workloads stay
 unavailable until an operator fences/restores them. On return, only
 Rudder-labelled orphan containers can be removed. This explicitly favours data

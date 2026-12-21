@@ -98,18 +98,22 @@ comparable.
 | `deployment ID` | `GET /deployments/{id}` | One deployment's status and error message. |
 | `history`, `rollback DEPLOYMENT_ID` | deployment history and instant rollback | Rollback repoints traffic to a prior healthy immutable release; nothing is rebuilt. |
 | `logs [--build\|--runtime] [--follow]` | build-log and runtime-log SSE streams | `--json` emits one JSON record per line. The stream's end marker is not printed as a log line. |
-| `status`, `metrics [--window 1h\|24h\|7d]`, `node list` | services, deployments, instances, metrics, nodes | `status` shows the latest release and healthy release containers per service, under a `Runtime · <target> · <status>` row from `GET /platform/runtime` (for example `Runtime · Kind · Verified locally`). An older control plane without that endpoint answers 404 and the row is omitted. `--json` still prints only the service rows. |
+| `status`, `metrics [--window 1h\|24h\|7d]`, `node list` | services, deployments, instances, metrics, nodes | `status` shows, per service, the deployment it is serving (the live one, or the newest when none is live, so after a rollback it is the rolled-back-to release) and its healthy release containers; a newer in-flight or failed deployment is named beside it (`latest 9100cab failed`), and an operations re-release is marked `(operations re-release)`. It prints this under a `Runtime · <target> · <status>` row from `GET /platform/runtime` (for example `Runtime · Kind · Verified locally`). An older control plane without that endpoint answers 404 and the row is omitted. `--json` still prints only the service rows. |
 | `operation list\|update\|request\|delete-schedule` | `/services/{id}/operations...` | See [Operations](#operations). |
-| `import ...` | GitHub import routes | Bare `rudder` offers the same reviewed import as a guided wizard. |
+| `import ...` | GitHub import routes | Bare `rudder` offers the same reviewed import as a guided wizard. It lists only the App installations you may use: the admin sees all of them, a GitHub user only the one on their own personal account (organization installations are admin-only). With none, the wizard explains that rule and prints the install link. |
 | `advisor scan\|accept\|diagnose`, `ask QUESTION` | Advisor and Ask Rudder routes | Read-only. Model wording needs `OPENAI_API_KEY` on the control plane; without it the CLI says so instead of inventing an answer. |
 | `api METHOD PATH [--data JSON]` | any route | Raw escape hatch. |
 
 ### Operations
 
-Operations record durable intent; the control plane's Kubernetes reconciler
-applies it later and writes the observed result, so `operation list` (the
-`format=envelope` view with capabilities and history) is how you see the
-outcome. An accepted request means queued, not applied.
+Operations record durable intent; the control plane applies it later and
+writes the observed result, so `operation list` (the `format=envelope` view
+with capabilities, `unavailable_reasons` and history) is how you see the
+outcome. An accepted request means queued, not applied. A request the active
+runtime would never apply is refused with `422` and its reason instead: on the
+Docker runtime only `rollback` is applied; on Kubernetes every service the
+runtime releases is operated. Backup, read replicas and storage change the
+CloudNativePG cluster in place; the other kinds re-release the live image.
 
 ```bash
 rudder operation request scale --data '{"replicas":2}'

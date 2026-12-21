@@ -1,23 +1,36 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-08-17T00:00:00.000Z",
+  "generatedAt": "2026-12-21T00:00:00.000Z",
   "title": "Design System: Rudder",
   "extensions": {
     "colorMeta": {
-      "accent": { "role": "primary", "displayName": "Release Emerald", "canonical": "#3ecf8e", "tonalRamp": ["#102d21", "#16412e", "#1f6043", "#278259", "#3ecf8e", "#77e8b3", "#b7f5d7", "#ecfff5"] },
-      "surface": { "role": "neutral", "displayName": "Canvas Night", "canonical": "#1c1c1c", "tonalRamp": ["#111111", "#171717", "#1c1c1c", "#202020", "#242424", "#3a3a3a", "#707070", "#ededed"] }
+      "accent": { "role": "primary", "displayName": "Trail Green", "canonical": "#3ecf8e", "tonalRamp": ["#0b2a1c", "#146f47", "#1d8f5d", "#24b47e", "#3ecf8e", "#4ade80", "#9be9c3", "#e3f9ee"] },
+      "action": { "role": "neutral", "displayName": "White Pill", "canonical": "#f6eff3", "tonalRamp": ["#140c12", "#44363f", "#74646e", "#a99da7", "#d4c9d2", "#efe7ea", "#f6eff3", "#ffffff"] },
+      "dusk": { "role": "neutral", "displayName": "Dusk", "canonical": "#140c12", "tonalRamp": ["#0f090d", "#140c12", "#181015", "#1d1519", "#241a20", "#30252c", "#44363f", "#74646e"] },
+      "petal": { "role": "neutral", "displayName": "Petal", "canonical": "#efe7ea", "tonalRamp": ["#1d1519", "#4a3e45", "#66595f", "#a99da7", "#d8cbd1", "#e4d9de", "#efe7ea", "#f6eff3"] },
+      "ink": { "role": "neutral", "displayName": "Warm Ink", "canonical": "#f6eff3", "tonalRamp": ["#44363f", "#74646e", "#8f838d", "#a99da7", "#c0b4be", "#d4c9d2", "#e6dde3", "#f6eff3"] },
+      "status-building": { "role": "neutral", "displayName": "In-development Amber", "canonical": "#f5c400" },
+      "status-failed": { "role": "neutral", "displayName": "Stop-node Rose", "canonical": "#f06b7e" }
     },
     "typographyMeta": {
-      "display": { "displayName": "Deployment Thesis", "purpose": "Landing-page statements and major product moments." },
-      "body": { "displayName": "Operator Body", "purpose": "Clear explanatory copy and console content." },
-      "label": { "displayName": "Runtime Label", "purpose": "Commits, ports, status, and configuration identifiers." }
+      "display": { "displayName": "Dusk Headline", "purpose": "Homepage section headlines and the empty canvas. Fraunces 300, upright, never italic." },
+      "page-title": { "displayName": "Page Title", "purpose": "The one headline that names a console page." },
+      "section-title": { "displayName": "Section / Dialog Title", "purpose": "Section and dialog titles and the selected service; Fraunces 400 at 22px." },
+      "body": { "displayName": "Homepage Body", "purpose": "Reading copy on the homepage." },
+      "console": { "displayName": "Console Body", "purpose": "Interface text at operating density (13px)." },
+      "label": { "displayName": "Label", "purpose": "Uppercase, 0.08em tracking: sidebar captions and overview terms; never a kicker above a headline." },
+      "mono": { "displayName": "Evidence Mono", "purpose": "Commits, image tags, ports, commands, log lines, IDs, timestamps and numerals." }
     },
     "shadows": [
-      { "name": "operator-lift", "value": "0 24px 80px rgba(0,0,0,0.35)", "purpose": "Featured service-graph proof on public pages." },
-      { "name": "console-elev-2", "value": "0 8px 24px rgba(0,0,0,0.5)", "purpose": "Raised console overlays and menus." }
+      { "name": "elev-1", "value": "0 1px 2px rgba(8,2,10,.45), 0 4px 12px -6px rgba(8,2,10,.6)", "purpose": "Nodes and the primary pill." },
+      { "name": "elev-2", "value": "0 16px 40px -18px rgba(8,2,10,.85)", "purpose": "Floating canvas chrome and menus." },
+      { "name": "elev-3", "value": "0 40px 90px -30px rgba(8,2,10,.8)", "purpose": "Dialogs, the assistant, and the hero window." }
     ],
     "motion": [
-      { "name": "action-standard", "value": "200ms ease-out", "purpose": "Primary-action hover and release-state feedback." }
+      { "name": "ease-out", "value": "cubic-bezier(0.16, 1, 0.3, 1)", "purpose": "The one curve; no overshoot or bounce." },
+      { "name": "fast", "value": "140ms", "purpose": "Colour transitions." },
+      { "name": "base", "value": "220ms", "purpose": "Movement." },
+      { "name": "press-scale", "value": "scale(0.97)", "purpose": "Button press, removed under prefers-reduced-motion." }
     ],
     "breakpoints": [
       { "name": "sm", "value": "640px" },
@@ -26,39 +39,80 @@
   },
   "components": [
     {
-      "name": "Primary Action",
+      "name": "Primary Pill",
       "kind": "button",
       "refersTo": "button-primary",
-      "description": "The single emerald action used to start a deploy or confirm a consequential console action.",
-      "html": "<button class=\"ds-btn-primary\">DEPLOY FROM GITHUB</button>",
-      "css": ".ds-btn-primary{height:44px;padding:0 16px;border:1px solid #3ecf8e;border-radius:6px;background:#3ecf8e;color:#171717;font:500 14px Inter,Arial,sans-serif;transition:background-color 150ms ease,transform 200ms ease}.ds-btn-primary:hover{background:#24b47e;transform:translateY(-2px)}.ds-btn-primary:focus-visible{outline:1px solid #3ecf8e;outline-offset:2px}.ds-btn-primary:active{transform:translateY(0)}"
+      "description": "The white pill: one primary action per view (Import from GitHub, Deploy, Create project, Next). Never green.",
+      "html": "<button class=\"ds-btn-primary\">Import from GitHub</button>",
+      "css": ".ds-btn-primary{display:inline-flex;align-items:center;justify-content:center;height:36px;padding:0 16px;border:1px solid transparent;border-radius:9999px;background:#f6eff3;color:#140c12;font:500 13px \"Inter Tight\",\"Helvetica Neue\",Arial,sans-serif;letter-spacing:-0.005em;box-shadow:0 1px 2px rgba(8,2,10,.45),0 4px 12px -6px rgba(8,2,10,.6);transition:background-color 140ms cubic-bezier(0.16,1,0.3,1),transform 220ms cubic-bezier(0.16,1,0.3,1)}.ds-btn-primary:hover{background:#ffffff}.ds-btn-primary:focus-visible{outline:2px solid #f6eff3;outline-offset:2px}.ds-btn-primary:active{transform:scale(0.97)}"
     },
     {
-      "name": "Outline Action",
+      "name": "Smoked Pill",
       "kind": "button",
-      "refersTo": "button-outline",
-      "description": "A quiet secondary control for navigation and alternative actions.",
-      "html": "<button class=\"ds-btn-outline\">RUN LOCALLY</button>",
-      "css": ".ds-btn-outline{height:44px;padding:0 16px;border:1px solid #3a3a3a;border-radius:6px;background:transparent;color:#ededed;font:500 14px Inter,Arial,sans-serif;transition:border-color 150ms ease,color 150ms ease}.ds-btn-outline:hover{border-color:#3ecf8e;color:#ededed}.ds-btn-outline:focus-visible{outline:1px solid #3ecf8e;outline-offset:2px}"
+      "refersTo": "button-secondary",
+      "description": "Secondary action: raised dusk fill, strong hairline, ink text; hover lifts the fill and brightens the edge.",
+      "html": "<button class=\"ds-btn-secondary\">Try again</button>",
+      "css": ".ds-btn-secondary{display:inline-flex;align-items:center;justify-content:center;height:36px;padding:0 16px;border:1px solid #44363f;border-radius:9999px;background:rgba(29,21,25,.72);color:#f6eff3;font:500 13px \"Inter Tight\",\"Helvetica Neue\",Arial,sans-serif;transition:background-color 140ms cubic-bezier(0.16,1,0.3,1),border-color 140ms cubic-bezier(0.16,1,0.3,1),transform 220ms cubic-bezier(0.16,1,0.3,1)}.ds-btn-secondary:hover{background:#1d1519;border-color:#8f838d}.ds-btn-secondary:focus-visible{outline:2px solid #f6eff3;outline-offset:2px}.ds-btn-secondary:active{transform:scale(0.97)}"
     },
     {
-      "name": "Runtime Field",
+      "name": "Destructive Pill",
+      "kind": "button",
+      "refersTo": "button-destructive",
+      "description": "Rose text and edge, rose wash on hover.",
+      "html": "<button class=\"ds-btn-destructive\">Delete service</button>",
+      "css": ".ds-btn-destructive{display:inline-flex;align-items:center;justify-content:center;height:28px;padding:0 12px;border:1px solid rgba(240,107,126,.5);border-radius:9999px;background:transparent;color:#f06b7e;font:500 12px \"Inter Tight\",\"Helvetica Neue\",Arial,sans-serif;transition:background-color 140ms cubic-bezier(0.16,1,0.3,1),border-color 140ms cubic-bezier(0.16,1,0.3,1)}.ds-btn-destructive:hover{border-color:#f06b7e;background:rgba(240,107,126,.1)}.ds-btn-destructive:focus-visible{outline:2px solid #f6eff3;outline-offset:2px}"
+    },
+    {
+      "name": "Field",
       "kind": "input",
-      "refersTo": "runtime-field",
-      "description": "An operational key/value field for configuration and secrets.",
-      "html": "<input class=\"ds-runtime-field\" value=\"DATABASE_URL\" aria-label=\"Runtime field\">",
-      "css": ".ds-runtime-field{height:32px;width:100%;box-sizing:border-box;border:1px solid #3a3a3a;border-radius:6px;background:#171717;padding:0 8px;color:#ededed;font:12px ui-monospace,Menlo,monospace}.ds-runtime-field:hover{border-color:#707070}.ds-runtime-field:focus{outline:1px solid rgba(62,207,142,.3);border-color:#3ecf8e}"
+      "refersTo": "field",
+      "description": "Inset well with a 3:1 field-line edge and 7px radius; mono for configuration values.",
+      "html": "<input class=\"ds-field\" value=\"DATABASE_URL\" aria-label=\"Variable name\">",
+      "css": ".ds-field{display:block;width:100%;box-sizing:border-box;height:32px;padding:0 8px;border:1px solid #74646e;border-radius:7px;background:#0f090d;color:#f6eff3;font:12px ui-monospace,Menlo,Monaco,Consolas,monospace;transition:border-color 140ms cubic-bezier(0.16,1,0.3,1)}.ds-field:hover{border-color:#a99da7}.ds-field:focus{outline:none;border-color:#d4c9d2;box-shadow:0 0 0 3px rgba(246,239,243,.12)}"
+    },
+    {
+      "name": "Status Chip",
+      "kind": "chip",
+      "refersTo": "status-chip",
+      "description": "A pill that always pairs the status colour with a word; a dot alone is never the only signal.",
+      "html": "<span class=\"ds-status\"><span class=\"ds-status-dot\"></span>live</span>",
+      "css": ".ds-status{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 8px;border:1px solid #30252c;border-radius:9999px;background:#1d1519;color:#3ecf8e;font:500 12px \"Inter Tight\",\"Helvetica Neue\",Arial,sans-serif}.ds-status-dot{width:6px;height:6px;border-radius:9999px;background:#3ecf8e}"
+    },
+    {
+      "name": "Service Node",
+      "kind": "card",
+      "refersTo": "service-node",
+      "description": "Canvas node: raised dusk with a hairline and 10px radius; the selected node's edge turns trail green.",
+      "html": "<div class=\"ds-node\" tabindex=\"0\"><p class=\"ds-node-name\">api</p><p class=\"ds-node-meta\">:3000 · a1b2c3d</p></div>",
+      "css": ".ds-node{width:200px;padding:12px;border:1px solid #30252c;border-radius:10px;background:#1d1519;box-shadow:0 1px 2px rgba(8,2,10,.45),0 4px 12px -6px rgba(8,2,10,.6);transition:border-color 140ms cubic-bezier(0.16,1,0.3,1)}.ds-node:hover{border-color:#44363f}.ds-node:focus-visible{outline:none;border-color:#3ecf8e}.ds-node-name{margin:0;color:#f6eff3;font:500 13px \"Inter Tight\",\"Helvetica Neue\",Arial,sans-serif}.ds-node-meta{margin:4px 0 0;color:#8f838d;font:11px ui-monospace,Menlo,Monaco,Consolas,monospace}"
     }
   ],
   "narrative": {
-    "northStar": "The Visible Control Plane",
-    "overview": "Rudder is a dark operational surface: quiet in its foundations, explicit when a release is alive, building, or failing. Architecture is shown as precise service geometry, not decorative illustration.",
-    "keyCharacteristics": ["Dense near-black operator surfaces", "One emerald action/status accent", "Diagrams as product proof"],
-    "rules": [
-      { "name": "The One Accent Rule", "body": "Emerald is reserved for action, success, and the active release path.", "section": "colors" },
-      { "name": "The Evidence Rule", "body": "Monospace appears only where the interface is naming code, a commit, a port, a command, or a measured state.", "section": "typography" }
+    "northStar": "Push the code. Rudder leaves the trail.",
+    "overview": "Rudder lives at dusk. The homepage (`web/app/landing-page.tsx`, `web/components/rudder-hero.tsx`) is the brand source of truth (owner decision, 2026-12-21): deep plum grounds, one pale petal ground, a light upright serif for headlines, a tight sans for everything read, white pill actions, and a green trail that marks where a release has been and where it is live. The signed-in console is the same evening at operating density: the shell, canvas and panels are dusk; the primary action is the white pill; green is reserved for the trail.\n\nThis file replaces the older dark-grey and mint-green console system. `web/styles/tokens.css` holds every value below; `web/tailwind.config.ts` maps them to utilities; `web/app/globals.css` holds the shared component classes (`rd-btn`, `rd-field`, `rd-serif`, `rd-label`).",
+    "keyCharacteristics": [
+      "Warm plum-black surfaces and warm ink. Never a neutral grey.",
+      "Fraunces for page and dialog headlines; Inter Tight for interface text; a system mono for code, logs, IDs and numerals.",
+      "Pills for actions and status chips; 7–14px radii for fields, nodes and windows.",
+      "Green means live, verified, selected-on-canvas or \"the release path\". It is never a button fill."
     ],
-    "dos": ["Do show the system doing real work.", "Do use charcoal tonal layers and 1px hairlines.", "Do respect reduced motion."],
-    "donts": ["Don't use invented benchmarks or cloud availability claims.", "Don't turn the green accent into generic decoration.", "Don't replace operational diagrams with icon-card grids."]
+    "rules": [
+      { "name": "The Trail Rule", "body": "Green marks state and path, never action. A primary button is the white pill; a selected form option is ink, not green.", "section": "colors" },
+      { "name": "The Warm Ink Rule", "body": "Every grey is tinted toward plum. A neutral `#9a9a9a` on dusk reads as a foreign element.", "section": "colors" },
+      { "name": "The Evidence Rule", "body": "Mono appears only where the interface names code, a commit, a port, a command, a log line, or a measured number.", "section": "typography" }
+    ],
+    "dos": [
+      "Do start every new console surface from the dusk ladder and the white pill.",
+      "Do use Fraunces for the one headline that names a page or a dialog, and nowhere smaller than 17px.",
+      "Do show the system doing real work: topology, release state, commands, logs and routes are Rudder's strongest proof.",
+      "Do respect `prefers-reduced-motion`."
+    ],
+    "donts": [
+      "Don't fill a button with green, or use green as decoration.",
+      "Don't introduce neutral greys, blue info colours, or a second accent.",
+      "Don't put kickers or eyebrows above headlines, or a coloured bar down the side of a box.",
+      "Don't use invented benchmarks, customer logos, price comparisons, or claims of AWS/Azure availability.",
+      "Don't add decorative imagery to the console; the photograph belongs to the homepage."
+    ]
   }
 }
