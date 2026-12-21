@@ -3,8 +3,11 @@
 ## Supported versions
 
 Security fixes are applied to the actively maintained default branch and the
-current CLI release line. Rudder is a controlled GKE beta, not a hosted
-multi-tenant service.
+current CLI release line. Rudder is self-hosted software, not a hosted
+multi-tenant service. Its controlled GKE beta has been paused for cost since
+2026-12-20; Kind is the active, verified target. The EKS and AKS providers are
+implemented and contract-tested but have never run against a real AWS or Azure
+account.
 
 ## Reporting a vulnerability
 
@@ -27,15 +30,19 @@ through the private advisory and credit the reporter when appropriate.
 ## Scope and safety notes
 
 The supported security boundary is the Rudder source code, documentation, and
-the controlled GKE beta configuration in this repository. Rudder is not a
-hosted multi-tenant service. Do not test against systems you do not own or have
+the deployment configurations in this repository (local Compose and Kind, the
+paused GKE beta, and the unverified EKS and AKS configurations). Rudder is not
+a hosted multi-tenant service. Do not test against systems you do not own or have
 permission to assess, and do not interrupt live services, access data, or use
 destructive techniques to demonstrate an issue.
 
 ## Security boundaries
 
 Rudder's control plane, GitHub integration, build path, registry, runtime
-adapters, and cloud credentials are security-sensitive. Treat imported source,
+adapters, node agent, and cloud credentials are security-sensitive. The node
+agent can run containers on its host, so a public deployment must use a
+unique `RUDDER_AGENT_SHARED_SECRET`; the control plane refuses to start on a
+public deployment when it is empty or the shipped placeholder. Treat imported source,
 Compose input, AI prompts, logs, and webhook content as untrusted data. See
 the [GitHub Wiki](https://github.com/sidhxntt/rudder/wiki) for architecture and
 operational boundaries.

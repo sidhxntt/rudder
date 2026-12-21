@@ -107,7 +107,47 @@ through `${...:?}`.
 reject every request when the configured secret is empty, which repeats the
 startup rule at the request boundary. Local Compose keeps accepting a blank
 secret, because `.env.example` leaves it blank on both the control plane and
-the agent.
+the agent. Every rejection returns the same `401` detail, which names
+`RUDDER_AGENT_SHARED_SECRET` but never a value, so a caller cannot tell a wrong
+secret from an unset one.
+
+## Node agent settings
+
+The node agent (`agent/rudder_agent`) is used by the Docker runtime
+(`RUDDER_RUNTIME=docker`). It reads its own settings with the
+`RUDDER_AGENT_` prefix (`agent/rudder_agent/config.py`). Local Compose
+(`docker-compose.dev.yml`) passes `.env` to the agent and sets the
+address-related values itself; the Phase 2 lab (`deploy/gcp/agent.compose.yml`)
+requires the four marked values through `${...:?}`.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `RUDDER_AGENT_SHARED_SECRET` | `secret` | Sent as `X-Rudder-Agent-Secret` to the control plane and required on every agent command except `GET /healthz`. Must equal the control plane's value. Local Compose leaves it blank on both sides. Required in the lab. |
+| `RUDDER_AGENT_CONTROL_PLANE_URL` | `http://localhost:8000` | Base URL of the control-plane API, without a path. Compose sets `http://control-plane:8000`. Required in the lab. |
+| `RUDDER_AGENT_NODE_HOSTNAME` | `localhost` | Node identity. The control plane keys registration and heartbeats by this name, so it must be unique per host. Required in the lab. |
+| `RUDDER_AGENT_ADVERTISE_ADDRESS` | `127.0.0.1` | Address the control plane uses to call this agent. Compose sets `agent`; in a multi-host install it is the node's private IP. Required in the lab. |
+| `RUDDER_AGENT_BIND` / `RUDDER_AGENT_PORT` | `0.0.0.0` / `9000` | Listen address and port. |
+| `RUDDER_AGENT_DRAIN_SECONDS` | `10` | Fallback drain window when a delete request carries no `drain_seconds`. |
+| `RUDDER_AGENT_STOP_TIMEOUT_SECONDS` | `10` | Seconds Docker waits after `SIGTERM` before `SIGKILL`. |
+| `RUDDER_AGENT_COMPOSE_STATE_DIR` | `/var/lib/rudder-agent/compose` | The only directory the agent writes Compose manifests to. |
+| `RUDDER_AGENT_PROBE_TIMEOUT_SECONDS` | `5` | Accepted but currently unused: each health-probe request carries its own timeout. |
+
+**Startup and failure behaviour.** The agent starts its HTTP server, then
+registers with `POST /nodes/register` and sends `POST /nodes/heartbeat` every
+five seconds. It logs a warning at startup when its secret is empty or the
+shipped `secret`.
+
+| What happens | What the agent does |
+| --- | --- |
+| The control plane is unreachable or answers `5xx` | Logs one line naming `RUDDER_AGENT_CONTROL_PLANE_URL` and retries registration with backoff (1 s doubling to 30 s). A fresh stack can start the agent before the API. |
+| Registration gets `401` or `403` | Logs that the control plane rejected the shared secret and to set `RUDDER_AGENT_SHARED_SECRET` to the control plane's value, then exits with status `1`. A retry cannot fix a wrong secret. |
+| Registration gets `404` | Logs that `RUDDER_AGENT_CONTROL_PLANE_URL` does not point at the Rudder API, then exits with status `1`. |
+| Registration gets another `4xx` (for example `422` for an empty advertise address) | Logs the response and to check `RUDDER_AGENT_NODE_HOSTNAME` and `RUDDER_AGENT_ADVERTISE_ADDRESS`, then exits with status `1`. |
+| A heartbeat fails | Logs the reason and keeps the heartbeat loop running. |
+
+The control plane accepts a heartbeat from a hostname that never registered
+with `204` and ignores it, so a node only appears after a successful
+registration.
 
 ## GitHub authentication and delivery
 
@@ -364,8 +404,11 @@ For a fork PR:
   `"detail": "ignored: pull request from a fork"`, so GitHub records a
   successful delivery and does not retry. Redelivery returns the same result
   and still changes nothing.
-- On `opened` and `reopened`, Rudder tries to post one comment saying preview
-  environments are disabled for pull requests from forks. It uses the same App
+- On `opened` and `reopened`, Rudder tries to post one comment telling the
+  author that no preview environment was created because the pull request comes
+  from a fork, why (a preview copies production, including its variables), and
+  what to do instead (push the branch to the repository and open the pull
+  request from there). It uses the same App
   installation as the "deployment queued" comment, so it is skipped when the
   repository has no import record. A failed comment is logged and does not
   fail the delivery. `synchronize` does not comment, so pushes to the fork do
@@ -645,13 +688,18 @@ Sections above explain the ones that need judgment.
 | Backups | `RUDDER_KUBERNETES_BACKUP_S3_ENDPOINT`, `RUDDER_KUBERNETES_BACKUP_S3_BUCKET`, `RUDDER_KUBERNETES_BACKUP_S3_ACCESS_KEY`, `RUDDER_KUBERNETES_BACKUP_S3_SECRET_KEY`, `RUDDER_KUBERNETES_BACKUP_S3_REGION` (`us-east-1`), `RUDDER_KUBERNETES_BACKUP_SCHEDULE` (`0 0 2 * * *`), `RUDDER_KUBERNETES_BACKUP_GCS_BUCKET`, `RUDDER_KUBERNETES_BACKUP_GCP_SERVICE_ACCOUNT`, `RUDDER_KUBERNETES_BACKUP_GCS_IDENTITY_READY` (`false`), `RUDDER_KUBERNETES_BACKUP_AWS_S3_BUCKET`, `RUDDER_KUBERNETES_BACKUP_AWS_IDENTITY_READY` (`false`), `RUDDER_KUBERNETES_BACKUP_AZURE_STORAGE_ACCOUNT`, `RUDDER_KUBERNETES_BACKUP_AZURE_CONTAINER`, `RUDDER_KUBERNETES_BACKUP_AZURE_CLIENT_ID`, `RUDDER_KUBERNETES_BACKUP_AZURE_IDENTITY_READY` (`false`), `RUDDER_KUBERNETES_BACKUP_IDENTITY_BROKER_URL` |
 
 Unlisted defaults are empty. The backup identity broker's own variables are
-listed under [Backup identity broker](#backup-identity-broker); they are not
-control-plane settings.
+listed under [Backup identity broker](#backup-identity-broker), and the node
+agent's `RUDDER_AGENT_*` variables under
+[Node agent settings](#node-agent-settings); they are not control-plane
+settings. `RUDDER_AGENT_URL` and `RUDDER_AGENT_SHARED_SECRET` are the exception:
+both are control-plane settings, and the shared secret is also read by the
+agent.
 
 ## Authoritative references
 
 - Local defaults: [`.env.example`](../.env.example)
 - Control-plane validation: [`config.py`](../control-plane/rudder_cp/config.py)
+- Node agent settings: [`agent/rudder_agent/config.py`](../agent/rudder_agent/config.py)
 - GKE Terraform inputs: [`infra/gcp/terraform/variables.tf`](../infra/gcp/terraform/variables.tf)
 - GKE operator inputs: [`bootstrap-platform.sh`](../infra/gcp/scripts/bootstrap-platform.sh)
 - EKS Terraform inputs: [`infra/aws/terraform/variables.tf`](../infra/aws/terraform/variables.tf);

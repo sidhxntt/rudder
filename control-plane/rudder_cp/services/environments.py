@@ -48,8 +48,11 @@ ENVIRONMENT_NAME_TAKEN = "environment_name_taken"
 FORK_IGNORED_DETAIL = "ignored: pull request from a fork"
 LIMIT_IGNORED_DETAIL = "ignored: PR environment limit reached"
 FORK_PR_COMMENT = (
-    "Rudder preview environments are disabled for pull requests from forks. "
-    "No environment was created for this pull request."
+    "Rudder did not create a preview environment for this pull request because "
+    "it comes from a fork. A preview environment is a copy of production, "
+    "including its variables, so Rudder only builds pull requests opened from a "
+    "branch of this repository. To get a preview, push the branch to this "
+    "repository and open the pull request from there."
 )
 
 log = logging.getLogger(__name__)

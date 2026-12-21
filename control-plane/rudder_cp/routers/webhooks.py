@@ -38,7 +38,11 @@ async def github_push(
             status_code=503,
             detail={
                 "code": "webhook_not_configured",
-                "message": "RUDDER_GITHUB_WEBHOOK_SECRET is not set.",
+                "message": (
+                    "RUDDER_GITHUB_WEBHOOK_SECRET is not set on the control plane. Set it "
+                    "to the webhook secret configured on the GitHub App, then recreate the "
+                    "control-plane container so it reads the new value."
+                ),
                 "details": {},
             },
         )

@@ -209,3 +209,24 @@ def test_empty_configured_secret_still_requires_a_match_locally(
     client = _agent_auth_client(monkeypatch, agent_shared_secret="")
     assert _probe(client, "") == 200
     assert _probe(client, "secret") == 401
+
+
+def test_agent_secret_rejection_names_the_setting_and_never_the_value(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The agent logs this detail, so it must say what to fix. A wrong secret
+    and an unset one must look identical to the caller."""
+    wrong = _agent_auth_client(monkeypatch, agent_shared_secret="a-long-unique-agent-secret")
+    response = wrong.post("/probe", headers={"X-Rudder-Agent-Secret": "guess"})
+    assert response.status_code == 401
+    detail = response.json()["detail"]
+    assert detail == nodes_router.INVALID_AGENT_SECRET_DETAIL
+    assert "RUDDER_AGENT_SHARED_SECRET" in detail
+    assert "a-long-unique-agent-secret" not in detail
+
+    unset = _agent_auth_client(
+        monkeypatch, agent_shared_secret="", base_domain="rudder.example.com"
+    )
+    response = unset.post("/probe", headers={"X-Rudder-Agent-Secret": ""})
+    assert response.status_code == 401
+    assert response.json()["detail"] == detail

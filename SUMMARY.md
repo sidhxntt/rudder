@@ -33,7 +33,9 @@ Before deployments can use a machine, a platform operator sets it up once:
 
 1. Install and start the Rudder agent.
 2. Give it access to that machine's Docker API.
-3. Configure it to authenticate with the Rudder control plane.
+3. Configure it to authenticate with the Rudder control plane: the agent and
+   the control plane share one `RUDDER_AGENT_SHARED_SECRET`. If they differ,
+   the agent stops at startup and says which setting to fix.
 
 When an operator deploys an app, Rudder does **not** create a new agent. The
 control plane picks a healthy machine, and the existing agent uses Docker's API
