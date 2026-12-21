@@ -43,6 +43,7 @@ from rudder_cp.services.kubernetes_releases import (
 )
 from rudder_cp.services.release_retention import (
     mark_release_running,
+    record_restarted_pods,
     retire_superseded_releases,
 )
 
@@ -162,7 +163,7 @@ async def _restore_kubernetes_public_route(
     if environment is None:
         raise HTTPException(status_code=404, detail="Rollback environment no longer exists")
     namespace = dns_label(environment_namespace(settings, environment.id))
-    await _restart_release(namespace, source=source, settings=settings)
+    await _restart_release(session, namespace, source=source, settings=settings)
     workload_name = KubernetesRelease(
         namespace=namespace, release_id=str(source.id), services=()
     ).resource_name(member)
@@ -223,11 +224,15 @@ async def _restore_kubernetes_public_route(
         await api.close()
 
 
-async def _restart_release(namespace: str, *, source: Deployment, settings: Settings) -> None:
+async def _restart_release(
+    session: Session, namespace: str, *, source: Deployment, settings: Settings
+) -> None:
     """Scale a stopped release back up and wait until it is ready.
 
     Traffic must never move to a release that is not serving, so a restart
     that times out fails the rollback and leaves the live release in place.
+    The restart creates new Pods; the release's Instance rows are pointed at
+    them so runtime logs and metrics follow the restored release.
     """
     runtime_settings = runtime_settings_from(settings)
     api = await load_kubernetes_client(settings)
@@ -242,7 +247,7 @@ async def _restart_release(namespace: str, *, source: Deployment, settings: Sett
                 ),
             )
         try:
-            await api.wait_release_ready(
+            pod_uids = await api.wait_release_ready(
                 namespace,
                 str(source.id),
                 timeout_seconds=runtime_settings.readiness_timeout_seconds,
@@ -253,6 +258,7 @@ async def _restart_release(namespace: str, *, source: Deployment, settings: Sett
             with suppress(Exception):
                 await api.scale_release(namespace, str(source.id), running=False)
             raise
+        record_restarted_pods(session, source.id, pod_uids or {})
     finally:
         await api.close()
 
