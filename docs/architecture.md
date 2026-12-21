@@ -82,8 +82,9 @@ candidate failed  → persist error → clean candidate → keep existing stable
 ```
 
 For imported repositories, Rudder prefers a validated, normalized Compose
-subset. If Compose is absent, it can detect supported application conventions
-and generate a constrained plan. The operator reviews the import before it is
+subset; a Compose file alone is enough, with or without a `package.json`. If
+Compose is absent, it can detect supported application conventions (today a
+Node.js Express `package.json`) and generate a constrained plan. The operator reviews the import before it is
 created; Advisor proposals are even more conservative and must be accepted
 item-by-item.
 
@@ -149,6 +150,13 @@ its immutable environment identifier. The adapter renders:
 | secret variables | Secret-mounted or injected configuration |
 | service graph isolation | namespace + default-deny NetworkPolicy |
 | environment identity | dedicated tokenless workload ServiceAccount |
+
+A stateful Compose member mounts its PVC at the volume Rudder recorded for a
+catalog add-on, else at the target of the first named volume its Compose
+service declares, else at the data directory of a recognised official image
+(Postgres, Redis, Valkey, MySQL, MariaDB, MongoDB). A stateful member with none
+of these is refused before anything is applied, with a message asking for a
+named volume (`deploy.py`, `_kubernetes_data_mount_path`).
 
 Candidate and stable routing are managed as a small transaction-like sequence:
 the candidate has to be ready; route writes are compensated on failure; a

@@ -71,6 +71,12 @@ _ADDON_REFERENCE_KEYS = {
 }
 _SERVICE_NAME = re.compile(r"[^a-z0-9-]+")
 _MANAGED_DATABASE_ENGINES = frozenset({"postgres", "mysql", "mariadb", "mongodb"})
+# A branch Rudder can import has either a repository Compose file or a Node.js
+# Express package.json from which it can generate a conservative plan.
+NO_IMPORTABLE_APP_MESSAGE = (
+    "This branch has no Compose file (compose.yaml, compose.yml, docker-compose.yaml or "
+    "docker-compose.yml) and no Node.js Express package.json, so Rudder cannot import it."
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -174,7 +180,7 @@ async def provision_import(
         raise ValueError("Selected add-ons must be a subset of the detected add-ons.")
     plan = compose_plan or generated_compose_plan(selected_addons)
     if not proposal.is_node_app and plan.source != "repository":
-        raise ValueError("Only Node.js repositories can be imported in Phase 1.")
+        raise ValueError(NO_IMPORTABLE_APP_MESSAGE)
     if plan.source == "repository" and selected_addons:
         raise ValueError("Repository Compose files define their own dependencies.")
 

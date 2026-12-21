@@ -799,6 +799,17 @@ async def _deploy_imported_kubernetes(
             volume = session.exec(
                 select(Volume).where(Volume.service_id == member_service.id)
             ).first()
+            stateful = mapping.role in _KUBERNETES_STATEFUL_ROLES
+            volume_mount_path = (
+                _kubernetes_data_mount_path(
+                    mapping.compose_service,
+                    raw,
+                    image=image,
+                    recorded_mount_path=volume.mount_path if volume is not None else None,
+                )
+                if stateful
+                else (volume.mount_path if volume is not None else None)
+            )
             port = member_service.container_port or _compose_exposed_port(raw)
             member_environment = _merge_compose_environment(
                 raw.get("environment"),
@@ -843,9 +854,8 @@ async def _deploy_imported_kubernetes(
                         if mapping.service_id == service.id and mapping.is_public
                         else None
                     ),
-                    stateful=mapping.role
-                    in {"database", "cache", "broker", "search", "storage"},
-                    volume_mount_path=volume.mount_path if volume is not None else None,
+                    stateful=stateful,
+                    volume_mount_path=volume_mount_path,
                     managed_database_engine=managed_database_engine,
                     operations=operations_state.desired if operations_state is not None else {},
                 )
@@ -1378,6 +1388,94 @@ def _merge_compose_environment(
                 environment[key] = value
     environment.update(overrides)
     return environment
+
+
+_KUBERNETES_STATEFUL_ROLES = frozenset({"database", "cache", "broker", "search", "storage"})
+# Data directories of official images whose Compose service may declare no
+# volume at all.  Keyed by image repository without registry, ``library/`` or
+# tag, so ``docker.io/library/postgres:16`` and ``postgres:16-alpine`` match
+# but a differently laid out image (``bitnami/postgresql``) does not.
+_WELL_KNOWN_DATA_DIRECTORIES = {
+    "postgres": "/var/lib/postgresql/data",
+    "redis": "/data",
+    "valkey/valkey": "/data",
+    "mysql": "/var/lib/mysql",
+    "mariadb": "/var/lib/mysql",
+    "mongo": "/data/db",
+}
+
+
+def _kubernetes_data_mount_path(
+    compose_service: str,
+    raw_service: dict[object, object],
+    *,
+    image: str,
+    recorded_mount_path: str | None,
+) -> str:
+    """Return where a stateful Compose member's PersistentVolumeClaim mounts.
+
+    Kubernetes renders a stateful member as a StatefulSet with one PVC, so it
+    needs a data directory.  In order of authority: the ``Volume`` row Rudder
+    recorded (catalog add-ons), the target of the first named volume the
+    reviewed Compose service declares, then the documented data directory of a
+    recognised official image.  Anything else is refused with an actionable
+    message instead of starting a database whose data would not persist.
+    """
+    if recorded_mount_path:
+        return recorded_mount_path
+    named = _compose_named_volume_target(raw_service.get("volumes"))
+    if named is not None:
+        return named
+    well_known = _WELL_KNOWN_DATA_DIRECTORIES.get(_image_repository(image))
+    if well_known is not None:
+        return well_known
+    raise ValueError(
+        f"Stateful service {compose_service} ({image}) has no data directory to keep on a "
+        f"persistent volume. Declare a named volume for its data in the Compose file, for "
+        f"example `volumes: [{compose_service}-data:/path/to/its/data]`, then deploy again."
+    )
+
+
+def _compose_named_volume_target(volumes: object) -> str | None:
+    """Return the container path of the first named volume, if any.
+
+    Compose validation already refuses host bind mounts, so a short entry is
+    ``name:/path[:mode]`` and a long entry is ``{type: volume, source, target}``.
+    """
+    if not isinstance(volumes, list):
+        return None
+    for entry in volumes:
+        source: object = None
+        target: object = None
+        if isinstance(entry, str):
+            parts = entry.split(":")
+            if len(parts) >= 2:
+                source, target = parts[0], parts[1]
+        elif isinstance(entry, dict) and entry.get("type", "volume") == "volume":
+            source, target = entry.get("source"), entry.get("target")
+        if (
+            isinstance(source, str)
+            and source
+            and not source.startswith(("/", ".", "~"))
+            and isinstance(target, str)
+            and target.startswith("/")
+        ):
+            return target
+    return None
+
+
+def _image_repository(image: str) -> str:
+    """Return an image reference's repository without registry, tag or digest."""
+    name = image.split("@", 1)[0].lower()
+    tag_separator = name.rfind(":")
+    if tag_separator > name.rfind("/"):
+        name = name[:tag_separator]
+    parts = name.split("/")
+    if len(parts) > 1 and ("." in parts[0] or ":" in parts[0] or parts[0] == "localhost"):
+        parts = parts[1:]
+    if len(parts) > 1 and parts[0] == "library":
+        parts = parts[1:]
+    return "/".join(parts)
 
 
 def _compose_exposed_port(raw_service: dict[object, object]) -> int | None:
