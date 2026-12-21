@@ -144,11 +144,16 @@ are Implemented (contract-tested), not Verified, for directly created services.
 
 Cloning creates a new declarative service graph: services, encrypted variables,
 and layout are copied; deployments, live instances, historical logs, domains,
-and data volumes are not. That choice makes “clone production to staging” a
-safe configuration operation rather than an accidental data copy.
+and data volumes are not. The clone gets its own system hostname only for a
+service that has one in the source, so a database or cache that is private in
+production stays private in the copy. That choice makes “clone production to
+staging” a safe configuration operation rather than an accidental data copy.
 
 PR environments are ephemeral branches of this design. They are limited by
-configuration and automatically cleaned up by relevant GitHub events. Only
+configuration and automatically cleaned up by relevant GitHub events: closing
+or merging the pull request deletes the environment, its namespace and every
+row it owns, including the queued or sent PR comment record of a deployment
+that went live. Only
 pull requests from branches of the connected repository get one; fork PRs are
 acknowledged and ignored, so outside code never runs with production variables.
 When Rudder declines a preview, it tells the PR author why in a PR comment:
