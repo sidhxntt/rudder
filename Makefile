@@ -47,6 +47,8 @@ kind-control-plane:
 ## local-only MinIO backup target from docker-compose.kind.yml. Every value can
 ## be overridden from the environment. The Kind endpoint is still read (and the
 ## recipe stops if it cannot be) so a stale kube context fails loudly.
+## Readiness and backup waits default to 300 s; on a loaded host raise them with
+## RUDDER_VERIFY_KIND_TIMEOUT_SECONDS=600 make verify-kind (verify-kind-gcs too).
 verify-kind:
 	$(KIND_API_SERVER_ENDPOINT); \
 	cd control-plane; \

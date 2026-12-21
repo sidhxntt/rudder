@@ -155,6 +155,17 @@ secret gets the usual `401` and cannot learn which hostnames are registered.
 An agent from before this change logs the `404` as a failed heartbeat and keeps
 going; restart it to bring the node back.
 
+**Stale nodes in the fleet.** A node whose last heartbeat is older than
+`RUDDER_NODE_HEARTBEAT_STALE_SECONDS` (default `30`, six missed heartbeats) is
+marked `unreachable` by the reconciler, and `GET /nodes` reports it with
+`effective_status: "stale"` even before the reconciler runs. A node that never
+heartbeated is stale too. `status` stays the stored value; display
+`effective_status`. Each node also reports a `role`, its current instances and
+counts (`current_instance_count`, `healthy_instance_count`,
+`historical_instance_count`); see
+[Architecture: fleet status](architecture.md#fleet-status). Nothing is
+rewritten in the database to compute them.
+
 ## GitHub authentication and delivery
 
 Rudder uses separate GitHub capabilities rather than one shared credential:
@@ -479,7 +490,15 @@ Important shared controls include:
 - `RUDDER_KUBERNETES_POSTGRES_OPERATOR` (`off` or `cloudnativepg`)
 
 For local Kind, use `make kind-up`, `make kind-control-plane`, and
-`make verify-kind`. `RUDDER_LOCAL_KUBERNETES_AUTO_BOOTSTRAP` (read by the web
+`make verify-kind`. The verifiers wait up to
+`RUDDER_VERIFY_KIND_TIMEOUT_SECONDS` (default `300`) for each workload,
+CloudNativePG cluster and backup to become ready. On a loaded laptop the CNPG
+operator can lose its leader lease and the cluster turns healthy only minutes
+later; the failure message then says it may be host load. Free up CPU and
+memory, or raise the limit, for example
+`RUDDER_VERIFY_KIND_TIMEOUT_SECONDS=600 make verify-kind` (also read by
+`make verify-kind-gcs`). It is a verifier setting only; the control plane's own
+wait is `RUDDER_KUBERNETES_READINESS_TIMEOUT_SECONDS`. `RUDDER_LOCAL_KUBERNETES_AUTO_BOOTSTRAP` (read by the web
 app, not the control plane) controls whether a local GitHub import may
 start/reuse the Kind runtime automatically.
 
@@ -694,7 +713,7 @@ Sections above explain the ones that need judgment.
 | Seeded admin | `RUDDER_ADMIN_EMAIL` (`you@example.com`), `RUDDER_ADMIN_PASSWORD` (`change-me`, refused on a public deployment) |
 | GitHub | `RUDDER_GITHUB_TOKEN` (optional fallback token for source checkout), `RUDDER_GITHUB_WEBHOOK_SECRET`, `RUDDER_GITHUB_APP_ID`, `RUDDER_GITHUB_APP_SLUG`, `RUDDER_GITHUB_APP_PRIVATE_KEY`, `RUDDER_GITHUB_APP_PRIVATE_KEY_FILE`, `RUDDER_GITHUB_OAUTH_CLIENT_ID`, `RUDDER_GITHUB_OAUTH_CLIENT_SECRET`, `RUDDER_GITHUB_OAUTH_REDIRECT_URI`, `RUDDER_WEB_URL` (`http://localhost:3000`), `RUDDER_GITHUB_PR_ENVIRONMENT_LIMIT` (`10`) |
 | AI | `OPENAI_API_KEY`, `RUDDER_ASSISTANT_MODEL` (`gpt-4.1-mini`), `RUDDER_ADVISOR_REPOSITORY_ROOT` |
-| Docker runtime and routing | `RUDDER_TLS_MODE` (`off` or `acme`), `RUDDER_BASE_DOMAIN` (`localhost`), `RUDDER_ACME_EMAIL` (documents the address; Traefik's own `infra/traefik/traefik.yml` holds the ACME e-mail), `RUDDER_AGENT_URL` (`http://agent:9000`), `RUDDER_AGENT_SHARED_SECRET` (`secret`, refused on a public deployment), `RUDDER_DOCKER_NETWORK` (`rudder`), `RUDDER_TRAEFIK_DYNAMIC_DIR` (`/traefik/dynamic`), `RUDDER_TRAEFIK_HTTP_PORT` (`8082`), `RUDDER_RECONCILER_INTERVAL_SECONDS` (`10`) |
+| Docker runtime and routing | `RUDDER_TLS_MODE` (`off` or `acme`), `RUDDER_BASE_DOMAIN` (`localhost`), `RUDDER_ACME_EMAIL` (documents the address; Traefik's own `infra/traefik/traefik.yml` holds the ACME e-mail), `RUDDER_AGENT_URL` (`http://agent:9000`), `RUDDER_AGENT_SHARED_SECRET` (`secret`, refused on a public deployment), `RUDDER_DOCKER_NETWORK` (`rudder`), `RUDDER_TRAEFIK_DYNAMIC_DIR` (`/traefik/dynamic`), `RUDDER_TRAEFIK_HTTP_PORT` (`8082`), `RUDDER_RECONCILER_INTERVAL_SECONDS` (`10`), `RUDDER_NODE_HEARTBEAT_STALE_SECONDS` (`30`) |
 | Health and drain | `RUDDER_HEALTH_TIMEOUT_SECONDS` (`60`), `RUDDER_HEALTH_INTERVAL_SECONDS` (`2`), `RUDDER_HEALTH_START_GRACE_SECONDS` (`5`), `RUDDER_HEALTH_SUCCESSES_REQUIRED` (`1`), `RUDDER_DRAIN_SECONDS` (`10`) |
 | Logs | `RUDDER_BUILD_LOG_DIR` (`/var/log/rudder/builds`), `RUDDER_RUNTIME_LOG_DIR` (`/var/log/rudder/runtime`) |
 | Builds and registry | `RUDDER_REGISTRY` (`localhost:5000`), `RUDDER_BUILDKIT_ADDR` (`tcp://registry:1234`), `RUDDER_BUILDKIT_TLS_CA_FILE`, `RUDDER_BUILDKIT_TLS_CERT_FILE`, `RUDDER_BUILDKIT_TLS_KEY_FILE`, `RUDDER_BUILDKIT_TLS_SERVER_NAME` |

@@ -16,7 +16,6 @@ import {
   useReadReplicasOperation,
   useResourcesOperation,
   useRolloutOperation,
-  useRuntimeTarget,
   useScaleOperation,
   useScheduleOperation,
   useServiceOperations,
@@ -62,6 +61,12 @@ function Section({ title, children }: { title: string; children: React.ReactNode
   );
 }
 
+/** Why a control is off, as the control plane worded it. */
+function Unavailable({ reason }: { reason: string | undefined }) {
+  if (!reason) return null;
+  return <p className="pt-xs text-micro text-status-building">{reason}</p>;
+}
+
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <label className="block text-micro text-ink-mute">
@@ -102,7 +107,6 @@ function OperationHistory({ history }: { history: ServiceOperation[] }) {
  */
 export function Operations({ service }: { service: Service }) {
   const operations = useServiceOperations(service.id);
-  const runtimeTarget = useRuntimeTarget();
   const deployments = useDeployments(service.id);
   const scale = useScaleOperation(service.id);
   const resources = useResourcesOperation(service.id);
@@ -128,10 +132,14 @@ export function Operations({ service }: { service: Service }) {
   const runtime = record(observed.runtime);
   const observedRollout = record(observed.rollout);
   const observedObservability = record(observed.observability);
-  const dockerRuntime = runtimeTarget.data?.runtime === "docker";
   const reconciliation = record(observed.reconciliation);
   const isApp = service.kind === "app";
   const capabilities = operations.data?.capabilities;
+  // Default-deny: a flag the server omits is off. Each flag that is off comes
+  // with the server's reason, which is shown next to the disabled control.
+  const reasons = capabilities?.unavailable_reasons ?? {};
+  const operationsAvailable = capabilities?.operations_available === true;
+  const rollbackAvailable = capabilities?.rollback_available === true;
   const databaseEngine = capabilities?.database_engine ?? null;
   const managedDatabase = service.kind === "database" && databaseEngine !== null;
   const sqlDatabase = managedDatabase && ["postgres", "mysql", "mariadb"].includes(databaseEngine);
@@ -218,10 +226,9 @@ export function Operations({ service }: { service: Service }) {
         <p className="pt-xxs text-micro text-ink-faint">
           {operations.data?.pending_reconciliation ? "Changes are waiting for reconciliation." : "Desired state is reconciled from the cluster."}
         </p>
-        {dockerRuntime ? (
-          <p className="pt-xxs text-micro text-status-building">
-            This control plane runs the local Docker runtime. Requests here are recorded, but only a
-            Kubernetes runtime applies them; on Docker only restoring a release takes effect.
+        {!operationsAvailable ? (
+          <p className="pt-xxs text-micro text-status-building" role="note">
+            {reasons.operations ?? "The control plane has not confirmed that it can apply operations to this service."}
           </p>
         ) : null}
       </section>
@@ -229,6 +236,7 @@ export function Operations({ service }: { service: Service }) {
       {isApp ? (
         <>
           <Section title="Run">
+            <fieldset disabled={!operationsAvailable} className="disabled:opacity-60">
             <div className="grid grid-cols-2 gap-sm">
               <Field label="Manual replicas">
                 <Input aria-label="Manual replicas" inputMode="numeric" value={replicaValue} onChange={(event) => setReplicaValue(event.target.value)} />
@@ -250,9 +258,11 @@ export function Operations({ service }: { service: Service }) {
               <button type="button" className={`${buttonClass} mt-sm`} disabled={autoscaling.isPending} onClick={() => autoscaling.mutate({ min_replicas: Number(autoscaleMin), max_replicas: Number(autoscaleMax), target_cpu_percent: 80 })}>Apply autoscaling</button>
               <p className="pt-xs text-micro text-ink-faint">Autoscaling and manual replica intent are mutually exclusive in Kubernetes.</p>
             </div>
+            </fieldset>
           </Section>
 
           <Section title="Release">
+            <fieldset disabled={!operationsAvailable} className="disabled:opacity-60">
             <div className="grid grid-cols-[1fr_auto] gap-sm"><Field label="Rollout strategy"><select aria-label="Rollout strategy" className={selectClass} value={rolloutStrategy} onChange={(event) => setRolloutStrategy(event.target.value as "rolling" | "blue_green" | "canary")}><option value="rolling">rolling</option><option value="blue_green">blue/green (needs a traffic manager)</option><option value="canary">canary (needs a traffic manager)</option></select></Field><div className="flex items-end"><button type="button" className={buttonClass} disabled={rollout.isPending} onClick={() => rollout.mutate({ strategy: rolloutStrategy, canary_steps: rolloutStrategy === "canary" ? canarySteps.split(",").map((step) => Number(step.trim())).filter(Boolean) : undefined })}>Save rollout</button></div></div>
             {rolloutStrategy === "canary" ? <Field label="Canary steps (%)"><Input aria-label="Canary steps" className="mt-sm" value={canarySteps} onChange={(event) => setCanarySteps(event.target.value)} /></Field> : null}
             {rolloutStrategy !== "rolling" ? (
@@ -264,11 +274,13 @@ export function Operations({ service }: { service: Service }) {
             {text(observedRollout.reason) ? (
               <p className="pt-xs text-micro text-status-building">{text(observedRollout.reason)}</p>
             ) : null}
+            </fieldset>
             <div className="mt-md border-t border-hairline-faint pt-sm">
               <p className="text-micro text-ink-secondary">Restore immutable release</p>
               <p className="pt-xxs text-micro text-ink-faint">
                 Restoring a release repoints the existing immutable image. No source build is started.
               </p>
+              {!rollbackAvailable ? <Unavailable reason={reasons.rollback} /> : null}
               <div className="mt-sm space-y-xs">
                 {knownGoodDeployments.map((deployment) => (
                   <div key={deployment.id} className="flex items-center justify-between gap-sm">
@@ -287,7 +299,7 @@ export function Operations({ service }: { service: Service }) {
                         <button
                           type="button"
                           className={buttonClass}
-                          disabled={rollback.isPending}
+                          disabled={rollback.isPending || !rollbackAvailable}
                           onClick={() => {
                             rollback.mutate(deployment.id);
                             setRestoreCandidate(null);
@@ -300,7 +312,7 @@ export function Operations({ service }: { service: Service }) {
                       <button
                         type="button"
                         className={buttonClass}
-                        disabled={rollback.isPending}
+                        disabled={rollback.isPending || !rollbackAvailable}
                         onClick={() => setRestoreCandidate(deployment.id)}
                       >
                         Restore
@@ -316,17 +328,23 @@ export function Operations({ service }: { service: Service }) {
           </Section>
 
           <Section title="Jobs & placement">
+            <fieldset disabled={!operationsAvailable} className="disabled:opacity-60">
             <Field label="Node selector (key=value, comma separated)"><Input aria-label="Node selector" value={nodeSelector} onChange={(event) => setNodeSelector(event.target.value)} /></Field>
             <div className="mt-sm flex gap-md text-micro text-ink-mute"><label className="flex items-center gap-xs"><Checkbox checked={topologySpread} onChange={(event) => setTopologySpread(event.target.checked)} />spread across nodes</label><label className="flex items-center gap-xs"><Checkbox checked={antiAffinity} onChange={(event) => setAntiAffinity(event.target.checked)} />anti-affinity</label></div>
             <Field label="Maximum unavailable during maintenance"><Input aria-label="Maximum unavailable during maintenance" className="mt-sm" inputMode="numeric" min="1" placeholder="automatic" value={maxUnavailable} onChange={(event) => setMaxUnavailable(event.target.value)} /></Field>
             <button type="button" className={`${buttonClass} mt-sm`} disabled={placement.isPending} onClick={() => { const selector = Object.fromEntries(nodeSelector.split(",").map((part) => part.trim()).filter(Boolean).map((part) => { const [key, ...value] = part.split("="); return [key.trim(), value.join("=").trim()]; })); placement.mutate({ node_selector: selector, topology_spread: topologySpread, anti_affinity: antiAffinity, max_unavailable: maxUnavailable ? Number(maxUnavailable) : undefined }); }}>Apply placement</button>
             <p className="pt-xs text-micro text-ink-faint">Only meaningful with more than one replica. Leave blank to let Rudder keep at least N−1 replicas available.</p>
+            </fieldset>
             {jobCommandsAvailable ? (
               <>
                 <div className="mt-md border-t border-hairline-faint pt-sm"><Field label="One-off command (must be approved by the service template)"><Input aria-label="One-off command" placeholder="npm run migrate" value={jobCommand} onChange={(event) => setJobCommand(event.target.value)} /></Field><button type="button" className={`${buttonClass} mt-sm`} disabled={runJob.isPending || !jobCommand.trim()} onClick={() => runJob.mutate({ command: jobCommand.trim().split(/\s+/) })}>Run job</button></div>
                 <div className="mt-md border-t border-hairline-faint pt-sm"><Field label="Schedule"><Input aria-label="Schedule cron" value={scheduleCron} onChange={(event) => setScheduleCron(event.target.value)} /></Field><Field label="Scheduled command"><Input aria-label="Scheduled command" className="mt-sm" placeholder="npm run cleanup" value={scheduleCommand} onChange={(event) => setScheduleCommand(event.target.value)} /></Field><button type="button" className={`${buttonClass} mt-sm`} disabled={schedule.isPending || !scheduleCommand.trim()} onClick={() => schedule.mutate({ cron: scheduleCron, command: scheduleCommand.trim().split(/\s+/) })}>Add schedule</button>{schedules.map((item) => { const entry = record(item); return <div key={String(entry.operation_id)} className="mt-xs flex justify-between text-micro text-ink-mute"><span>{text(record(entry.spec).cron, "schedule")}</span><button type="button" className="text-ink-faint hover:text-status-failed" onClick={() => deleteSchedule.mutate(String(entry.operation_id))}>remove</button></div>; })}</div>
               </>
-            ) : <p className="mt-md border-t border-hairline-faint pt-sm text-micro text-ink-faint">No approved one-off or scheduled commands are configured for this service.</p>}
+            ) : (
+              <p className="mt-md border-t border-hairline-faint pt-sm text-micro text-ink-faint">
+                {reasons.jobs ?? "No approved one-off or scheduled commands are configured for this service."}
+              </p>
+            )}
           </Section>
         </>
       ) : null}
@@ -343,6 +361,14 @@ export function Operations({ service }: { service: Service }) {
               Data operations are not available for this managed service.
             </p>
           ) : null}
+          {/* One line per distinct reason, so a shared cause is said once. */}
+          {[
+            !backupAvailable ? reasons.backup : undefined,
+            !readReplicasAvailable ? reasons.read_replicas : undefined,
+            !storageExpansionAvailable ? reasons.storage_expansion : undefined,
+          ]
+            .filter((reason, index, all): reason is string => Boolean(reason) && all.indexOf(reason) === index)
+            .map((reason) => <Unavailable key={reason} reason={reason} />)}
 
           {!restoreAvailable ? (
             <p className="mt-sm text-micro text-ink-faint">
@@ -454,7 +480,7 @@ export function Operations({ service }: { service: Service }) {
         </Section>
       )}
 
-      <Section title="Observability"><div className="flex gap-md text-micro text-ink-mute"><label className="flex items-center gap-xs"><Checkbox aria-label="Enable Prometheus" checked={prometheus} onChange={(event) => setPrometheus(event.target.checked)} />Prometheus</label><label className="flex items-center gap-xs"><Checkbox aria-label="Enable Grafana" checked={grafana} onChange={(event) => setGrafana(event.target.checked)} />Grafana</label></div><button type="button" className={`${buttonClass} mt-sm`} disabled={observability.isPending} onClick={() => observability.mutate({ prometheus, grafana })}>Save observability</button><p className="pt-xs text-micro text-ink-faint">Prometheus adds scrape annotations to the workload. Rudder does not deploy or manage Grafana; the Grafana option only records the request.</p>{text(observedObservability.prometheus) ? <p className="pt-xxs text-micro text-ink-mute">Observed: Prometheus {text(observedObservability.prometheus)}.</p> : null}</Section>
+      <Section title="Observability"><fieldset disabled={!operationsAvailable} className="disabled:opacity-60"><div className="flex gap-md text-micro text-ink-mute"><label className="flex items-center gap-xs"><Checkbox aria-label="Enable Prometheus" checked={prometheus} onChange={(event) => setPrometheus(event.target.checked)} />Prometheus</label><label className="flex items-center gap-xs"><Checkbox aria-label="Enable Grafana" checked={grafana} onChange={(event) => setGrafana(event.target.checked)} />Grafana</label></div><button type="button" className={`${buttonClass} mt-sm`} disabled={observability.isPending} onClick={() => observability.mutate({ prometheus, grafana })}>Save observability</button><p className="pt-xs text-micro text-ink-faint">Prometheus adds scrape annotations to the workload. Rudder does not deploy or manage Grafana; the Grafana option only records the request.</p>{text(observedObservability.prometheus) ? <p className="pt-xxs text-micro text-ink-mute">Observed: Prometheus {text(observedObservability.prometheus)}.</p> : null}</fieldset></Section>
       <Section title="Operation history"><OperationHistory history={operations.data?.history ?? []} /></Section>
       {mutationError ? <p role="alert" className="px-lg py-sm text-micro text-status-failed">{errorText(mutationError)}</p> : null}
     </div>

@@ -137,6 +137,10 @@ class Settings(BaseSettings):
     # Phase 2: fast enough to meet the 60-second replacement target while
     # leaving time for heartbeat confirmation and idempotent cleanup.
     reconciler_interval_seconds: float = Field(default=10, gt=0, allow_inf_nan=False)
+    # A node agent heartbeats every 5 seconds. One whose last heartbeat is
+    # older than this is marked unreachable by the reconciler and reported as
+    # stale by GET /nodes, never as healthy.
+    node_heartbeat_stale_seconds: int = Field(default=30, ge=5)
 
     # GKE never reaches the local Compose BuildKit service.  Its control plane
     # uploads a checked-out source archive to this private bucket and starts a

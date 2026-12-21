@@ -17,12 +17,15 @@ const hooks = vi.hoisted(() => {
         capabilities: {
           database_engine: null as string | null,
           data_role: null as string | null,
+          operations_available: true,
+          rollback_available: true,
           job_commands_available: false,
           storage_expansion_available: false,
           backup_restore_available: false,
           backup_available: false,
           restore_available: false,
           read_replicas_available: false,
+          unavailable_reasons: {} as Record<string, string>,
         },
         history: [
           {
@@ -96,12 +99,15 @@ describe("Operations", () => {
     hooks.operations.data.capabilities = {
       database_engine: null,
       data_role: null,
+      operations_available: true,
+      rollback_available: true,
       job_commands_available: false,
       storage_expansion_available: false,
       backup_restore_available: false,
       backup_available: false,
       restore_available: false,
       read_replicas_available: false,
+      unavailable_reasons: {},
     };
   });
 
@@ -173,6 +179,9 @@ describe("Operations", () => {
     hooks.operations.data.capabilities = {
       database_engine: "postgres",
       data_role: "primary",
+      operations_available: true,
+      rollback_available: false,
+      unavailable_reasons: {},
       job_commands_available: false,
       storage_expansion_available: false,
       backup_restore_available: false,
@@ -193,6 +202,9 @@ describe("Operations", () => {
     hooks.operations.data.capabilities = {
       database_engine: "postgres",
       data_role: "primary",
+      operations_available: true,
+      rollback_available: false,
+      unavailable_reasons: {},
       job_commands_available: false,
       storage_expansion_available: true,
       backup_restore_available: true,
@@ -213,6 +225,9 @@ describe("Operations", () => {
     hooks.operations.data.capabilities = {
       database_engine: "postgres",
       data_role: "primary",
+      operations_available: true,
+      rollback_available: false,
+      unavailable_reasons: {},
       job_commands_available: false,
       storage_expansion_available: true,
       backup_restore_available: false,
@@ -226,11 +241,67 @@ describe("Operations", () => {
     expect(screen.getByText(/recovering one into a new cluster/)).toBeTruthy();
   });
 
-  it("says that the Docker runtime records but does not apply Kubernetes operations", () => {
-    hooks.runtimeTarget.data = { runtime: "docker" };
+  it("disables every control the runtime would not apply and says why", () => {
+    const reason =
+      "The Docker runtime does not apply service operations; only restoring an immutable release takes effect there.";
+    hooks.operations.data.capabilities = {
+      ...hooks.operations.data.capabilities,
+      operations_available: false,
+      unavailable_reasons: { operations: reason, jobs: reason },
+    };
     render(<Operations service={app} />);
 
-    expect(screen.getByText(/only a\s+Kubernetes runtime applies them/)).toBeTruthy();
+    expect(screen.getByRole("note").textContent).toBe(reason);
+    for (const name of ["Apply scale", "Save resources", "Apply autoscaling", "Save rollout", "Apply placement", "Save observability"]) {
+      // Disabled through the surrounding <fieldset disabled>.
+      expect(screen.getByRole("button", { name }).matches(":disabled")).toBe(true);
+    }
+    // Restoring a release still works on Docker.
+    expect((screen.getByRole("button", { name: "Restore" }) as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.getAllByText(reason)).toHaveLength(2);
+  });
+
+  it("disables release restore with the reason when the runtime cannot move traffic", () => {
+    const reason = "The Kubernetes runtime applies service operations only to services from a GitHub import.";
+    hooks.operations.data.capabilities = {
+      ...hooks.operations.data.capabilities,
+      operations_available: false,
+      rollback_available: false,
+      unavailable_reasons: { operations: reason, rollback: reason },
+    };
+    render(<Operations service={app} />);
+
+    expect((screen.getByRole("button", { name: "Restore" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getAllByText(reason).length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("hides backup for a service outside an import and shows the server's reason", () => {
+    const reason =
+      "The Kubernetes runtime applies service operations only to services from a GitHub import, and this service was not imported.";
+    hooks.operations.data.capabilities = {
+      database_engine: "postgres",
+      data_role: "primary",
+      operations_available: false,
+      rollback_available: false,
+      job_commands_available: false,
+      storage_expansion_available: false,
+      backup_restore_available: false,
+      backup_available: false,
+      restore_available: false,
+      read_replicas_available: false,
+      unavailable_reasons: {
+        operations: reason,
+        backup: reason,
+        read_replicas: reason,
+        storage_expansion: reason,
+      },
+    };
+    render(<Operations service={{ ...app, kind: "database" }} />);
+
+    expect(screen.queryByRole("button", { name: "Create backup" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Request replicas" })).toBeNull();
+    // Said once at the top and once, deduplicated, in the Data section.
+    expect(screen.getAllByText(reason)).toHaveLength(2);
   });
 
   it("is honest that blue/green and canary need a traffic manager", async () => {

@@ -263,6 +263,48 @@ rollback, jobs, backup, observability configuration; there is no restart) rather
 reconciler dispatches them and records their result, making refreshes and
 retried requests safe to reason about.
 
+An operation is accepted only when the active runtime will reconcile it;
+otherwise the request endpoint answers `422` with the reason instead of
+recording intent that would stay `pending` forever. Restoring an immutable
+release (`rollback`) is applied on every runtime. Every other kind (scale,
+resources, autoscaling, placement, rollout, jobs, schedules, observability,
+backup, read replicas, storage) is applied only by a Kubernetes release of a
+service from a GitHub-imported graph: the Docker runtime never applies them,
+and on Kubernetes a service outside an import is refused. The rule lives in
+one predicate, `kubernetes_operations_supported` in
+`services/operation_capabilities.py`. Data operations also need a
+catalog-managed PostgreSQL primary with CloudNativePG, and backups a configured
+destination. `GET /services/{id}/operations?format=envelope` returns one flag
+per dashboard control (`operations_available`, `rollback_available`,
+`job_commands_available`, `backup_available`, `read_replicas_available`,
+`storage_expansion_available`, `restore_available`) plus `unavailable_reasons`,
+derived from the same table, and the web Operations panel disables or hides
+each control and shows the reason. Intent accepted before this rule (or before
+a runtime switch) is failed by the worker with the same reason, so it no longer
+waits forever or redeploys an imported Docker app on every tick.
+
+### Fleet status
+
+`GET /nodes` computes liveness and instance counts on every read; nothing is
+rewritten in the database:
+
+- `effective_status` is `stale` when the stored status is healthy but the last
+  heartbeat is older than `RUDDER_NODE_HEARTBEAT_STALE_SECONDS` (default 30 s)
+  or never arrived. A stale node is never shown healthy.
+- `role` is `workload_host` for a Docker agent under the Docker runtime,
+  `local_agent` for a Docker agent under the Kubernetes runtime, and
+  `accounting_only` for the virtual node a managed cluster (GKE, EKS, AKS) uses.
+  Under `RUDDER_RUNTIME=kubernetes` workloads run as Pods the cluster schedules,
+  never on the agent; on Kind the agent's node row only anchors `Instance`
+  accounting for those Pods (`Instance.node_id` is still required).
+- `instances` and `current_instance_count` include only current instances: a
+  status of starting, healthy, unhealthy or draining on a live or deploying
+  release. Under Kubernetes the release must also belong to a GitHub-imported
+  graph, so Docker-era rows left on the agent are history.
+  `historical_instance_count` counts the rest. `healthy_instance_count` is 0 on
+  a Docker workload host that is not effectively healthy, because nothing has
+  confirmed its containers since the heartbeats stopped.
+
 Database backup is an operation; database restore is not. `POST
 /services/{id}/operations/data/restore` always answers `422`, because Rudder
 has no recovery-cluster cutover. Point-in-time recovery from a

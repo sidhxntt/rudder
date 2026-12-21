@@ -80,5 +80,42 @@ class NodeRead(BaseModel):
     reported_state: dict | None
 
 
+class EffectiveNodeStatusRead(StrEnum):
+    """Computed liveness. ``stale`` means the stored status says healthy but
+    no heartbeat arrived within ``stale_after_seconds``."""
+
+    HEALTHY = "healthy"
+    STALE = "stale"
+    UNREACHABLE = "unreachable"
+    DRAINING = "draining"
+
+
+class NodeRoleRead(StrEnum):
+    """What the node is for under the active runtime.
+
+    ``workload_host``: a Docker agent that runs workloads (Docker runtime).
+    ``local_agent``: a Docker agent registered while the Kubernetes runtime is
+    active. Workloads run as Pods the cluster schedules, not on this agent; on
+    Kind its row also anchors Instance accounting for those Pods.
+    ``accounting_only``: a virtual row for a managed cluster (GKE, EKS, AKS)
+    that exists only to satisfy Instance accounting.
+    """
+
+    WORKLOAD_HOST = "workload_host"
+    LOCAL_AGENT = "local_agent"
+    ACCOUNTING_ONLY = "accounting_only"
+
+
 class NodeReadWithInstances(NodeRead):
+    # ``status`` above is the stored value; these fields are computed on read.
+    effective_status: EffectiveNodeStatusRead
+    role: NodeRoleRead
+    heartbeat_age_seconds: int | None = None
+    stale_after_seconds: int
+    # Only current instances: a non-terminal status on a live or deploying
+    # release (and, under Kubernetes, one from a GitHub-imported graph).
     instances: list[InstanceRead] = []
+    current_instance_count: int = 0
+    healthy_instance_count: int = 0
+    # Rows that are kept for history but are not running anything now.
+    historical_instance_count: int = 0

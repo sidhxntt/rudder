@@ -22,11 +22,83 @@ from rudder_cp.models import (
     GitHubImportService,
     OperationKind,
     OperationStatus,
+    Service,
     ServiceOperation,
     ServiceOperationsState,
 )
 from rudder_cp.models.base import utc_now
+from rudder_cp.services.operation_capabilities import reconcile_blocker
 from rudder_cp.services.rollbacks import restore_immutable_deployment
+
+
+def fail_unreconcilable_operations(session: Session, *, settings: Settings) -> int:
+    """Close pending intent that the active runtime will never apply.
+
+    The request endpoints now refuse such operations, but rows accepted
+    earlier (or before a runtime switch) would otherwise stay ``pending``
+    forever. On the Docker runtime they also kept the service's
+    ``pending_reconciliation`` flag set, so an imported app was redeployed on
+    every worker tick. Each row is failed with the same reason the API gives;
+    nothing is deleted.
+    """
+    rows = session.exec(
+        select(ServiceOperation).where(
+            ServiceOperation.status == OperationStatus.PENDING,
+            ServiceOperation.kind != OperationKind.ROLLBACK,
+        )
+    ).all()
+    failed_by_service: dict[UUID, set[str]] = {}
+    for operation in rows:
+        service = session.get(Service, operation.service_id)
+        if service is None:
+            continue
+        reason = reconcile_blocker(session, service, settings, operation.kind)
+        if reason is None:
+            continue
+        operation.status = OperationStatus.FAILED
+        operation.observed = {"status": "failed", "reason": reason}
+        operation.error_message = reason
+        operation.completed_at = datetime.now(UTC)
+        session.add(operation)
+        failed_by_service.setdefault(operation.service_id, set()).add(str(operation.id))
+
+    for service_id, failed_ids in failed_by_service.items():
+        still_pending = session.exec(
+            select(ServiceOperation.id).where(
+                ServiceOperation.service_id == service_id,
+                ServiceOperation.status.in_(  # type: ignore[attr-defined]
+                    [OperationStatus.PENDING, OperationStatus.PROGRESSING]
+                ),
+                ServiceOperation.id.not_in(  # type: ignore[attr-defined]
+                    [UUID(value) for value in failed_ids]
+                ),
+            )
+        ).first()
+        state = session.exec(
+            select(ServiceOperationsState).where(ServiceOperationsState.service_id == service_id)
+        ).first()
+        if state is None or still_pending is not None:
+            continue
+        desired = dict(state.desired)
+        backups = desired.get("backups")
+        # A backup is a one-shot action; a failed one must not run later.
+        if isinstance(backups, dict) and backups.get("operation_id") in failed_ids:
+            desired.pop("backups")
+        state.desired = desired
+        state.pending_reconciliation = False
+        state.observed = {
+            **state.observed,
+            "reconciliation": {
+                "pending": False,
+                "applied_version": state.version,
+                "status": "failed",
+            },
+        }
+        state.updated_at = utc_now()
+        session.add(state)
+    if failed_by_service:
+        session.commit()
+    return sum(len(ids) for ids in failed_by_service.values())
 
 
 async def reconcile_pending_rollbacks(session: Session, *, settings: Settings) -> int:

@@ -7,7 +7,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Header, HTTPException, status
 from sqlmodel import Session
 
-from rudder_cp.config import get_settings
+from rudder_cp.config import Settings, get_settings
 from rudder_cp.db import get_session
 from rudder_cp.routers.auth import CurrentUser
 from rudder_cp.schemas.nodes import (
@@ -108,17 +108,36 @@ async def process_heartbeat(
 async def list_nodes(
     db: SessionDep,
     _: CurrentUser,
+    settings: Annotated[Settings | None, Depends(get_settings)] = None,
 ) -> list[NodeReadWithInstances]:
-    """List all nodes with their instances."""
+    """List every node with computed liveness and its current instances.
+
+    ``status`` is the stored value. ``effective_status`` never reports a node
+    healthy once its heartbeat is older than ``stale_after_seconds``, and the
+    instance list and counts exclude rows that are no longer current (see
+    ``services.nodes.fleet_view``).
+    """
+    active = settings or get_settings()
     return [
         NodeReadWithInstances(
-            # Validate through the base model so the response-only ``instances``
-            # field is supplied exactly once below.
-            **NodeRead.model_validate(node, from_attributes=True).model_dump(),
+            # Validate through the base model so the response-only fields are
+            # supplied exactly once below.
+            **NodeRead.model_validate(view.node, from_attributes=True).model_dump(),
+            effective_status=view.effective_status,
+            role=view.role,
+            heartbeat_age_seconds=view.heartbeat_age_seconds,
+            stale_after_seconds=view.stale_after_seconds,
             instances=[
                 InstanceRead.model_validate(instance, from_attributes=True)
-                for instance in instances
+                for instance in view.current_instances
             ],
+            current_instance_count=len(view.current_instances),
+            healthy_instance_count=view.healthy_instance_count,
+            historical_instance_count=view.historical_instance_count,
         )
-        for node, instances in node_service.get_all_nodes_with_instances(db)
+        for view in node_service.fleet_view(
+            db,
+            runtime=active.runtime,
+            stale_after_seconds=active.node_heartbeat_stale_seconds,
+        )
     ]
