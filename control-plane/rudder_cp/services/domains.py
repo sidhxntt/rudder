@@ -27,7 +27,7 @@ from rudder_cp.schemas.common import (
     InvalidRequestError,
     NotFoundError,
 )
-from rudder_cp.schemas.domain import DomainCreate, DomainReplace, DomainUpdate
+from rudder_cp.schemas.domain import DomainCreate, DomainRead, DomainReplace, DomainUpdate
 from rudder_cp.services.naming import system_hostname
 
 SYSTEM_DOMAIN_IMMUTABLE = "system_domain_immutable"
@@ -45,19 +45,37 @@ def resolve_tls_enabled(explicit: bool | None) -> bool:
     return get_settings().tls_mode == "acme"
 
 
-def public_url(hostname: str, settings: Settings) -> str:
+def public_url(hostname: str, settings: Settings, *, tls_enabled: bool = True) -> str:
     """The browser URL for a routed hostname on the configured runtime.
 
-    With ``RUDDER_TLS_MODE=acme`` routes are HTTPS on 443. Otherwise they are
-    plain HTTP: the Kubernetes ingress (Kind or GKE) listens on port 80, while
-    the Docker runtime's Traefik is published on ``RUDDER_TRAEFIK_HTTP_PORT``
-    (8082 by default in ``docker-compose.dev.yml``), which must be in the URL.
+    With ``RUDDER_TLS_MODE=acme`` routes are HTTPS on 443, unless the domain
+    opted out of TLS (``tls_enabled=False``), in which case Traefik routes it on
+    the plain HTTP entrypoint (see ``traefik.render_router``). Otherwise they
+    are plain HTTP: the Kubernetes ingress (Kind or GKE) listens on port 80,
+    while the Docker runtime's Traefik is published on
+    ``RUDDER_TRAEFIK_HTTP_PORT`` (8082 by default in
+    ``docker-compose.dev.yml``), which must be in the URL.
     """
-    if settings.tls_mode == "acme":
+    if settings.tls_mode == "acme" and tls_enabled:
         return f"https://{hostname}"
     if settings.runtime == "docker" and settings.traefik_http_port != 80:
         return f"http://{hostname}:{settings.traefik_http_port}"
     return f"http://{hostname}"
+
+
+def domain_url(domain: Domain, settings: Settings) -> str:
+    """The browser URL for one Domain row: ``public_url`` plus its TLS flag."""
+    return public_url(domain.hostname, settings, tls_enabled=domain.tls_enabled)
+
+
+def domain_read(domain: Domain, settings: Settings) -> DomainRead:
+    """The API read model of a Domain, carrying its computed public ``url``.
+
+    Clients must not rebuild the URL from ``hostname``: the scheme follows
+    ``RUDDER_TLS_MODE`` and the Docker runtime adds the Traefik port.
+    """
+    fields = {name: getattr(domain, name) for name in DomainRead.model_fields if name != "url"}
+    return DomainRead.model_validate({**fields, "url": domain_url(domain, settings)})
 
 
 # --------------------------------------------------------------------------

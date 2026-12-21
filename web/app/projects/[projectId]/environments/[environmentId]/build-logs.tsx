@@ -24,9 +24,8 @@ const TERMINAL: ReadonlySet<Deployment["status"]> = new Set([
 ]);
 
 /**
- * BUILD logs. Not runtime logs — those exist in the control plane (SSE
- * `GET /services/{id}/runtime-log`) and the CLI (`rudder logs --runtime`), but
- * this tree has no web view for them yet.
+ * BUILD logs. Runtime logs (SSE `GET /services/{id}/runtime-log`) are a
+ * separate tab, rendered by `runtime-logs.tsx`.
  *
  * One SSE subscription per selected deployment, opened on mount and aborted on
  * unmount or when the selection changes. A just-queued deployment has no log
@@ -193,23 +192,7 @@ export function BuildLogs({ deployment }: { deployment: Deployment | null }) {
           <LogNotice title="Stream disconnected" detail={stream.message} tone="failed" />
         ) : null}
 
-        <ol className="font-mono text-micro leading-5 text-ink-secondary">
-          {lines.map((line, index) => {
-            const level = logLevel(line);
-            return (
-              <li
-                key={`${index}-${line}`}
-                className="group grid grid-cols-[3.25rem_4.7rem_minmax(0,1fr)] gap-md px-lg py-px hover:bg-surface-soft/70"
-              >
-                <span className="select-none text-right text-ink-faint transition-colors group-hover:text-ink-mute">
-                  {String(index + 1).padStart(3, "0")}
-                </span>
-                <span className={`select-none font-medium ${level.className}`}>[{level.label}]</span>
-                <span className={`whitespace-pre-wrap break-words ${level.className}`}>{cleanLogMessage(line)}</span>
-              </li>
-            );
-          })}
-        </ol>
+        <LogLines lines={lines} />
 
         {stream.phase === "ended" && lines.length === 0 ? (
           <LogNotice title="Build finished" detail="The builder completed without emitting output." />
@@ -236,7 +219,35 @@ export function BuildLogs({ deployment }: { deployment: Deployment | null }) {
   );
 }
 
-function LogNotice({
+/**
+ * Numbered, level-tinted log lines. Shared by build and runtime logs.
+ * `firstLine` is the 1-based number of `lines[0]`, so a view that keeps only
+ * the tail of a long log still numbers lines by their place in it.
+ */
+export function LogLines({ lines, firstLine = 1 }: { lines: readonly string[]; firstLine?: number }) {
+  return (
+    <ol className="font-mono text-micro leading-5 text-ink-secondary">
+      {lines.map((line, index) => {
+        const level = logLevel(line);
+        const number = firstLine + index;
+        return (
+          <li
+            key={`${number}-${line}`}
+            className="group grid grid-cols-[3.25rem_4.7rem_minmax(0,1fr)] gap-md px-lg py-px hover:bg-surface-soft/70"
+          >
+            <span className="select-none text-right text-ink-faint transition-colors group-hover:text-ink-mute">
+              {String(number).padStart(3, "0")}
+            </span>
+            <span className={`select-none font-medium ${level.className}`}>[{level.label}]</span>
+            <span className={`whitespace-pre-wrap break-words ${level.className}`}>{cleanLogMessage(line)}</span>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+export function LogNotice({
   title,
   detail,
   tone = "quiet",
@@ -287,7 +298,7 @@ function statusClass(stream: Stream): string {
   return `inline-flex shrink-0 items-center gap-xxs rounded-xs border border-hairline bg-surface-inset px-xs py-xxs text-micro ${tone}`;
 }
 
-function isTransientLogError(cause: unknown): boolean {
+export function isTransientLogError(cause: unknown): boolean {
   return (
     cause instanceof TypeError ||
     (cause instanceof ApiError && cause.status >= 500 && cause.status <= 599)
