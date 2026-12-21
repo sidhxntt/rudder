@@ -87,7 +87,10 @@ The reconciler runs repeatedly after deployment. It can:
 - Mark a Docker node unavailable when its agent stops sending heartbeats.
 - Notice a missing container or Pod.
 - Recreate eligible stateless web apps and workers.
-- Process saved actions such as restart, scale, or delete.
+- Apply saved operations such as scale, resources, rollback, or a database
+  backup. On Kubernetes every operation applies; the Docker runtime applies
+  only rollbacks and refuses the rest with a reason. There is no restart
+  operation.
 - Retry a GitHub pull-request notification after a temporary failure.
 
 It does not automatically move a stateful workload if its data may be tied to

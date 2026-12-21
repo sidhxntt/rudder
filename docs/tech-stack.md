@@ -127,6 +127,11 @@ is meaningful rather than decorative: a project is represented as services
 and dependencies, with canvas positions stored as metadata. React Query owns
 request caching, loading/error state, and safe invalidation after mutations.
 
+The console is styled with Tailwind CSS over the tokens in
+`web/styles/tokens.css`; [`DESIGN.md`](../DESIGN.md) documents that system,
+which follows the homepage (dusk palette, Fraunces and Inter Tight self-hosted
+with `next/font`, pill actions).
+
 Next.js/React make a responsive operator interface straightforward, but they
 do not make the platform secure by themselves. Every sensitive action must
 still be authorized by FastAPI; the API is the security boundary. The UI tests
@@ -318,14 +323,17 @@ Kubernetes client rather than shelling out to `kubectl`. That makes rendered
 resources testable, enables structured API errors, and keeps the desired-state
 logic inside the same authorization and transaction model as other API work.
 
-One Rudder environment maps to a dedicated namespace. Imported services map
-roughly as follows:
+One Rudder environment maps to a dedicated namespace. Services of an imported
+graph and directly created services (a repository, Docker-image or catalog
+database service) map roughly as follows:
 
 - stateless applications/workers become Deployments;
 - stateful dependencies become StatefulSets with PVCs;
 - private components receive ClusterIP Services and CoreDNS names;
 - only explicitly public apps receive an Ingress;
-- candidate releases must become ready before stable traffic promotion.
+- candidate releases must become ready before stable traffic promotion;
+- superseded releases are scaled to zero and kept as rollback targets, up to
+  `RUDDER_KUBERNETES_RELEASE_RETENTION` per service.
 
 This approach gives an operational unit for quotas, policy, secrets, cleanup,
 and diagnostics. Namespace isolation is useful, but a complete commercial
@@ -337,7 +345,8 @@ provider-isolation work beyond a namespace.
 Kind creates Kubernetes-in-Docker for local verification. The bootstrap script
 installs Calico (so NetworkPolicy is enforced), ingress-nginx, and optionally
 CloudNativePG. `make verify-kind` creates a disposable composed release and
-checks routing, candidate failure behavior, cleanup, and isolation guardrails.
+checks routing, candidate failure behavior, cleanup, and isolation guardrails;
+`make verify-kind-standalone` does the same for directly created services.
 
 MinIO is an S3-compatible local object store used for local CloudNativePG
 backup tests. It is deliberately **not** the GKE backup path and its local

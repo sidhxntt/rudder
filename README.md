@@ -47,7 +47,9 @@ FastAPI control plane + PostgreSQL
 The control plane owns desired state. Runtime adapters create the actual
 workloads, and reconciliation compares the two. A failed candidate release
 does not replace a healthy live release; rollback repoints the stable route to
-a healthy immutable release instead of rebuilding it.
+a healthy immutable release instead of rebuilding it. On Kubernetes a
+superseded release is stopped (scaled to zero) and kept as a rollback target,
+so a rollback first scales it back up and waits for readiness.
 
 ## Repository layout
 
@@ -88,9 +90,10 @@ curl http://localhost:9000/healthz  # Docker node agent
 
 ## Documentation
 
-Read the complete guide in the live [Rudder GitHub Wiki](https://github.com/sidhxntt/rudder/wiki).
-The repository [documentation index](docs/index.md) is the source of truth
-from which that Wiki is generated. Together, they cover:
+The repository [documentation index](docs/index.md) is the source of truth.
+The [Rudder GitHub Wiki](https://github.com/sidhxntt/rudder/wiki) is generated
+from it; publishing the Wiki is an
+[open owner step](docs/index.md#open-owner-decisions). Together, they cover:
 
 - [Overview](docs/overview.md) — problem, concepts, and phased strategy
 - [Architecture](docs/architecture.md) — deployment flow and boundaries
@@ -99,7 +102,7 @@ from which that Wiki is generated. Together, they cover:
   problems, solutions, evidence, and remaining boundaries
 - [Technology stack](docs/tech-stack.md) — components and rationale
 - [Configuration](docs/configuration.md) — local, GitHub, Kubernetes, GKE,
-  backup, CLI, and optional AI settings
+  EKS, AKS, BuildKit, backup, CLI, and optional AI settings
 - [GKE operations](docs/gke-operations.md) — preflight, Terraform, bootstrap,
   verification, capacity gates, recovery boundaries, and pause/resume
 - [EKS operations](docs/eks-operations.md) and
@@ -109,9 +112,10 @@ from which that Wiki is generated. Together, they cover:
   reference, the EKS and AKS providers, and the `CloudProvider` interface
 - [Phase 4 evidence](docs/evidence/phase-4-controlled-beta.md) — dated,
   point-in-time controlled-beta verification and remaining gates
-- Kind evidence, [2026-12-20](docs/evidence/kind-local-2026-12-20.md) and
-  [2026-12-21](docs/evidence/kind-local-2026-12-21.md) — local end-to-end runs,
-  including a CloudNativePG point-in-time recovery
+- Kind evidence, [2026-12-20](docs/evidence/kind-local-2026-12-20.md),
+  [2026-12-21](docs/evidence/kind-local-2026-12-21.md) and
+  [2026-12-21, directly created services](docs/evidence/kind-local-2026-12-21-standalone.md)
+  — local end-to-end runs, including a CloudNativePG point-in-time recovery
 - [Phase 0–9 retrospectives](docs/phases/) — design choices, challenges,
   verification, operations, and cost considerations
 
@@ -142,7 +146,7 @@ The teardown and resume procedure is in
 
 | Target or capability | Status |
 |---|---|
-| Kind (local) | Verified, with dated evidence on 2026-12-20 and 2026-12-21 |
+| Kind (local) | Verified: [2026-12-20](docs/evidence/kind-local-2026-12-20.md), [2026-12-21](docs/evidence/kind-local-2026-12-21.md), [directly created services](docs/evidence/kind-local-2026-12-21-standalone.md) |
 | GKE | Verified (historical, through 2026-08-15); paused for cost; resume with the [one-session checklist](docs/gke-operations.md#resume-checklist-one-paid-session) |
 | EKS (AWS) and AKS (Azure) | Implemented (contract-tested), not Verified; never run on either cloud |
 | Rootless BuildKit (EKS/AKS builds) | Implemented and contract-tested |

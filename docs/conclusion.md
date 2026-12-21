@@ -68,8 +68,9 @@ tenancy material is a design map only.
 The repository contains extensive automated tests and documented evidence
 records, including the
 [Phase 4 controlled-beta record](evidence/phase-4-controlled-beta.md) and the
-Kind runs of [2026-12-20](evidence/kind-local-2026-12-20.md) and
-[2026-12-21](evidence/kind-local-2026-12-21.md).
+Kind runs of [2026-12-20](evidence/kind-local-2026-12-20.md),
+[2026-12-21](evidence/kind-local-2026-12-21.md), and
+[2026-12-21 for directly created services](evidence/kind-local-2026-12-21-standalone.md).
 Some cloud or live-cluster acceptance requires real credentials, a correctly
 provisioned cluster, DNS, and sufficient capacity. Such work must be verified
 in that target environment; a green fake-runtime test is valuable but not a

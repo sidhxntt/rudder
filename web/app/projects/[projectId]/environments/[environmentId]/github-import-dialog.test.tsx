@@ -144,4 +144,34 @@ describe("GitHubImportDialog", () => {
     resolveBootstrap?.({ ok: true, json: async () => ({ status: "ready" }) });
     await waitFor(() => expect(hooks.confirm.mutateAsync).toHaveBeenCalledOnce());
   });
+
+  it("explains the organization rule instead of looping back to GitHub when no installation is usable", async () => {
+    const user = userEvent.setup();
+    const assign = vi.fn();
+    vi.stubGlobal("location", { ...window.location, assign });
+    const savedStatus = hooks.status.data;
+    const savedInstallations = hooks.installations.data;
+    (hooks.status as { data: { configured: boolean; install_url: string | null } }).data = {
+      configured: true,
+      install_url: "https://github.com/apps/rudder/installations/new",
+    };
+    hooks.installations.data = [];
+    try {
+      render(<GitHubImportDialog />);
+      await user.click(screen.getByRole("button", { name: "Import from GitHub" }));
+      await user.click(screen.getByRole("button", { name: "Next: repository" }));
+
+      expect(screen.getByText("No GitHub connection you can use yet")).toBeTruthy();
+      expect(
+        screen.getByText(/Installations on organizations can only be used by the Rudder admin/),
+      ).toBeTruthy();
+      const link = screen.getByRole("link", { name: "Install the GitHub App" });
+      expect(link.getAttribute("href")).toBe("https://github.com/apps/rudder/installations/new");
+      expect(assign).not.toHaveBeenCalled();
+    } finally {
+      hooks.status.data = savedStatus;
+      hooks.installations.data = savedInstallations;
+      vi.unstubAllGlobals();
+    }
+  });
 });

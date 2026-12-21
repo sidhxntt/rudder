@@ -161,13 +161,20 @@ while ordinary release cleanup is structurally unable to delete stateful PVCs.
 
 Runtime, deployment, namespace, logs, metrics, and verifier tests cover
 translation, readiness, compensation, isolation configuration, and teardown.
-Kind is the disposable contract harness; GKE supplies the cloud-specific proof.
+Kind is the disposable contract harness and is Verified by dated runs
+([2026-12-20](evidence/kind-local-2026-12-20.md),
+[2026-12-21](evidence/kind-local-2026-12-21.md), and
+[directly created services](evidence/kind-local-2026-12-21-standalone.md)):
+cross-namespace traffic was denied, ResourceQuota rejected an over-limit Pod,
+and failed candidates were cleaned up. GKE supplied the cloud-specific proof
+(historical, through 2026-08-15).
 
 ### Remaining boundary
 
-Automated manifests are not a substitute for a fresh live cross-namespace
-denial and quota-exhaustion drill on a healthy cluster. See
-[Phase 3](phases/phase-3.md).
+Kind proves the Kubernetes contract, not a cloud's IAM, load balancing, DNS,
+certificates or capacity; the same denial and quota drills have not been
+repeated on a managed cluster since the GKE beta was paused, and never on EKS
+or AKS. See [Phase 3](phases/phase-3.md).
 
 ## Phase 4: reaching GKE without hiding identity, recovery, or cost limits
 
@@ -242,7 +249,8 @@ Every preview may consume compute, PVC, DNS, certificate, and backup capacity.
 
 Clone creation is one transaction with reference rewrites and rollback on any
 failure. Volume declarations are copied, never production contents or node
-affinity. The PR number is the idempotency key for open, reopen, synchronize,
+affinity, and a clone gets a system domain only for a service that has one in
+the source, so private databases stay unrouted. The PR number is the idempotency key for open, reopen, synchronize,
 and close. Deletion waits with a monotonic timeout and leaves retriable catalog
 state if runtime cleanup is incomplete. A configured per-project PR limit caps
 capacity. Ready/queued GitHub comments use a durable retrying outbox. A PR
@@ -285,8 +293,13 @@ Database templates generate credentials once through encrypted variables.
 Runtime logs are bounded and record truncation; metrics use fixed sampling,
 compaction, and expiry tiers. Kubernetes metrics are best-effort and never gate
 deployment. Rollback re-promotes a known healthy immutable release without
-building again. Kubernetes RBAC keeps PVC deletion behind an explicit
-break-glass path.
+building again; on Kubernetes a superseded release is stopped (scaled to zero)
+and kept as a rollback target, so a rollback first scales it back up and waits
+for readiness, and only `RUDDER_KUBERNETES_RELEASE_RETENTION` stopped releases
+are kept per service. Database backup, read replicas and storage are applied
+in place to the CloudNativePG cluster rather than by re-releasing the
+application. Database restore is not a product operation (it answers `422`).
+Kubernetes RBAC keeps PVC deletion behind an explicit break-glass path.
 
 ### How it was verified
 
@@ -322,8 +335,9 @@ An explicit Dockerfile always wins. Otherwise deterministic detection selects
 Vite, CRA, static Next, Astro, or Next SSR behavior. Static builds use a
 multi-stage image and non-root nginx, with SPA fallback only where valid.
 Public build variables are prefix-allowlisted and changing them creates a new
-release. Each healthy deployment receives an immutable release-qualified
-domain; the normal service domain remains the movable live alias.
+release. Each healthy deployment of a publicly routed service receives an
+immutable release-qualified domain; the normal service domain remains the
+movable live alias. Private data services get neither.
 
 ### How it was verified
 
@@ -332,8 +346,10 @@ filtering, permanent domains, promotion, and dashboard history.
 
 ### Remaining boundary
 
-The strongest live proof remains two static releases: both permanent URLs must
-answer, the live alias must roll back without rebuilding, and fallback must
+The strongest live proof remains two static releases: on the Docker runtime
+both permanent URLs must answer (on Kubernetes the superseded release is
+stopped, so its pinned URL answers only after a rollback restores it), the live
+alias must roll back without rebuilding, and fallback must
 appear only for actual SPAs. DNS propagation and certificate issuance remain
 external dependencies with cost. See [Phase 7](phases/phase-7.md).
 
@@ -419,7 +435,7 @@ boundaries:
 | GitHub capability | Role in Rudder | What it is not |
 | --- | --- | --- |
 | GitHub OAuth | Authenticates a human for web sign-in and the CLI browser handoff, resolving users by immutable GitHub identity. | It is not the credential used to clone deployment source. |
-| GitHub App | Grants installation-scoped access to approved repositories. Short-lived installation tokens list repositories and branches, read source, check out the exact revision, and post PR environment comments. | It is not a user session and does not grant access to every repository owned by the user. |
+| GitHub App | Grants installation-scoped access to approved repositories. Short-lived installation tokens list repositories and branches, read source, check out the exact revision, and post PR environment comments. Rudder also scopes which installation each user may use: the admin every one, a GitHub OAuth user only the one on their own personal account; organization installations are admin-only. | It is not a user session and does not grant access to every repository owned by the user. |
 | Signed webhooks | HMAC-verified push and pull-request events start deployment or preview lifecycle work, with idempotency and retry-safe handling. | Receiving an unsigned HTTP request is never enough to queue a release. |
 | GitHub Packages | Hosts the scoped `@sidhxntt/rudder` npm package used to install the CLI. | It is not Rudder's application-image registry; local builds use the development registry and the GCP reference uses Artifact Registry. |
 

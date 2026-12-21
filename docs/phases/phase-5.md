@@ -16,13 +16,13 @@ The plan was deliberately database-first: copy a declarative graph, make the cop
 
 Variables can use `${{ServiceName.KEY}}`. Resolution is scoped to services in the same environment, so cloned references retain their names while naturally resolving to the cloned database/cache rather than production. The variable graph is checked for cycles on write; forward references are legal but fail clearly if still unresolved at deploy time.
 
-System domains are recreated for the target. Compose imports receive a new Compose project name and service-ID mapping, preventing preview and production releases from sharing a Compose namespace.
+System domains are recreated for the target, but only for services that have one in the source: a private database or cache stays unrouted in the copy (#169). Compose imports receive a new Compose project name and service-ID mapping, preventing preview and production releases from sharing a Compose namespace.
 
 ### Isolation and deletion
 
 Kubernetes is the production isolation model described in the [architecture guide](../architecture.md): an environment maps deterministically to a namespace. Namespace guardrails include default-deny networking, resource quota, and limit range. The old WireGuard subnet concept is intentionally deprecated and remains null. Docker remains a development/lab runtime, so it cannot claim the same network isolation.
 
-Destroy is ordered: remove runtime containers when relevant; wait for Kubernetes namespace deletion; then purge catalog rows and render routes. Namespace deletion is time-bounded and returns a retryable 503 instead of forgetting a DB row while PVCs, ingress, or finalizers are still alive. This prevents silent cost/resource leaks. Once Kubernetes confirms the namespace is gone, and only on a managed cluster whose backups are identity-ready, the control plane asks the backup identity broker to remove that namespace's backup identity binding (`DELETE /internal/backup-identities/cloudnativepg/{namespace}`). The call is best effort: a failure is logged and the deletion still completes. Implemented and unit tested; not yet verified on a cloud.
+Destroy is ordered: remove runtime containers when relevant; wait for Kubernetes namespace deletion; then purge catalog rows (including the PR-comment outbox rows of deployments that went live, #169) and render routes. Namespace deletion is time-bounded and returns a retryable 503 instead of forgetting a DB row while PVCs, ingress, or finalizers are still alive. This prevents silent cost/resource leaks. Once Kubernetes confirms the namespace is gone, and only on a managed cluster whose backups are identity-ready, the control plane asks the backup identity broker to remove that namespace's backup identity binding (`DELETE /internal/backup-identities/cloudnativepg/{namespace}`). The call is best effort: a failure is logged and the deletion still completes. Implemented and unit tested; not yet verified on a cloud.
 
 ### GitHub PR environments
 

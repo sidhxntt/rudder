@@ -40,16 +40,25 @@ are not built.
 
 ### Open owner decisions
 
-These are recorded, not decided:
+These are recorded, not decided; each needs the owner's own account or
+machine:
 
-- What to do with the uncommitted local deletion of `PRODUCT.md`.
+- Running `scripts/gcp-leftovers.sh`, `scripts/aws-leftovers.sh`, and
+  `scripts/azure-leftovers.sh` (read-only, owner credentials) to confirm that
+  no cloud resource still bills.
 - Which Helm chart versions to pin for the next GKE resume; they are not
   recorded in the repository.
 - Whether to make the gitleaks secret scan a required status check in branch
   protection; today it is not required.
-- Running `scripts/gcp-leftovers.sh`, `scripts/aws-leftovers.sh`, and
-  `scripts/azure-leftovers.sh` (read-only, owner credentials) to confirm that
-  no cloud resource still bills.
+- Publishing the GitHub Wiki: enable it, render with
+  `node scripts/render-github-wiki.mjs`, and push (see
+  [the Wiki publishing guide](wiki-publishing.md)).
+- In the local, untracked `.env`: rename `GITHUB_TOKEN` to
+  `RUDDER_GITHUB_TOKEN` (only the `RUDDER_` name is read) and add
+  `RUDDER_GITHUB_WEBHOOK_SECRET`, without which webhooks answer
+  `503 webhook_not_configured`.
+- What to do with the owner's uncommitted local files (`PRODUCT.md`,
+  `docs/overview.md`, and the `VERCEL_*` and `RUDDER_IN_*` notes).
 
 Decided on 2026-12-21: the homepage (`web/app/landing-page.tsx` and
 `web/components/rudder-hero.tsx`) is the brand source of truth, not the older
@@ -59,10 +68,11 @@ actions), and the signed-in console uses it too.
 
 ## GitHub Wiki publication
 
-The published [Rudder GitHub Wiki](https://github.com/sidhxntt/rudder/wiki)
-is generated from this repository documentation. These Markdown files remain
-the source of truth; follow [the Wiki publishing guide](wiki-publishing.md) to
-render and push updates without maintaining a second hand-edited copy.
+The [Rudder GitHub Wiki](https://github.com/sidhxntt/rudder/wiki) is generated
+from this repository documentation (publishing it is an owner step, above).
+These Markdown files remain the source of truth; follow
+[the Wiki publishing guide](wiki-publishing.md) to render and push updates
+without maintaining a second hand-edited copy.
 
 ## Start here: no prior Rudder knowledge required
 
