@@ -228,6 +228,13 @@ export interface Domain {
   deployment_id: string | null;
   is_system: boolean;
   tls_enabled: boolean;
+  /**
+   * The browser URL computed by the control plane (`services/domains.py`
+   * `public_url`): scheme from `RUDDER_TLS_MODE` and this domain's TLS flag,
+   * plus the Traefik port on the Docker runtime. Optional only so the UI keeps
+   * working against a control plane that predates the field.
+   */
+  url?: string;
   created_at: string;
 }
 

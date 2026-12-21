@@ -524,6 +524,19 @@ describe("main", () => {
     }));
   });
 
+  it("prints each domain's control-plane URL as given, Traefik port included", async () => {
+    useSelectedContext(["domain", "list", "--json"]);
+    const domains = [{ id: "domain", hostname: "web.production.localhost", tls_enabled: false, url: "http://web.production.localhost:8082" }];
+    const fetcher = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify(domains), { status: 200 }));
+    vi.stubGlobal("fetch", fetcher);
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+
+    await main();
+
+    expect(fetcher).toHaveBeenCalledWith("http://localhost:8000/environments/00000000-0000-4000-8000-000000000002/domains", expect.anything());
+    expect(JSON.parse(String(log.mock.calls[0][0]))[0].url).toBe("http://web.production.localhost:8082");
+  });
+
   it("uses an explicit --if-match version without reading the current one", async () => {
     useSelectedContext(["operation", "update", "--data", '{"replicas":2}', "--if-match", "4"]);
     const fetcher = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({ version: 5 }), { status: 200 }));

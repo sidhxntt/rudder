@@ -483,6 +483,14 @@ def test_public_url_matches_the_runtime_entrypoint(
     assert public_url("api.pr-1-abcd1234.localhost", settings) == expected
 
 
+def test_public_url_uses_http_for_a_domain_that_opted_out_of_tls() -> None:
+    settings = Settings(runtime="docker", tls_mode="acme", traefik_http_port=8082)  # type: ignore[arg-type]
+    assert public_url("api.example.com", settings, tls_enabled=False) == (
+        "http://api.example.com:8082"
+    )
+    assert public_url("api.example.com", settings) == "https://api.example.com"
+
+
 @pytest.mark.asyncio
 async def test_pr_environment_limit_comments_and_acknowledges(
     session: Session, tmp_path

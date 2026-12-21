@@ -91,6 +91,18 @@ export const STATUS_BG: Record<ServiceStatus, string> = {
 };
 
 /**
+ * The browser URL of one Domain. The control plane computes it (`url`), because
+ * only it knows the runtime: on local Docker, Traefik listens on
+ * `RUDDER_TRAEFIK_HTTP_PORT` (8082 by default), so `http://{hostname}` would
+ * miss it. The hostname-only construction is a fallback for an older control
+ * plane that does not send `url`.
+ */
+export function domainUrl(domain: Domain): string {
+  if (domain.url) return domain.url;
+  return `${domain.tls_enabled ? "https" : "http"}://${domain.hostname}`;
+}
+
+/**
  * The public URL of a service is its system Domain (D15 — routing is keyed on
  * Domain, never on Service). A database has none, by design.
  */
@@ -99,7 +111,16 @@ export function serviceUrl(service: Service, domains: readonly Domain[]): string
     (d) => d.target_type === "service" && d.service_id === service.id && d.is_system,
   );
   if (!domain) return null;
-  return `${domain.tls_enabled ? "https" : "http"}://${domain.hostname}`;
+  return domainUrl(domain);
+}
+
+/** Deployment id → its pinned release URL, for every deployment-targeted Domain. */
+export function deploymentUrls(domains: readonly Domain[]): Record<string, string> {
+  return Object.fromEntries(
+    domains
+      .filter((domain) => domain.target_type === "deployment" && domain.deployment_id)
+      .map((domain) => [domain.deployment_id as string, domainUrl(domain)]),
+  );
 }
 
 export function shortAgo(isoDate: string | null): string {

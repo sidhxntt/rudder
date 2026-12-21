@@ -60,6 +60,15 @@ Rudder maintains two kinds of domain target:
 Rollbacks move the stable alias to a healthy earlier deployment. They do not
 rebuild an artifact or invalidate a release-pinned URL.
 
+Every domain the API returns carries a `url` computed by the control plane
+(`public_url` in `control-plane/rudder_cp/services/domains.py`): HTTPS under
+`RUDDER_TLS_MODE=acme` unless the domain opted out of TLS, plain HTTP
+otherwise, and on the Docker runtime the Traefik port
+(`RUDDER_TRAEFIK_HTTP_PORT`, 8082 by default), for example
+`http://web.production.localhost:8082`. The web links service and
+deployment-pinned URLs through that field, and `rudder domain list` prints it,
+so neither client rebuilds a URL from the hostname.
+
 ## Application and frontend support — implemented
 
 The generic application route supports Dockerfiles and generated build
@@ -106,6 +115,14 @@ for actions such as scale, resources, rollout, rollback, scheduled and one-off
 jobs, backup, and observability configuration. There is no restart
 operation. Operations are executed by the control plane/reconciler, not by
 a browser making privileged infrastructure calls.
+
+Runtime logs are readable in both clients. The web's service panel has a
+**Runtime logs** tab beside **Build logs**: while the service has a running
+instance it follows `GET /services/{id}/runtime-log` over SSE, and when nothing
+is running it reads the retained output once (`follow=false`) and says the
+service is not running. If nothing has been collected yet it says so, and while
+an instance is running it retries until the worker collects the first snapshot.
+The CLI equivalent is `rudder logs SERVICE --runtime [--follow]`.
 
 Database restore is not one of them. A restore request is accepted only to be
 refused with `422`, because Rudder has no recovery-cluster cutover. Restoring a

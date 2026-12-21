@@ -93,7 +93,7 @@ comparable.
 
 | Command | API | Notes |
 | --- | --- | --- |
-| `project`, `env`, `service`, `var`, `domain` | project, environment, service, variable and domain routes | `settings` and `domain create` require a JSON body in `--data`. `service template` accepts `postgres`, `redis` or `mysql`. |
+| `project`, `env`, `service`, `var`, `domain` | project, environment, service, variable and domain routes | `settings` and `domain create` require a JSON body in `--data`. `service template` accepts `postgres`, `redis` or `mysql`. Each domain carries the control plane's computed `url` (with the Traefik port on local Docker); open that rather than the bare `hostname`. |
 | `deploy [SERVICE] [--commit SHA] [--follow]` | `POST /services/{id}/deploy`, then the build-log stream | With `--follow` the CLI waits for the worker to open the build log (up to two minutes), streams it, and exits `1` if the build fails. A successful build is not yet a live release: check `rudder deployment ID` or `rudder status`. |
 | `deployment ID` | `GET /deployments/{id}` | One deployment's status and error message. |
 | `history`, `rollback DEPLOYMENT_ID` | deployment history and instant rollback | Rollback repoints traffic to a prior healthy immutable release; nothing is rebuilt. |
