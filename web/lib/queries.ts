@@ -11,8 +11,10 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "./api";
 import type {
   AutoscalingOperationRequest,
+  DatabaseTemplate,
   Deployment,
   ResourceOperationRequest,
+  ServiceCreate,
   ServiceUpdate,
 } from "./types";
 
@@ -122,6 +124,32 @@ export function useProjects() {
   // CLI and web mutations share the same control plane. Polling keeps the
   // project inventory current when an operator works in a terminal elsewhere.
   return useQuery({ queryKey: keys.projects, queryFn: api.listProjects, refetchInterval: LIVE_POLL_MS });
+}
+
+export function useCreateProject() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (name: string) => api.createProject(name),
+    onSuccess: () => void client.invalidateQueries({ queryKey: keys.projects }),
+  });
+}
+
+/** Add one service to an environment: a repository or image service, or a catalog database. */
+export function useAddService(environmentId: string | undefined) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (
+      args: { kind: "service"; body: ServiceCreate } | { kind: "database"; template: DatabaseTemplate },
+    ) =>
+      args.kind === "service"
+        ? api.createService(environmentId ?? "", args.body)
+        : api.provisionDatabaseTemplate(environmentId ?? "", args.template),
+    onSuccess: () => {
+      if (!environmentId) return;
+      void client.invalidateQueries({ queryKey: keys.services(environmentId) });
+      void client.invalidateQueries({ queryKey: keys.domains(environmentId) });
+    },
+  });
 }
 
 export function useUpdateProject() {

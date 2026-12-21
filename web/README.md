@@ -55,6 +55,46 @@ A 401 from any query or mutation lands in the cache-level handler in
 the container died afterwards. The URL 503s. That renders `failed`, never
 `live`.
 
+## Release failure stage
+
+A Deployment has no stage column, and the build-log stream's `end` frame says
+only `succeeded` (the release went live) or `failed`, for the whole release.
+`failedStage` in `lib/status.ts` reads the stage from `image_tag`: the deploy
+worker sets it once an image exists (a finished build, a managed image, or the
+image a rollback reuses) and before any container starts. So a failed
+deployment with an image is labelled **deploy failed** and one without is
+**build failed** — in the build-log header, the Deploys tab and the detail
+panel's "latest release" notice. A failure is always in the failed colour, and
+the header's follow control reads **Log complete** once the log has ended
+rather than "Following".
+
+## Creating projects and services
+
+- **New project** (workspace page, `create-project-dialog.tsx`) calls `POST
+  /projects`, the same route as `rudder project create`; the control plane
+  creates the `production` environment with it. **Import from GitHub** stays
+  the way to start from a repository.
+- **Add service** (the `+` canvas action, or the empty canvas's button;
+  `add-service.tsx`) creates a repository service (`POST
+  /environments/{id}/services` with `source_repo`), a Docker-image service (the
+  same route with `build_config.managed_image` and no repository, so nothing is
+  built), or a reviewed database (`POST
+  /environments/{id}/database-templates/postgres|redis|mysql`). These are the
+  CLI's `service create` and `service template`. Adding never deploys.
+- **Kubernetes runtime.** That runtime releases GitHub-imported service graphs
+  only. When `GET /platform/runtime` reports `runtime: "kubernetes"`, the add
+  panel says so before anything is created, and a refused deploy (`422
+  kubernetes_requires_import`) is shown under the Deploy button with the
+  server's reason instead of a generic "deploy request failed".
+
+## Environment names
+
+Environments are shown by their real name everywhere: a local `production`
+environment is `production` in the sidebar, the top bar and the CLI. Where it
+runs (Local Docker, Kind, …) is the runtime badge's job. **Clone environment**
+always creates a non-production copy (`POST /environments/{id}/clone` sets
+`is_production=false`); it suggests `staging` when cloning production.
+
 ## Public URLs
 
 A service's link and each deployment-pinned link come from the Domain's `url`

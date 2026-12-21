@@ -10,7 +10,7 @@ it("gives a first deployment a clear topology starting point", () => {
   expect(canvasOperatorContext({ serviceCount: 0, selectedServiceName: null })).toEqual({
     eyebrow: "Deployment topology",
     title: "No service topology yet",
-    description: "Create a service to map its release and private dependencies here.",
+    description: "Add a service to map its release and private dependencies here.",
     command: "rudder service create",
   });
 });

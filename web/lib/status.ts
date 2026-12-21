@@ -65,6 +65,26 @@ export function latestDeployment(deployments: readonly Deployment[]): Deployment
   return newest;
 }
 
+/**
+ * Which stage of a release failed. The API has no stage column, but the deploy
+ * worker writes `image_tag` only once an image exists (a finished build, a
+ * managed image, or the immutable image a rollback reuses), before it starts
+ * any container. So a failed deployment *with* an image failed while
+ * releasing it — health check, traffic shift, route promotion — and one
+ * *without* an image never got past the build (or the refusal before it).
+ */
+export type ReleaseStage = "build" | "deploy";
+
+export function failedStage(deployment: Pick<Deployment, "image_tag">): ReleaseStage {
+  return deployment.image_tag ? "deploy" : "build";
+}
+
+/** One short word-pair per deployment row: a failure names its stage. */
+export function deploymentStatusLabel(deployment: Pick<Deployment, "status" | "image_tag">): string {
+  if (deployment.status === "failed") return `${failedStage(deployment)} failed`;
+  return deployment.status;
+}
+
 export const STATUS_LABEL: Record<ServiceStatus, string> = {
   live: "live",
   building: "building",

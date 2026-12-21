@@ -3,7 +3,23 @@ import { expect, it } from "vitest";
 
 import { ApiError } from "@/lib/api";
 
-import { actionErrorText, BackToWorkspaceButton } from "./top-bar";
+import {
+  actionErrorText,
+  BackToWorkspaceButton,
+  CLONE_LABEL,
+  clonePrompt,
+  defaultCloneName,
+} from "./top-bar";
+
+it("never offers to clone into production, because a clone is always non-production", () => {
+  expect(CLONE_LABEL).toBe("Clone environment");
+  expect(CLONE_LABEL).not.toMatch(/production/i);
+  expect(clonePrompt("production")).toBe(
+    "Clone production into a new non-production environment named:",
+  );
+  expect(defaultCloneName({ name: "production", is_production: true })).toBe("staging");
+  expect(defaultCloneName({ name: "staging", is_production: false })).toBe("staging-copy");
+});
 
 it("gives an environment operator a labeled path back to the workspace", () => {
   render(<BackToWorkspaceButton />);

@@ -8,6 +8,7 @@ import { useNodes, useProjects } from "@/lib/queries";
 import { useSession } from "@/lib/session";
 import { shortAgo } from "@/lib/status";
 
+import { CreateProjectDialog } from "./create-project-dialog";
 import { RuntimeBadge } from "./runtime-badge";
 import { GitHubImportDialog } from "./projects/[projectId]/environments/[environmentId]/github-import-dialog";
 
@@ -159,7 +160,10 @@ export default function WorkspacePage() {
                 <h2 id="projects-title" className="text-heading-lg text-ink">Project inventory</h2>
                 <p className="mt-xxs text-caption text-ink-mute">Open a project to inspect its environments and service topology.</p>
               </div>
-              {projects.isSuccess ? <span className="font-mono text-micro text-ink-faint">{projectList.length} total</span> : null}
+              <div className="flex shrink-0 items-center gap-md">
+                {projects.isSuccess ? <span className="font-mono text-micro text-ink-faint">{projectList.length} total</span> : null}
+                <CreateProjectDialog />
+              </div>
             </div>
 
             {projects.isPending ? <p className="py-xxl text-caption text-ink-mute">Loading your project inventory…</p> : null}
@@ -172,7 +176,7 @@ export default function WorkspacePage() {
             {projects.isSuccess && projectList.length === 0 ? (
               <div className="py-xxl">
                 <p className="text-heading-md text-ink">No projects yet.</p>
-                <p className="mt-xs max-w-lg text-caption text-ink-mute">Your first import creates a project, a production environment, and the services declared by its Compose release.</p>
+                <p className="mt-xs max-w-lg text-caption text-ink-mute">Your first import creates a project, a production environment, and the services declared by its Compose release. Or create an empty project with New project and add services on its canvas.</p>
               </div>
             ) : null}
             {projects.isSuccess && projectList.length > 0 ? (

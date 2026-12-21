@@ -129,6 +129,10 @@ export function renderCliError(error: unknown, json: boolean): void {
 export function humanErrorMessage(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
   if (error instanceof ApiError && error.status === 401) return `${message} Run \`rudder login\`, or set a valid RUDDER_TOKEN for automation.`;
+  // The Kubernetes runtime releases GitHub-imported service graphs only; nothing was queued.
+  if (error instanceof ApiError && isRecord(error.detail) && error.detail.code === "kubernetes_requires_import") {
+    return `Not deployable on the Kubernetes runtime. ${message} In the terminal, run \`rudder\` and choose "Create new from GitHub" to import the repository.`;
+  }
   return message;
 }
 
@@ -144,9 +148,20 @@ async function resolve(state: State, kind: "project" | "environment" | "service"
   if (matches.length > 1) throw new CliUsageError(`${capitalize(kind)} name ${wanted} is ambiguous; use one of: ${matches.map(row => row.id).join(", ")}.`);
   return matches[0]!.id as string;
 }
+/** "staging (uuid)" when the operator named it, the bare id when they passed one. */
+function named(supplied: string, id: string): string { return supplied === id ? id : `${supplied} (${id})`; }
 function capitalize(value: string): string { return value[0]!.toUpperCase() + value.slice(1); }
 async function confirm(state: State, question: string): Promise<void> { if (state.flags.yes) return; if (state.flags["no-interactive"] || !process.stdin.isTTY) throw new CliUsageError(`${question} Pass --yes to confirm.`); const answer = await p.confirm({ message: question }); if (p.isCancel(answer) || !answer) { p.cancel("Operation cancelled."); throw new CliCancellationError(); } }
 async function request(state: State, method: string, path: string, body?: unknown): Promise<unknown> { const result = await state.api.request(method, path, body); print(result, state.out); return result; }
+/**
+ * Every delete route answers `204 No Content`, which used to print `null`.
+ * Say what was deleted; `--json` gets one record instead of a bare `null`.
+ */
+export async function deleteResource(state: Pick<State, "api" | "out">, path: string, kind: string, id: string, label = id): Promise<void> {
+  const result = await state.api.request("DELETE", path);
+  if (state.out.json) return void print(result ?? { deleted: true, kind, id }, state.out);
+  success(`Deleted ${kind} ${label}.`, state.out);
+}
 async function streamOutput(state: State, path: string, source: "build" | "runtime"): Promise<{ outcome?: string; emitted: boolean }> {
   let emitted = false;
   try {
@@ -190,14 +205,32 @@ export async function waitForBuildLog<T>(
     }
   }
 }
+/**
+ * The build-log `end` frame says only `succeeded` or `failed` for the whole
+ * release, so the failed stage comes from the deployment record: the deploy
+ * worker sets `image_tag` once an image exists (built, managed, or reused by a
+ * rollback) and before any container starts. A failure with an image is a
+ * deploy-stage failure (health check, traffic shift, route promotion); one
+ * without an image never got past the build.
+ */
+export function failedReleaseMessage(deploymentId: string, deployment: unknown): string {
+  if (!isRecord(deployment)) return `Deployment ${deploymentId} failed. Run \`rudder deployment ${deploymentId}\` for the reason.`;
+  const reason = typeof deployment.error_message === "string" && deployment.error_message ? `: ${deployment.error_message}` : ".";
+  if (typeof deployment.image_tag === "string" && deployment.image_tag) {
+    return `Deploy failed for deployment ${deploymentId}; the image was built but the release did not go live${reason}`;
+  }
+  return `Build failed for deployment ${deploymentId}${reason}`;
+}
 async function followDeployment(state: State, deploymentId: string): Promise<void> {
   const { outcome, emitted } = await waitForBuildLog(state.api, deploymentId, () => streamOutput(state, `/deployments/${deploymentId}/build-log`, "build"));
   if (outcome === "failed") {
-    const error = new Error(`Build failed for deployment ${deploymentId}.`);
+    const deployment = await state.api.request("GET", `/deployments/${encodeURIComponent(deploymentId)}`).catch(() => undefined);
+    const error = new Error(failedReleaseMessage(deploymentId, deployment));
     if (state.out.json && emitted) { print({ error: toErrorEnvelope(error) }, state.out); throw new CliStreamOutputError(error); }
     throw error;
   }
-  if (outcome === "succeeded") success(`Build succeeded. Deployment ${deploymentId} continues to roll out; check \`rudder deployment ${deploymentId}\` or \`rudder status\`.`, state.out);
+  // The control plane closes the log with `succeeded` only after the release went live.
+  if (outcome === "succeeded") success(`Deployment ${deploymentId} is live.`, state.out);
 }
 function logRecord(message: string, source: "build" | "runtime"): { timestamp: string; source: string; level: string; message: string } {
   const leadingLevel = message.match(/^\s*\[(debug|info|warn|warning|error)\]/i)?.[1]?.toLowerCase();
@@ -321,11 +354,7 @@ export async function chooseProjectEnvironment(state: State): Promise<string | v
     throw new CliCancellationError();
   }
 
-  const environments = selectOptions(
-    await state.api.request("GET", `/projects/${project}/environments`),
-    "environment",
-    environment => localEnvironmentLabel(environment, state.api.baseUrl),
-  );
+  const environments = selectOptions(await state.api.request("GET", `/projects/${project}/environments`), "environment");
   if (!environments.length) throw new Error("No environments found. Create one with `rudder env create`.");
   const environment = await p.select({ message: "Choose environment", options: environments });
   if (p.isCancel(environment)) {
@@ -382,7 +411,7 @@ export async function chooseInitialProject(state: State): Promise<string | void>
   }
 
   const rawEnvironments = await state.api.request("GET", `/projects/${choice}/environments`);
-  const environments = selectOptions(rawEnvironments, "environment", environment => localEnvironmentLabel(environment, state.api.baseUrl));
+  const environments = selectOptions(rawEnvironments, "environment");
   if (!environments.length) throw new Error("This project has no environments.");
   const environment = preferredEnvironment(rawEnvironments, environments);
   state.context = { project: choice, environment };
@@ -404,16 +433,6 @@ function selectOptions(
     const label = labelFor(record);
     return typeof id === "string" ? [{ value: id, label: label ?? id }] : [];
   });
-}
-function localEnvironmentLabel(environment: Record<string, unknown>, baseUrl: string): string | undefined {
-  const name = typeof environment.name === "string" ? environment.name : undefined;
-  try {
-    const hostname = new URL(baseUrl).hostname;
-    if (environment.is_production === true && (hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1")) return "development";
-  } catch {
-    // Keep the API label when a custom endpoint is not a valid URL.
-  }
-  return name;
 }
 function preferredEnvironment(raw: unknown, options: Array<{ value: string; label: string }>): string {
   if (Array.isArray(raw)) {
@@ -442,7 +461,7 @@ async function project(s: State, action: string | undefined, a: string[]): Promi
   if (action === "settings") requireJsonBody(s.flags, "project settings");
   const id = await resolve(s, "project", a[0]);
   if (action === "use") { s.context.project = id; delete s.context.environment; delete s.context.service; await saveConfig(s.context, s.credentials); return void success("Project selected.", s.out); }
-  if (action === "delete") { await confirm(s, `Delete project ${id} and all its data?`); return void await request(s, "DELETE", `/projects/${id}`); }
+  if (action === "delete") { await confirm(s, `Delete project ${id} and all its data?`); return deleteResource(s, `/projects/${id}`, "project", id, named(a[0]!, id)); }
   if (action === "get") return void await request(s, "GET", `/projects/${id}`);
   return void await request(s, "PATCH", `/projects/${id}`, requireJsonBody(s.flags, "project settings"));
 }
@@ -459,7 +478,7 @@ async function environment(s: State, action: string | undefined, a: string[]): P
   const id = await resolve(s, "environment", a[0]);
   if (action === "use") { s.context.environment = id; delete s.context.service; await saveConfig(s.context, s.credentials); return void success("Environment selected.", s.out); }
   if (action === "clone") return void await request(s, "POST", `/environments/${id}/clone`, { name: a[1] });
-  if (action === "delete") { await confirm(s, `Destroy environment ${id}?`); return void await request(s, "DELETE", `/environments/${id}`); }
+  if (action === "delete") { await confirm(s, `Destroy environment ${id}?`); return deleteResource(s, `/environments/${id}`, "environment", id, named(a[0]!, id)); }
   if (action === "get") return void await request(s, "GET", `/environments/${id}`);
   return void await request(s, "PATCH", `/environments/${id}`, requireJsonBody(s.flags, "env settings"));
 }
@@ -479,7 +498,7 @@ async function service(s: State, action: string | undefined, a: string[]): Promi
   if (action === "use") { s.context.service = id; await saveConfig(s.context, s.credentials); return void success("Service selected.", s.out); }
   if (action === "get") return void await request(s, "GET", `/services/${id}`);
   if (action === "settings") return void await request(s, "PATCH", `/services/${id}`, requireJsonBody(s.flags, "service settings"));
-  await confirm(s, `Delete service ${id}?`); return void await request(s, "DELETE", `/services/${id}${s.flags["delete-volume"] ? "?confirm_volume_deletion=true" : ""}`);
+  await confirm(s, `Delete service ${id}?`); return deleteResource(s, `/services/${id}${s.flags["delete-volume"] ? "?confirm_volume_deletion=true" : ""}`, "service", id, named(a[0]!, id));
 }
 async function variable(s: State, action: string | undefined, a: string[]): Promise<void> {
   if (action === "list") requireNoPositionals(a, "var list");
@@ -490,7 +509,7 @@ async function variable(s: State, action: string | undefined, a: string[]): Prom
   if (action === "list") return void await request(s, "GET", `/services/${id}/variables`);
   const key = a[0]!;
   if (action === "set") return void await request(s, "PUT", `/services/${id}/variables/${encodeURIComponent(key)}`, { value: stringFlag(s.flags, "value") ?? a[1] });
-  await confirm(s, `Unset ${key}?`); return void await request(s, "DELETE", `/services/${id}/variables/${encodeURIComponent(key)}`);
+  await confirm(s, `Unset ${key}?`); return deleteResource(s, `/services/${id}/variables/${encodeURIComponent(key)}`, "variable", key);
 }
 async function operation(s: State, action: string | undefined, a: string[]): Promise<void> {
   if (action === "list" || action === "update") requireAtMostPositionals(a, 1, `operation ${action}`);
@@ -536,7 +555,7 @@ async function domain(s: State, action: string | undefined, a: string[]): Promis
   const env = await resolve(s, "environment");
   if (action === "list") return void await request(s, "GET", `/environments/${env}/domains`);
   if (action === "create") return void await request(s, "POST", `/environments/${env}/domains`, body);
-  if (action === "delete") { await confirm(s, `Delete domain ${a[0]}?`); return void await request(s, "DELETE", `/domains/${a[0]}`); }
+  if (action === "delete") { await confirm(s, `Delete domain ${a[0]}?`); return deleteResource(s, `/domains/${a[0]}`, "domain", a[0]!); }
   return void await request(s, "PATCH", `/domains/${a[0]}`, body);
 }
 async function advisor(s: State, action: string | undefined, a: string[]): Promise<void> {

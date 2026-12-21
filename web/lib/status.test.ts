@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { deploymentUrls, domainUrl, serviceUrl } from "./status";
+import { deploymentStatusLabel, deploymentUrls, domainUrl, failedStage, serviceUrl } from "./status";
 import type { Domain, Service } from "./types";
 
 function domain(overrides: Partial<Domain>): Domain {
@@ -63,5 +63,22 @@ describe("domain URLs", () => {
       "deployment-1": "http://d-abc.localhost:8082",
       "deployment-2": "http://d-def.localhost",
     });
+  });
+});
+
+describe("release failure stage", () => {
+  it("names the deploy stage when the build produced an image", () => {
+    expect(failedStage({ image_tag: "registry/app:abc" })).toBe("deploy");
+    expect(deploymentStatusLabel({ status: "failed", image_tag: "registry/app:abc" })).toBe("deploy failed");
+  });
+
+  it("names the build stage when no image was ever produced", () => {
+    expect(failedStage({ image_tag: null })).toBe("build");
+    expect(deploymentStatusLabel({ status: "failed", image_tag: null })).toBe("build failed");
+  });
+
+  it("leaves every other status as the API's own word", () => {
+    expect(deploymentStatusLabel({ status: "live", image_tag: "registry/app:abc" })).toBe("live");
+    expect(deploymentStatusLabel({ status: "building", image_tag: null })).toBe("building");
   });
 });

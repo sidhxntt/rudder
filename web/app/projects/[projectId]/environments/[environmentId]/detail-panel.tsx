@@ -5,7 +5,8 @@ import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useDeploy, useDeployments, useInstances, useRenameService, useRollbackDeployment } from "@/lib/queries";
-import { deploymentUrls, deriveServiceStatus, latestDeployment } from "@/lib/status";
+import { errorText, isKubernetesRequiresImport } from "@/lib/api";
+import { deploymentUrls, deriveServiceStatus, failedStage, latestDeployment } from "@/lib/status";
 import type { Domain, Instance, Service } from "@/lib/types";
 
 import { BuildLogs } from "./build-logs";
@@ -66,6 +67,27 @@ export function ServiceTabs({
         </button>
       ))}
     </div>
+  );
+}
+
+/**
+ * Why a deploy request was refused, in the server's own words. The Kubernetes
+ * runtime's import-only refusal gets a heading, because nothing was queued and
+ * pressing Deploy again cannot help.
+ */
+export function DeployRequestError({ error }: { error: unknown }) {
+  if (isKubernetesRequiresImport(error)) {
+    return (
+      <section role="alert" className="border-t border-hairline px-lg py-sm">
+        <p className="text-micro font-medium text-status-failed">Not deployable on the Kubernetes runtime</p>
+        <p className="pt-xxs text-micro text-ink-secondary">{errorText(error)}</p>
+      </section>
+    );
+  }
+  return (
+    <p role="alert" className="border-t border-hairline px-lg py-sm text-micro text-status-failed">
+      Deploy request failed: {errorText(error)}
+    </p>
   );
 }
 
@@ -246,7 +268,9 @@ export function DetailPanel({
           className="border-b border-hairline bg-surface-inset px-lg py-sm"
         >
           <div className="flex flex-wrap items-baseline gap-x-sm gap-y-xxs">
-            <p className="text-micro font-medium text-status-failed">latest deploy failed</p>
+            <p className="text-micro font-medium text-status-failed">
+              latest release: {failedStage(failedWhileServing)} failed
+            </p>
             <p className="text-micro text-ink-secondary">
               previous live deployment is still serving
             </p>
@@ -288,11 +312,7 @@ export function DetailPanel({
         {tab === "service-settings" ? <ServiceSettings service={service} /> : null}
       </section>
 
-      {deploy.isError ? (
-        <p className="border-t border-hairline px-lg py-sm text-micro text-status-failed">
-          deploy request failed
-        </p>
-      ) : null}
+      {deploy.isError ? <DeployRequestError error={deploy.error} /> : null}
       {rollback.isError ? (
         <p className="border-t border-hairline px-lg py-sm text-micro text-status-failed">
           rollback request failed

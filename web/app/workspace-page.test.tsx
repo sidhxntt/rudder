@@ -69,6 +69,10 @@ vi.mock("@/lib/queries", () => ({
   }),
 }));
 
+vi.mock("./create-project-dialog", () => ({
+  CreateProjectDialog: () => <button type="button">New project</button>,
+}));
+
 vi.mock("./projects/[projectId]/environments/[environmentId]/github-import-dialog", () => ({
   GitHubImportDialog: ({ triggerLabel }: { triggerLabel: string }) => <button type="button">{triggerLabel}</button>,
 }));
@@ -83,6 +87,13 @@ it("turns live workspace data into a scannable operator overview and inventory",
   expect(screen.getByRole("link", { name: /open checkout project/i }).getAttribute("href")).toBe("/projects/project-1");
   expect(screen.getByRole("heading", { name: "Fleet" })).toBeTruthy();
   expect(screen.getByText("runner-02")).toBeTruthy();
+});
+
+it("offers an empty project beside the GitHub import", () => {
+  render(<WorkspacePage />);
+
+  expect(screen.getByRole("button", { name: "New project" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Import from GitHub" })).toBeTruthy();
 });
 
 it("shows the runtime target the control plane reports, with its verification status", () => {

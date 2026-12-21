@@ -21,7 +21,7 @@ vi.mock("./context.js", async importOriginal => ({ ...await importOriginal<typeo
 vi.mock("@clack/prompts", () => prompts);
 vi.mock("./github-import-wizard.js", () => importWizard);
 
-import { CliCancellationError, CliUsageError, chooseInitialProject, chooseProjectEnvironment, chooseServiceForLogs, discardSession, exitCodeForError, humanErrorMessage, isDirectExecution, main, parseArgs, renderCliError, toErrorEnvelope, waitForBuildLog } from "./index.js";
+import { CliCancellationError, CliUsageError, chooseInitialProject, chooseProjectEnvironment, chooseServiceForLogs, discardSession, exitCodeForError, failedReleaseMessage, humanErrorMessage, isDirectExecution, main, parseArgs, renderCliError, toErrorEnvelope, waitForBuildLog } from "./index.js";
 import { ApiClient, ApiError } from "./client.js";
 
 const stdinTTY = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
@@ -118,12 +118,12 @@ describe("main", () => {
     expect(fetcher).toHaveBeenCalledWith("https://cp.example/protected", expect.objectContaining({ headers: expect.not.objectContaining({ authorization: "Bearer old-token" }) }));
   });
 
-  it("uses the web's development label for a local production environment", async () => {
+  it("names a local production environment by its real name, as the web does", async () => {
     prompts.select.mockResolvedValueOnce("project-id").mockResolvedValueOnce("environment-id");
     const api = { baseUrl: "http://localhost:8000", request: vi.fn().mockResolvedValueOnce([{ id: "project-id", name: "API" }]).mockResolvedValueOnce([{ id: "environment-id", name: "production", is_production: true }]) };
     const state = { api, context: {}, credentials: { url: "http://localhost:8000" }, flags: {}, out: { json: false } };
 
-    await expect(chooseProjectEnvironment(state as never)).resolves.toBe("Using API / development");
+    await expect(chooseProjectEnvironment(state as never)).resolves.toBe("Using API / production");
 
     expect(state.context).toEqual({ project: "project-id", environment: "environment-id" });
     expect(context.saveConfig).toHaveBeenCalledWith(state.context, state.credentials);
@@ -157,7 +157,7 @@ describe("main", () => {
     };
     const state = { api, context: {}, credentials: {}, flags: {}, out: { json: false } };
 
-    await expect(chooseInitialProject(state as never)).resolves.toBe("Using API / development");
+    await expect(chooseInitialProject(state as never)).resolves.toBe("Using API / production");
 
     expect(state.context).toEqual({ project: "project-id", environment: "environment-id" });
     expect(context.saveConfig).toHaveBeenCalledWith(state.context, state.credentials);
@@ -590,13 +590,85 @@ describe("main", () => {
     useSelectedContext(["deploy", "--follow"]);
     const fetcher = vi.fn()
       .mockResolvedValueOnce(new Response(JSON.stringify({ id: "deployment-id", status: "queued" }), { status: 202 }))
-      .mockResolvedValueOnce(new Response("data: npm ERR! missing script\n\nevent: end\ndata: failed\n\n", { status: 200 }));
+      .mockResolvedValueOnce(new Response("data: npm ERR! missing script\n\nevent: end\ndata: failed\n\n", { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ id: "deployment-id", status: "failed", image_tag: null, error_message: "docker build exited 1" }), { status: 200 }));
     vi.stubGlobal("fetch", fetcher);
     const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
 
-    await expect(main()).rejects.toThrow("Build failed for deployment deployment-id.");
+    await expect(main()).rejects.toThrow("Build failed for deployment deployment-id: docker build exited 1");
 
     expect(log.mock.calls.map(([line]) => line)).toEqual(["npm ERR! missing script"]);
+    expect(fetcher).toHaveBeenLastCalledWith("http://localhost:8000/deployments/deployment-id", expect.objectContaining({ method: "GET" }));
+  });
+
+  it("names the deploy stage when a release fails after its image was built", async () => {
+    useSelectedContext(["deploy", "--follow"]);
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ id: "deployment-id", status: "queued" }), { status: 202 }))
+      .mockResolvedValueOnce(new Response("data: built registry/app:abc\n\nevent: end\ndata: failed\n\n", { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ id: "deployment-id", status: "failed", image_tag: "registry/app:abc", error_message: "health check did not pass" }), { status: 200 }));
+    vi.stubGlobal("fetch", fetcher);
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+
+    const failure = main();
+    await expect(failure).rejects.toThrow("Deploy failed for deployment deployment-id; the image was built but the release did not go live: health check did not pass");
+    await expect(failure).rejects.not.toThrow(/Build failed/);
+  });
+
+  it("reports a live release when the log ends in success", async () => {
+    useSelectedContext(["deploy", "--follow"]);
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ id: "deployment-id", status: "queued" }), { status: 202 }))
+      .mockResolvedValueOnce(new Response("data: deployment is live\n\nevent: end\ndata: succeeded\n\n", { status: 200 })));
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+
+    await main();
+
+    expect(log.mock.calls.at(-1)?.[0]).toContain("Deployment deployment-id is live.");
+  });
+
+  it("falls back to a stage-neutral message when the deployment cannot be read", () => {
+    expect(failedReleaseMessage("d", undefined)).toBe("Deployment d failed. Run `rudder deployment d` for the reason.");
+    expect(failedReleaseMessage("d", { image_tag: null, error_message: null })).toBe("Build failed for deployment d.");
+  });
+
+  it("confirms env delete instead of printing the 204's null", async () => {
+    useSelectedContext(["env", "delete", "00000000-0000-4000-8000-000000000009", "--yes"]);
+    const fetcher = vi.fn().mockResolvedValueOnce(new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetcher);
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+
+    await main();
+
+    expect(fetcher).toHaveBeenCalledWith("http://localhost:8000/environments/00000000-0000-4000-8000-000000000009", expect.objectContaining({ method: "DELETE" }));
+    const printed = log.mock.calls.map(([line]) => String(line));
+    expect(printed).not.toContain("null");
+    expect(printed.at(-1)).toContain("Deleted environment 00000000-0000-4000-8000-000000000009.");
+  });
+
+  it("prints one JSON record for a delete in --json mode", async () => {
+    useSelectedContext(["env", "delete", "00000000-0000-4000-8000-000000000009", "--json", "--yes"]);
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(new Response(null, { status: 204 })));
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+
+    await main();
+
+    expect(log.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([
+      { deleted: true, kind: "environment", id: "00000000-0000-4000-8000-000000000009" },
+    ]);
+  });
+
+  it("explains the Kubernetes runtime's import-only deploy refusal", () => {
+    const refusal = new ApiError(422, "The Kubernetes runtime deploys GitHub-imported service graphs only.", {
+      code: "kubernetes_requires_import",
+      message: "The Kubernetes runtime deploys GitHub-imported service graphs only.",
+      details: { runtime: "kubernetes" },
+    });
+
+    expect(humanErrorMessage(refusal)).toBe(
+      'Not deployable on the Kubernetes runtime. The Kubernetes runtime deploys GitHub-imported service graphs only. In the terminal, run `rudder` and choose "Create new from GitHub" to import the repository.',
+    );
+    expect(toErrorEnvelope(refusal).code).toBe("kubernetes_requires_import");
   });
 
   it("adds a sign-in hint to 401 responses in human output", () => {

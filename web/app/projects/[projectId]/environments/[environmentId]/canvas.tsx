@@ -30,6 +30,7 @@ import type { Service } from "@/lib/types";
 import type { AdvisorProposal } from "@/lib/types";
 import { acceptAdvisorItem, scanAdvisor } from "@/lib/api";
 
+import { AddServicePanel } from "./add-service";
 import { DetailPanel } from "./detail-panel";
 import { composeManagedByServiceId, composeReleaseOwnerId } from "./compose-lifecycle";
 import { ServiceNode, type ServiceNodeData } from "./service-node";
@@ -72,7 +73,7 @@ export function canvasOperatorContext({
     return {
       eyebrow: "Deployment topology",
       title: "No service topology yet",
-      description: "Create a service to map its release and private dependencies here.",
+      description: "Add a service to map its release and private dependencies here.",
       command: "rudder service create",
     };
   }
@@ -186,6 +187,7 @@ export function EnvironmentCanvas({ environmentId }: { environmentId: string }) 
   const [nodes, setNodes] = useState<Node[]>([]);
   const [selectedServiceId, setSelectedServiceId] = useState<string | null>(null);
   const [projectSettingsOpen, setProjectSettingsOpen] = useState(false);
+  const [addServiceOpen, setAddServiceOpen] = useState(false);
   const [advisorPath, setAdvisorPath] = useState("");
   const [advisorProposal, setAdvisorProposal] = useState<AdvisorProposal | null>(null);
   const [advisorMessage, setAdvisorMessage] = useState("");
@@ -280,6 +282,13 @@ export function EnvironmentCanvas({ environmentId }: { environmentId: string }) 
   const onNodeClick = useCallback((_event: MouseEvent, node: Node) => {
     setSelectedServiceId(node.id);
     setProjectSettingsOpen(false);
+    setAddServiceOpen(false);
+  }, []);
+
+  const openAddService = useCallback(() => {
+    setSelectedServiceId(null);
+    setProjectSettingsOpen(false);
+    setAddServiceOpen(true);
   }, []);
 
   const selectedService = serviceList.find((service) => service.id === selectedServiceId) ?? null;
@@ -315,10 +324,22 @@ export function EnvironmentCanvas({ environmentId }: { environmentId: string }) 
               <Button
                 variant="outline"
                 size="icon"
+                aria-label="Add service"
+                title="Add service"
+                onClick={openAddService}
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true" className="h-4 w-4 fill-none stroke-current stroke-[1.8]">
+                  <path d="M12 5v14M5 12h14" strokeLinecap="round" />
+                </svg>
+              </Button>
+              <Button
+                variant="outline"
+                size="icon"
                 aria-label="Open project settings"
                 title="Project settings"
                 onClick={() => {
                   setSelectedServiceId(null);
+                  setAddServiceOpen(false);
                   setProjectSettingsOpen(true);
                 }}
               >
@@ -382,6 +403,11 @@ export function EnvironmentCanvas({ environmentId }: { environmentId: string }) 
               <p className="mx-auto mt-xs max-w-[34ch] text-caption leading-relaxed text-ink-mute">
                 Your release path and private dependencies will appear here as services are added.
               </p>
+              <div className="pointer-events-auto mt-lg flex justify-center">
+                <Button size="sm" onClick={openAddService}>
+                  Add a service
+                </Button>
+              </div>
               <p className="mt-md font-mono text-micro text-accent">{operatorContext.command}</p>
             </section>
           </div>
@@ -410,6 +436,27 @@ export function EnvironmentCanvas({ environmentId }: { environmentId: string }) 
             </button>
           </div>
           <ProjectSettings />
+        </aside>
+      ) : addServiceOpen ? (
+        <aside className="flex w-[36rem] shrink-0 flex-col border-l border-hairline bg-surface-soft">
+          <div className="flex items-center justify-between gap-md border-b border-hairline px-lg py-md">
+            <h2 className="text-heading-md text-ink">Add service</h2>
+            <button
+              type="button"
+              onClick={() => setAddServiceOpen(false)}
+              aria-label="Close add service"
+              className="rounded-xs px-xs py-xxs text-micro text-ink-faint hover:text-ink"
+            >
+              ✕
+            </button>
+          </div>
+          <AddServicePanel
+            environmentId={environmentId}
+            onCreated={(service) => {
+              setAddServiceOpen(false);
+              setSelectedServiceId(service.id);
+            }}
+          />
         </aside>
       ) : selectedService ? (
         <DetailPanel
