@@ -10,7 +10,7 @@ const hooks = vi.hoisted(() => {
       isError: false,
       data: {
         desired: {},
-        observed: { reconciliation: { status: "healthy" } },
+        observed: { reconciliation: { status: "healthy" } } as Record<string, unknown>,
         version: 1,
         pending_reconciliation: false,
         updated_at: "2026-07-28T00:00:00Z",
@@ -42,11 +42,13 @@ const hooks = vi.hoisted(() => {
     },
     deployments: { data: [{ id: "old", service_id: "service-1", status: "superseded", image_tag: "registry/app:old", commit_sha: "old", error_message: null, created_at: "2026-07-27T00:00:00Z", became_live_at: "2026-07-27T00:00:01Z" }] },
     mutation,
+    runtimeTarget: { data: undefined as { runtime: "docker" | "kubernetes" } | undefined },
   };
 });
 
 vi.mock("@/lib/queries", () => ({
   useServiceOperations: () => hooks.operations,
+  useRuntimeTarget: () => hooks.runtimeTarget,
   useDeployments: () => hooks.deployments,
   useScaleOperation: () => hooks.mutation,
   useResourcesOperation: () => hooks.mutation,
@@ -89,6 +91,8 @@ const app = {
 describe("Operations", () => {
   beforeEach(() => {
     hooks.mutation.mutate.mockClear();
+    hooks.runtimeTarget.data = undefined;
+    hooks.operations.data.observed = { reconciliation: { status: "healthy" } };
     hooks.operations.data.capabilities = {
       database_engine: null,
       data_role: null,
@@ -201,5 +205,45 @@ describe("Operations", () => {
     expect(screen.getByRole("button", { name: "Create backup" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Request replicas" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Request storage expansion" })).toBeTruthy();
+    expect(screen.getByText(/Database restore is not available in Rudder/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "see the restore drill" })).toBeTruthy();
+  });
+
+  it("never offers a database restore action, because the API refuses one", () => {
+    hooks.operations.data.capabilities = {
+      database_engine: "postgres",
+      data_role: "primary",
+      job_commands_available: false,
+      storage_expansion_available: true,
+      backup_restore_available: false,
+      backup_available: true,
+      restore_available: false,
+      read_replicas_available: true,
+    };
+    render(<Operations service={{ ...app, kind: "database" }} />);
+
+    expect(screen.queryByRole("button", { name: /restore/i })).toBeNull();
+    expect(screen.getByText(/recovering one into a new cluster/)).toBeTruthy();
+  });
+
+  it("says that the Docker runtime records but does not apply Kubernetes operations", () => {
+    hooks.runtimeTarget.data = { runtime: "docker" };
+    render(<Operations service={app} />);
+
+    expect(screen.getByText(/only a\s+Kubernetes runtime applies them/)).toBeTruthy();
+  });
+
+  it("is honest that blue/green and canary need a traffic manager", async () => {
+    const user = userEvent.setup();
+    hooks.operations.data.observed = {
+      reconciliation: { status: "healthy" },
+      rollout: { status: "degraded", reason: "canary rollout requires a traffic manager and is not enabled for this cluster" },
+    };
+    render(<Operations service={app} />);
+
+    expect(screen.getByText("canary rollout requires a traffic manager and is not enabled for this cluster")).toBeTruthy();
+    await user.selectOptions(screen.getByRole("combobox", { name: "Rollout strategy" }), "canary");
+    expect(screen.getByText(/Rudder applies only rolling updates today/)).toBeTruthy();
+    expect(screen.getByText(/does not deploy or manage Grafana/)).toBeTruthy();
   });
 });

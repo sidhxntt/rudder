@@ -13,7 +13,7 @@ import { runGitHubImportWizard } from "./github-import-wizard.js";
 import { canLaunchLauncher, runLauncher, runStatusMenu } from "./launcher.js";
 import { CliCancellationError, CliStreamOutputError, CliUsageError } from "./errors.js";
 import { fail, print, success, type Output } from "./output.js";
-import { formatCompactStatus, toStatusAdvisorInput, type StatusRow } from "./status.js";
+import { formatCompactStatus, loadRuntimeTarget, toStatusAdvisorInput, type StatusRow } from "./status.js";
 
 type Flags = Record<string, string | boolean>;
 type State = { api: ApiClient; context: Context; credentials: { url?: string; token?: string }; flags: Flags; out: Output };
@@ -240,7 +240,7 @@ async function command(state: State, args: string[]): Promise<void> {
     requireNoPositionals([action, ...rest], noun);
     const rows = await loadStatusRows(state);
     if (state.out.json) return void print(rows, state.out);
-    console.log(formatCompactStatus(rows));
+    console.log(await compactStatus(state, rows));
     return;
   }
   if (noun === "operation") return operation(state, action, rest);
@@ -268,8 +268,12 @@ async function loadStatusRows(state: State): Promise<StatusRow[]> {
     instances: await state.api.request("GET", `/services/${service.id}/instances`) as StatusRow["instances"],
   })));
 }
+/** The compact status, headed by the runtime target when the control plane reports one. */
+async function compactStatus(state: State, rows: StatusRow[]): Promise<string> {
+  return formatCompactStatus(rows, await loadRuntimeTarget(state.api));
+}
 async function explainStatus(state: State, rows: StatusRow[]): Promise<void> {
-  console.log(formatCompactStatus(rows));
+  console.log(await compactStatus(state, rows));
   try {
     const result = await advisorRequest(state.api, "diagnose", undefined, toStatusAdvisorInput(rows));
     if (!isRecord(result) || result.enabled !== true || typeof result.diagnosis !== "string") {
@@ -586,7 +590,7 @@ export async function main(): Promise<void> {
         status: async () => {
           const rows = await loadStatusRows(state);
           await runStatusMenu({
-            compact: async () => console.log(formatCompactStatus(rows)),
+            compact: async () => console.log(await compactStatus(state, rows)),
             detailed: async () => print(rows, state.out),
             summary: async () => explainStatus(state, rows),
           });

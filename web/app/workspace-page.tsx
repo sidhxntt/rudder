@@ -8,6 +8,7 @@ import { useNodes, useProjects } from "@/lib/queries";
 import { useSession } from "@/lib/session";
 import { shortAgo } from "@/lib/status";
 
+import { RuntimeBadge } from "./runtime-badge";
 import { GitHubImportDialog } from "./projects/[projectId]/environments/[environmentId]/github-import-dialog";
 
 function GitHubMark() {
@@ -31,7 +32,7 @@ function ArrowUpRight() {
 }
 
 function SignalDot({ healthy }: { healthy: boolean }) {
-  return <span aria-hidden="true" className={`h-2 w-2 rounded-full ${healthy ? "bg-status-success" : "bg-status-failed"}`} />;
+  return <span aria-hidden="true" className={`h-2 w-2 rounded-full ${healthy ? "bg-status-live" : "bg-status-failed"}`} />;
 }
 
 /** The signed-in landing surface: current work, runtime signal, and the next deploy. */
@@ -109,6 +110,12 @@ export default function WorkspacePage() {
                 <dt className="font-mono text-micro uppercase tracking-wide text-ink-faint">Runtime fleet</dt>
                 <dd className="mt-xs flex items-center gap-sm text-heading-lg text-ink">
                   {nodes.isPending ? "—" : <><SignalDot healthy={healthyNodeCount > 0} />{`${healthyNodeCount} healthy node${healthyNodeCount === 1 ? "" : "s"}`}</>}
+                </dd>
+              </div>
+              <div className="col-span-2 mt-lg border-t border-hairline pt-lg">
+                <dt className="font-mono text-micro uppercase tracking-wide text-ink-faint">Runtime target</dt>
+                <dd className="mt-xs">
+                  <RuntimeBadge detailed />
                 </dd>
               </div>
             </dl>
@@ -240,7 +247,7 @@ export default function WorkspacePage() {
                       {node.last_heartbeat_at ? `Last heartbeat ${shortAgo(node.last_heartbeat_at)}` : "Awaiting first heartbeat"}
                     </p>
                     <div className="flex items-center gap-md sm:justify-end">
-                      <span className={`inline-flex items-center gap-xs font-mono text-micro ${node.status === "healthy" ? "text-status-success" : "text-status-failed"}`}>
+                      <span className={`inline-flex items-center gap-xs font-mono text-micro ${node.status === "healthy" ? "text-status-live" : "text-status-failed"}`}>
                         <SignalDot healthy={node.status === "healthy"} />{node.status}
                       </span>
                       <span className="font-mono text-micro text-ink-faint">{healthyInstances}/{node.instances.length} instances</span>

@@ -36,6 +36,7 @@ import type {
   ServiceOperationsEnvelope,
   ServiceOperationsState,
   ResourceOperationRequest,
+  RuntimeTarget,
   AutoscalingOperationRequest,
   AdvisorDiagnosis,
   AdvisorProposal,
@@ -176,6 +177,16 @@ export function logout(): Promise<void> {
 /** GET /auth/me → the session check on load. 401 when there is no session. */
 export function me(): Promise<User> {
   return requestJson<User>("/auth/me");
+}
+
+// --- Platform --------------------------------------------------------------
+
+/**
+ * GET /platform/runtime → the runtime target this control plane runs on
+ * (local Docker, Kind, GKE, EKS or AKS) and its verification status. Read-only.
+ */
+export function getRuntimeTarget(): Promise<RuntimeTarget> {
+  return requestJson<RuntimeTarget>("/platform/runtime");
 }
 
 // --- Resources -------------------------------------------------------------

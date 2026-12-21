@@ -27,6 +27,7 @@ export const keys = {
     ["github-preview", installationId, repository, branch, templateId] as const,
   githubImport: (importId: string) => ["github-import", importId] as const,
   nodes: ["nodes"] as const,
+  runtimeTarget: ["runtime-target"] as const,
   projects: ["projects"] as const,
   environments: (projectId: string) => ["environments", projectId] as const,
   services: (environmentId: string) => ["services", environmentId] as const,
@@ -99,6 +100,18 @@ export function useGitHubImport(importId: string | null) {
     queryFn: () => api.getGitHubImport(importId ?? ""),
     enabled: importId !== null,
     refetchInterval: LIVE_POLL_MS,
+  });
+}
+
+/**
+ * The runtime target is fixed for the life of a control-plane process, so it
+ * is read once per session and never polled.
+ */
+export function useRuntimeTarget() {
+  return useQuery({
+    queryKey: keys.runtimeTarget,
+    queryFn: api.getRuntimeTarget,
+    staleTime: Infinity,
   });
 }
 

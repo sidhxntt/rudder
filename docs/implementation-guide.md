@@ -39,7 +39,9 @@ request and current user, then delegate state transitions to a service. The
 matching services enforce parent ownership, unique names, allowed transitions,
 and runtime-specific constraints. That separation means a web click, CLI
 command, GitHub webhook, or background worker cannot each invent a different
-deployment rule.
+deployment rule. `platform.py` is the one router with no service behind it:
+`GET /platform/runtime` reports the selected runtime target and its
+verification status from settings, and never any cloud identifier.
 
 Alembic migrations preserve the evolution of the desired-state contract:
 initial resources, GitHub import metadata and Compose graph, operation

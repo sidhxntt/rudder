@@ -39,6 +39,11 @@ recorded backup, restore, and point-in-time recovery drills through
 operator procedure that drives CloudNativePG directly
 ([Phase 3](phases/phase-3.md#database-restore-drill-2026-12-21)).
 
+The same labels reach users at runtime: `GET /platform/runtime` reports the
+target a control plane drives with one of these statuses, and the web app and
+`rudder status` display it (see
+[configuration](configuration.md#runtime-selection)).
+
 A provider becomes Verified only when an owner-run paid session records a dated
 evidence note (`docs/evidence/eks-<date>.md`, `docs/evidence/aks-<date>.md`).
 No document may call EKS or AKS Verified before that.

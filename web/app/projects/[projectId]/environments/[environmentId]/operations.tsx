@@ -16,6 +16,7 @@ import {
   useReadReplicasOperation,
   useResourcesOperation,
   useRolloutOperation,
+  useRuntimeTarget,
   useScaleOperation,
   useScheduleOperation,
   useServiceOperations,
@@ -101,6 +102,7 @@ function OperationHistory({ history }: { history: ServiceOperation[] }) {
  */
 export function Operations({ service }: { service: Service }) {
   const operations = useServiceOperations(service.id);
+  const runtimeTarget = useRuntimeTarget();
   const deployments = useDeployments(service.id);
   const scale = useScaleOperation(service.id);
   const resources = useResourcesOperation(service.id);
@@ -124,6 +126,9 @@ export function Operations({ service }: { service: Service }) {
   const desiredRollout = record(desired.rollout);
   const desiredObservability = record(desired.observability);
   const runtime = record(observed.runtime);
+  const observedRollout = record(observed.rollout);
+  const observedObservability = record(observed.observability);
+  const dockerRuntime = runtimeTarget.data?.runtime === "docker";
   const reconciliation = record(observed.reconciliation);
   const isApp = service.kind === "app";
   const capabilities = operations.data?.capabilities;
@@ -131,6 +136,9 @@ export function Operations({ service }: { service: Service }) {
   const managedDatabase = service.kind === "database" && databaseEngine !== null;
   const sqlDatabase = managedDatabase && ["postgres", "mysql", "mariadb"].includes(databaseEngine);
   const backupAvailable = managedDatabase && Boolean(capabilities?.backup_available);
+  // The control plane always reports false today: a restore request is refused
+  // with 422 because Rudder has no recovery-cluster cutover.
+  const restoreAvailable = managedDatabase && capabilities?.restore_available === true;
   const readReplicasAvailable =
     sqlDatabase && capabilities?.data_role === "primary" && Boolean(capabilities?.read_replicas_available);
   const storageExpansionAvailable = managedDatabase && Boolean(capabilities?.storage_expansion_available);
@@ -210,6 +218,12 @@ export function Operations({ service }: { service: Service }) {
         <p className="pt-xxs text-micro text-ink-faint">
           {operations.data?.pending_reconciliation ? "Changes are waiting for reconciliation." : "Desired state is reconciled from the cluster."}
         </p>
+        {dockerRuntime ? (
+          <p className="pt-xxs text-micro text-status-building">
+            This control plane runs the local Docker runtime. Requests here are recorded, but only a
+            Kubernetes runtime applies them; on Docker only restoring a release takes effect.
+          </p>
+        ) : null}
       </section>
 
       {isApp ? (
@@ -239,8 +253,17 @@ export function Operations({ service }: { service: Service }) {
           </Section>
 
           <Section title="Release">
-            <div className="grid grid-cols-[1fr_auto] gap-sm"><Field label="Rollout strategy"><select aria-label="Rollout strategy" className={selectClass} value={rolloutStrategy} onChange={(event) => setRolloutStrategy(event.target.value as "rolling" | "blue_green" | "canary")}><option value="rolling">rolling</option><option value="blue_green">blue/green</option><option value="canary">canary</option></select></Field><div className="flex items-end"><button type="button" className={buttonClass} disabled={rollout.isPending} onClick={() => rollout.mutate({ strategy: rolloutStrategy, canary_steps: rolloutStrategy === "canary" ? canarySteps.split(",").map((step) => Number(step.trim())).filter(Boolean) : undefined })}>Save rollout</button></div></div>
+            <div className="grid grid-cols-[1fr_auto] gap-sm"><Field label="Rollout strategy"><select aria-label="Rollout strategy" className={selectClass} value={rolloutStrategy} onChange={(event) => setRolloutStrategy(event.target.value as "rolling" | "blue_green" | "canary")}><option value="rolling">rolling</option><option value="blue_green">blue/green (needs a traffic manager)</option><option value="canary">canary (needs a traffic manager)</option></select></Field><div className="flex items-end"><button type="button" className={buttonClass} disabled={rollout.isPending} onClick={() => rollout.mutate({ strategy: rolloutStrategy, canary_steps: rolloutStrategy === "canary" ? canarySteps.split(",").map((step) => Number(step.trim())).filter(Boolean) : undefined })}>Save rollout</button></div></div>
             {rolloutStrategy === "canary" ? <Field label="Canary steps (%)"><Input aria-label="Canary steps" className="mt-sm" value={canarySteps} onChange={(event) => setCanarySteps(event.target.value)} /></Field> : null}
+            {rolloutStrategy !== "rolling" ? (
+              <p className="pt-xs text-micro text-ink-faint">
+                Rudder applies only rolling updates today. Blue/green and canary are recorded, then reported as
+                degraded, because no traffic manager is enabled for the cluster.
+              </p>
+            ) : null}
+            {text(observedRollout.reason) ? (
+              <p className="pt-xs text-micro text-status-building">{text(observedRollout.reason)}</p>
+            ) : null}
             <div className="mt-md border-t border-hairline-faint pt-sm">
               <p className="text-micro text-ink-secondary">Restore immutable release</p>
               <p className="pt-xxs text-micro text-ink-faint">
@@ -297,7 +320,7 @@ export function Operations({ service }: { service: Service }) {
             <div className="mt-sm flex gap-md text-micro text-ink-mute"><label className="flex items-center gap-xs"><Checkbox checked={topologySpread} onChange={(event) => setTopologySpread(event.target.checked)} />spread across nodes</label><label className="flex items-center gap-xs"><Checkbox checked={antiAffinity} onChange={(event) => setAntiAffinity(event.target.checked)} />anti-affinity</label></div>
             <Field label="Maximum unavailable during maintenance"><Input aria-label="Maximum unavailable during maintenance" className="mt-sm" inputMode="numeric" min="1" placeholder="automatic" value={maxUnavailable} onChange={(event) => setMaxUnavailable(event.target.value)} /></Field>
             <button type="button" className={`${buttonClass} mt-sm`} disabled={placement.isPending} onClick={() => { const selector = Object.fromEntries(nodeSelector.split(",").map((part) => part.trim()).filter(Boolean).map((part) => { const [key, ...value] = part.split("="); return [key.trim(), value.join("=").trim()]; })); placement.mutate({ node_selector: selector, topology_spread: topologySpread, anti_affinity: antiAffinity, max_unavailable: maxUnavailable ? Number(maxUnavailable) : undefined }); }}>Apply placement</button>
-            <p className="pt-xs text-micro text-ink-faint">For HA app workloads only. Leave blank to let Rudder keep at least N−1 replicas available.</p>
+            <p className="pt-xs text-micro text-ink-faint">Only meaningful with more than one replica. Leave blank to let Rudder keep at least N−1 replicas available.</p>
             {jobCommandsAvailable ? (
               <>
                 <div className="mt-md border-t border-hairline-faint pt-sm"><Field label="One-off command (must be approved by the service template)"><Input aria-label="One-off command" placeholder="npm run migrate" value={jobCommand} onChange={(event) => setJobCommand(event.target.value)} /></Field><button type="button" className={`${buttonClass} mt-sm`} disabled={runJob.isPending || !jobCommand.trim()} onClick={() => runJob.mutate({ command: jobCommand.trim().split(/\s+/) })}>Run job</button></div>
@@ -318,6 +341,23 @@ export function Operations({ service }: { service: Service }) {
           {!dataOperationsAvailable ? (
             <p className="mt-sm text-micro text-ink-faint">
               Data operations are not available for this managed service.
+            </p>
+          ) : null}
+
+          {!restoreAvailable ? (
+            <p className="mt-sm text-micro text-ink-faint">
+              Database restore is not available in Rudder: it has no recovery-cluster cutover yet.
+              {backupAvailable ? " Backups are taken, and recovering one into a new cluster" : " Recovering a backup"} is an
+              operator procedure;{" "}
+              <a
+                className="underline underline-offset-2 hover:text-ink"
+                href="https://github.com/sidhxntt/rudder/blob/main/docs/phases/phase-3.md#database-restore-drill-2026-12-21"
+                target="_blank"
+                rel="noreferrer"
+              >
+                see the restore drill
+              </a>
+              .
             </p>
           ) : null}
 
@@ -414,7 +454,7 @@ export function Operations({ service }: { service: Service }) {
         </Section>
       )}
 
-      <Section title="Observability"><div className="flex gap-md text-micro text-ink-mute"><label className="flex items-center gap-xs"><Checkbox aria-label="Enable Prometheus" checked={prometheus} onChange={(event) => setPrometheus(event.target.checked)} />Prometheus</label><label className="flex items-center gap-xs"><Checkbox aria-label="Enable Grafana" checked={grafana} onChange={(event) => setGrafana(event.target.checked)} />Grafana</label></div><button type="button" className={`${buttonClass} mt-sm`} disabled={observability.isPending} onClick={() => observability.mutate({ prometheus, grafana })}>Save observability</button></Section>
+      <Section title="Observability"><div className="flex gap-md text-micro text-ink-mute"><label className="flex items-center gap-xs"><Checkbox aria-label="Enable Prometheus" checked={prometheus} onChange={(event) => setPrometheus(event.target.checked)} />Prometheus</label><label className="flex items-center gap-xs"><Checkbox aria-label="Enable Grafana" checked={grafana} onChange={(event) => setGrafana(event.target.checked)} />Grafana</label></div><button type="button" className={`${buttonClass} mt-sm`} disabled={observability.isPending} onClick={() => observability.mutate({ prometheus, grafana })}>Save observability</button><p className="pt-xs text-micro text-ink-faint">Prometheus adds scrape annotations to the workload. Rudder does not deploy or manage Grafana; the Grafana option only records the request.</p>{text(observedObservability.prometheus) ? <p className="pt-xxs text-micro text-ink-mute">Observed: Prometheus {text(observedObservability.prometheus)}.</p> : null}</Section>
       <Section title="Operation history"><OperationHistory history={operations.data?.history ?? []} /></Section>
       {mutationError ? <p role="alert" className="px-lg py-sm text-micro text-status-failed">{errorText(mutationError)}</p> : null}
     </div>
