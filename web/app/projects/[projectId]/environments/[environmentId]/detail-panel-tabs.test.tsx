@@ -4,14 +4,23 @@ import { expect, it, vi } from "vitest";
 
 import type { Service } from "@/lib/types";
 
-const { deployMutate } = vi.hoisted(() => ({ deployMutate: vi.fn() }));
+const { deployMutate, instances } = vi.hoisted(() => ({
+  deployMutate: vi.fn(),
+  instances: { data: [] as Array<{ id: string; status: string }> },
+}));
 
 vi.mock("@/lib/queries", () => ({
   useDeployments: () => ({ data: [] }),
-  useInstances: () => ({ data: [] }),
+  useInstances: () => instances,
   useDeploy: () => ({ isPending: false, isError: false, mutate: deployMutate }),
   useRollbackDeployment: () => ({ isPending: false, isError: false, mutate: vi.fn() }),
   useRenameService: () => ({ mutateAsync: vi.fn() }),
+}));
+
+vi.mock("./runtime-logs", () => ({
+  RuntimeLogs: ({ serviceId, running }: { serviceId: string; running: boolean }) => (
+    <p>{`runtime log for ${serviceId}: ${running ? "running" : "not running"}`}</p>
+  ),
 }));
 
 import { DetailPanel, ServiceTabs } from "./detail-panel";
@@ -29,6 +38,33 @@ it("exposes service views as an accessible tablist", async () => {
   await user.click(screen.getByRole("tab", { name: "Analytics" }));
 
   expect(onTabChange).toHaveBeenCalledWith("analytics");
+
+  await user.click(screen.getByRole("tab", { name: "Runtime logs" }));
+
+  expect(onTabChange).toHaveBeenCalledWith("runtime-logs");
+});
+
+it("opens a Compose member's own runtime log, running while an instance is up", async () => {
+  const user = userEvent.setup();
+  instances.data = [
+    { id: "old", status: "stopped" },
+    { id: "current", status: "healthy" },
+  ];
+
+  render(
+    <DetailPanel
+      service={{ id: "worker", environment_id: "environment", name: "worker", build_config: {} } as Service}
+      url={null}
+      domains={[]}
+      managedByServiceId="compose-release"
+      onClose={vi.fn()}
+    />,
+  );
+
+  await user.click(screen.getByRole("tab", { name: "Runtime logs" }));
+
+  expect(screen.getByText("runtime log for worker: running")).toBeTruthy();
+  instances.data = [];
 });
 
 it("redeploys the owning Compose release from a managed member's Deploys tab", async () => {

@@ -101,4 +101,11 @@ class DomainRead(BaseModel):
         "System domains are managed by the control plane and are read-only here."
     )
     tls_enabled: bool
+    url: str = Field(
+        description="The browser URL for this hostname, computed by the control plane. "
+        "The scheme follows RUDDER_TLS_MODE and this domain's tls_enabled flag, and on "
+        "the Docker runtime it carries RUDDER_TRAEFIK_HTTP_PORT (for example "
+        "http://web.production.localhost:8082). Clients should link to this rather "
+        "than rebuild a URL from hostname."
+    )
     created_at: datetime
