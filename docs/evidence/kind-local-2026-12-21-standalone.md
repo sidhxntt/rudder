@@ -7,6 +7,7 @@
 > durability or cloud evidence. GKE, EKS and AKS are not verified for directly
 > created services. The imported-graph runs are
 > [2026-12-20](kind-local-2026-12-20.md) and [2026-12-21](kind-local-2026-12-21.md).
+> The product path end to end is in the [2026-12-21 e2e runs](kind-local-2026-12-21-e2e.md).
 
 ## Environment under test
 

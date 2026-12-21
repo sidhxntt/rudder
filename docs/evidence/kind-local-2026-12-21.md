@@ -5,7 +5,8 @@
 > proof that a database can be recovered from the backups Rudder configures.
 > It is not production, capacity, durability, or cloud evidence. GKE evidence
 > lives in [Phase 4 controlled-beta evidence](phase-4-controlled-beta.md). The
-> previous run is [2026-12-20](kind-local-2026-12-20.md).
+> previous run is [2026-12-20](kind-local-2026-12-20.md). The product path end
+> to end is in the [2026-12-21 e2e runs](kind-local-2026-12-21-e2e.md).
 
 **Rudder has no product database-restore feature.** The restore endpoint
 (`POST /services/{id}/operations/data/restore`) always returns 422,
