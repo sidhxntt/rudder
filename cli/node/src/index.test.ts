@@ -21,7 +21,7 @@ vi.mock("./context.js", async importOriginal => ({ ...await importOriginal<typeo
 vi.mock("@clack/prompts", () => prompts);
 vi.mock("./github-import-wizard.js", () => importWizard);
 
-import { CliCancellationError, CliUsageError, chooseInitialProject, chooseProjectEnvironment, chooseServiceForLogs, discardSession, exitCodeForError, failedReleaseMessage, humanErrorMessage, isDirectExecution, main, parseArgs, renderCliError, toErrorEnvelope, waitForBuildLog } from "./index.js";
+import { CliCancellationError, CliUsageError, chooseInitialProject, chooseProjectEnvironment, chooseServiceForLogs, discardSession, exitCodeForError, failedReleaseMessage, humanErrorMessage, isDirectExecution, main, parseArgs, renderCliError, serviceCreateBody, toErrorEnvelope, waitForBuildLog } from "./index.js";
 import { ApiClient, ApiError } from "./client.js";
 
 const stdinTTY = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
@@ -535,6 +535,61 @@ describe("main", () => {
 
     expect(fetcher).toHaveBeenCalledWith("http://localhost:8000/environments/00000000-0000-4000-8000-000000000002/domains", expect.anything());
     expect(JSON.parse(String(log.mock.calls[0][0]))[0].url).toBe("http://web.production.localhost:8082");
+  });
+
+  const history = [
+    { id: "0bf956ba-0000-4000-8000-000000000001", status: "live", image_tag: "registry/app:a", commit_sha: "ffe1150a1b2c3d4e5f60718293a4b5c6d7e8f901", error_message: null, reason: "operations", created_at: "2026-12-21T08:10:00Z", became_live_at: "2026-12-21T08:11:00Z", pruned_at: null },
+    { id: "7305c219-0000-4000-8000-000000000002", status: "superseded", image_tag: "registry/app:b", commit_sha: "9100cab2b8d1e0c4f5a6b7c8d9e0f1a2b3c4d5e6", error_message: null, reason: null, created_at: "2026-12-21T07:55:00Z", became_live_at: "2026-12-21T07:56:00Z", pruned_at: "2026-12-21T08:12:00Z" },
+  ];
+
+  it("prints deployment history as a readable table, not raw JSON", async () => {
+    useSelectedContext(["history"]);
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(new Response(JSON.stringify(history), { status: 200 })));
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+
+    await main();
+
+    const printed = String(log.mock.calls[0]![0]);
+    expect(printed).toMatch(/^\s+ID\s+STATUS\s+COMMIT\s+LABEL\s+CREATED\n\*\s+0bf956ba-\S+\s+live\s+ffe1150\s+operations\s+2026-12-21 08:10 UTC\n/);
+    expect(printed).toMatch(/7305c219-\S+\s+superseded\s+9100cab\s+pruned/);
+    expect(() => JSON.parse(printed)).toThrow();
+  });
+
+  it("keeps --json history as the API response, unchanged", async () => {
+    useSelectedContext(["history", "--json"]);
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(new Response(JSON.stringify(history), { status: 200 })));
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+
+    await main();
+
+    expect(log.mock.calls).toHaveLength(1);
+    expect(JSON.parse(String(log.mock.calls[0]![0]))).toEqual(history);
+  });
+
+  it("uses the positional NAME as the service name when --data is given", async () => {
+    useSelectedContext(["service", "create", "web", "--data", '{"source_repo":null,"build_config":{"managed_image":"nginx:1.27"},"container_port":80}']);
+    const fetcher = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({ id: "s-1", name: "web" }), { status: 201 }));
+    vi.stubGlobal("fetch", fetcher);
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+
+    await main();
+
+    expect(JSON.parse((fetcher.mock.calls[0]![1] as { body: string }).body)).toEqual({ source_repo: null, build_config: { managed_image: "nginx:1.27" }, container_port: 80, name: "web" });
+    expect(log).toHaveBeenCalledWith("Created service web (s-1).");
+  });
+
+  it("accepts a matching name in --data and refuses a different one before calling the API", async () => {
+    expect(serviceCreateBody("web", { data: '{"name":"web"}' })).toEqual({ name: "web" });
+    expect(serviceCreateBody("web", { data: "{}", repo: "acme/web", port: "3000" })).toEqual({ name: "web", source_repo: "acme/web", container_port: 3000 });
+    expect(() => serviceCreateBody("web", { data: '{"name":"api"}' })).toThrow('service create got two values for name: NAME is "web" but --data has "api"');
+    expect(() => serviceCreateBody("web", { data: '{"container_port":80}', port: "8080" })).toThrow(CliUsageError);
+    expect(() => serviceCreateBody("web", { data: "[1]" })).toThrow("service create --data must be a JSON object.");
+
+    useSelectedContext(["service", "create", "web", "--data", '{"name":"api"}']);
+    const fetcher = vi.fn();
+    vi.stubGlobal("fetch", fetcher);
+    await expect(main()).rejects.toBeInstanceOf(CliUsageError);
+    expect(fetcher).not.toHaveBeenCalled();
   });
 
   it("uses an explicit --if-match version without reading the current one", async () => {

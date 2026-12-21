@@ -13,6 +13,7 @@ import { runGitHubImportWizard } from "./github-import-wizard.js";
 import { canLaunchLauncher, runLauncher, runStatusMenu } from "./launcher.js";
 import { CliCancellationError, CliStreamOutputError, CliUsageError } from "./errors.js";
 import { fail, print, success, type Output } from "./output.js";
+import { formatCreated, formatDeployment, formatDeploymentHistory, formatDomains, formatEnvironments, formatNodes, formatProjects, formatQueuedDeployment, formatRestored, formatServices, formatVariables, formatWhoami } from "./format.js";
 import { formatCompactStatus, loadRuntimeTarget, toStatusAdvisorInput, type StatusRow } from "./status.js";
 
 type Flags = Record<string, string | boolean>;
@@ -47,7 +48,8 @@ Usage: rudder [--url URL] [--project ID|NAME] [--env ID|NAME] [--service ID|NAME
 Session     login · logout · whoami · context show|clear
 Resources   project list|create NAME|get|use|settings|delete
             env list|create NAME [--production]|get|use|clone ENV NAME|settings|delete
-            service list|graph|create NAME|template postgres|redis|mysql|get|use|settings|delete [--delete-volume]
+            service list|graph|get|use|settings|delete [--delete-volume]|template postgres|redis|mysql
+            service create NAME [--repo R] [--branch B] [--port P] [--data JSON]
             var list|set KEY VALUE|unset KEY · domain list|create|settings ID|delete ID
 Releases    deploy [SERVICE] [--commit SHA] [--follow] · history [SERVICE] · deployment ID
             rollback DEPLOYMENT_ID · logs [SERVICE] [--build|--runtime] [--deployment ID] [--follow]
@@ -61,6 +63,8 @@ AI (opt.)   advisor scan --path PATH|accept --data JSON|diagnose --data JSON · 
 Raw API     api METHOD PATH [--data JSON]
 
 settings, domain create, import preview/create and operation update/request take a JSON body in --data.
+service create NAME --data JSON uses NAME as the body's name; a different "name" in the JSON is an error.
+Lists, history, deployment, deploy and rollback print readable text; --json prints the API response.
 Database restore is not available: the control plane refuses every restore request.`;
 
 export function parseArgs(argv: string[]): { args: string[]; flags: Flags } {
@@ -166,6 +170,10 @@ function named(supplied: string, id: string): string { return supplied === id ? 
 function capitalize(value: string): string { return value[0]!.toUpperCase() + value.slice(1); }
 async function confirm(state: State, question: string): Promise<void> { if (state.flags.yes) return; if (state.flags["no-interactive"] || !process.stdin.isTTY) throw new CliUsageError(`${question} Pass --yes to confirm.`); const answer = await p.confirm({ message: question }); if (p.isCancel(answer) || !answer) { p.cancel("Operation cancelled."); throw new CliCancellationError(); } }
 async function request(state: State, method: string, path: string, body?: unknown): Promise<unknown> { const result = await state.api.request(method, path, body); print(result, state.out); return result; }
+type HumanFormat = (value: unknown) => string | undefined;
+/** `--json` prints the response unchanged; human mode prints the readable form, or JSON when the shape is unexpected. */
+export function render(value: unknown, out: Output, human: HumanFormat): void { if (out.json) return print(value, out); print(human(value) ?? value, out); }
+async function requestAs(state: State, human: HumanFormat, method: string, path: string, body?: unknown): Promise<unknown> { const result = await state.api.request(method, path, body); render(result, state.out, human); return result; }
 /**
  * Every delete route answers `204 No Content`, which used to print `null`.
  * Say what was deleted; `--json` gets one record instead of a bare `null`.
@@ -257,17 +265,17 @@ async function command(state: State, args: string[]): Promise<void> {
   if (!noun) throw new CliUsageError("Missing command. Run `rudder help` for usage.");
   if (noun === "login") { requireNoPositionals([action, ...rest], "login"); if (state.flags["no-interactive"] || !process.stdin.isTTY) throw new CliUsageError("GitHub sign-in requires an interactive terminal. Set RUDDER_TOKEN for automation."); const result = await completeGitHubLogin({ api: state.api }); await saveAccessToken(state, result); if (!state.out.json) success(`Logged in to ${state.api.baseUrl}.`, state.out); return; }
   if (noun === "logout") { requireNoPositionals([action, ...rest], "logout"); discardSession(state); await saveConfig(state.context, state.credentials); success("Logged out.", state.out); return; }
-  if (noun === "whoami") { requireNoPositionals([action, ...rest], "whoami"); return void await request(state, "GET", "/auth/me"); }
+  if (noun === "whoami") { requireNoPositionals([action, ...rest], "whoami"); return void await requestAs(state, formatWhoami, "GET", "/auth/me"); }
   if (noun === "context") { if (action === "show" || !action) { requireNoPositionals(rest, "context show"); return void print(state.context, state.out); } if (action === "clear") { requireNoPositionals(rest, "context clear"); state.context = {}; await saveConfig(state.context, state.credentials); success("Context cleared.", state.out); return; } throw new CliUsageError("context: show, clear"); }
   if (noun === "api") { const method = requireArg(args, 1, "HTTP method").toUpperCase(); const path = requireArg(args, 2, "API path"); requireNoPositionals(args.slice(3), "api"); return void await request(state, method, path, jsonBody(state.flags)); }
   if (noun === "project") return project(state, action, rest);
   if (noun === "env") return environment(state, action, rest);
   if (noun === "service") return service(state, action, rest);
   if (noun === "var") return variable(state, action, rest);
-  if (noun === "deploy") { const id = await resolve(state, "service", directTarget(action, rest, "deploy")); const deployment = await state.api.request("POST", `/services/${id}/deploy`, stringFlag(state.flags, "commit") ? { commit_sha: stringFlag(state.flags, "commit") } : undefined) as { id?: string }; if (state.flags.follow && deployment.id) await followDeployment(state, deployment.id); else print(deployment, state.out); return; }
-  if (noun === "deployment") { const id = directTarget(action, rest, "deployment"); if (!id) throw new CliUsageError("Missing deployment id."); return void await request(state, "GET", `/deployments/${encodeURIComponent(id)}`); }
-  if (noun === "history") { const id = await resolve(state, "service", directTarget(action, rest, "history")); return void await request(state, "GET", `/services/${id}/deployments`); }
-  if (noun === "rollback") { const id = directTarget(action, rest, "rollback"); if (!id) throw new CliUsageError("Missing deployment id."); await confirm(state, `Roll back to deployment ${id}?`); return void await request(state, "POST", `/deployments/${id}/rollback`); }
+  if (noun === "deploy") { const id = await resolve(state, "service", directTarget(action, rest, "deploy")); const deployment = await state.api.request("POST", `/services/${id}/deploy`, stringFlag(state.flags, "commit") ? { commit_sha: stringFlag(state.flags, "commit") } : undefined) as { id?: string }; if (state.flags.follow && deployment.id) await followDeployment(state, deployment.id); else render(deployment, state.out, formatQueuedDeployment); return; }
+  if (noun === "deployment") { const id = directTarget(action, rest, "deployment"); if (!id) throw new CliUsageError("Missing deployment id."); return void await requestAs(state, formatDeployment, "GET", `/deployments/${encodeURIComponent(id)}`); }
+  if (noun === "history") { const id = await resolve(state, "service", directTarget(action, rest, "history")); return void await requestAs(state, formatDeploymentHistory, "GET", `/services/${id}/deployments`); }
+  if (noun === "rollback") { const id = directTarget(action, rest, "rollback"); if (!id) throw new CliUsageError("Missing deployment id."); await confirm(state, `Roll back to deployment ${id}?`); return void await requestAs(state, formatRestored, "POST", `/deployments/${id}/rollback`); }
   if (noun === "logs") {
     if (state.flags.build && state.flags.runtime) throw new CliUsageError("Choose either --build or --runtime for logs, not both.");
     const id = await resolve(state, "service", directTarget(action, rest, "logs"));
@@ -294,7 +302,7 @@ async function command(state: State, args: string[]): Promise<void> {
   if (noun === "domain") return domain(state, action, rest);
   if (noun === "advisor") return advisor(state, action, rest);
   if (noun === "ask") return ask(state, [action, ...rest].filter((value): value is string => Boolean(value)));
-  if (noun === "node") { if (action !== "list") throw new CliUsageError("node: list"); requireNoPositionals(rest, "node list"); return void await request(state, "GET", "/nodes"); }
+  if (noun === "node") { if (action !== "list") throw new CliUsageError("node: list"); requireNoPositionals(rest, "node list"); return void await requestAs(state, formatNodes, "GET", "/nodes"); }
   throw new CliUsageError(`Unknown command: ${noun}. Run \`rudder help\`.`);
 }
 
@@ -467,8 +475,8 @@ function recentProjects(value: unknown): unknown {
   });
 }
 async function project(s: State, action: string | undefined, a: string[]): Promise<void> {
-  if (action === "list") { requireNoPositionals(a, "project list"); return void await request(s, "GET", "/projects"); }
-  if (action === "create") { requireExactPositionals(a, 1, "project create"); return void await request(s, "POST", "/projects", { name: a[0] }); }
+  if (action === "list") { requireNoPositionals(a, "project list"); return void await requestAs(s, formatProjects, "GET", "/projects"); }
+  if (action === "create") { requireExactPositionals(a, 1, "project create"); return void await requestAs(s, formatCreated("project"), "POST", "/projects", { name: a[0] }); }
   if (!action || !["get", "use", "settings", "delete"].includes(action)) throw new CliUsageError("project: list, create, get, use, settings, delete");
   requireExactPositionals(a, 1, `project ${action}`);
   if (action === "settings") requireJsonBody(s.flags, "project settings");
@@ -486,11 +494,11 @@ async function environment(s: State, action: string | undefined, a: string[]): P
   else requireExactPositionals(a, 1, `env ${action}`);
   if (action === "settings") requireJsonBody(s.flags, "env settings");
   const projectId = await resolve(s, "project");
-  if (action === "list") return void await request(s, "GET", `/projects/${projectId}/environments`);
-  if (action === "create") return void await request(s, "POST", `/projects/${projectId}/environments`, { name: a[0], is_production: Boolean(s.flags.production) });
+  if (action === "list") return void await requestAs(s, formatEnvironments, "GET", `/projects/${projectId}/environments`);
+  if (action === "create") return void await requestAs(s, formatCreated("environment"), "POST", `/projects/${projectId}/environments`, { name: a[0], is_production: Boolean(s.flags.production) });
   const id = await resolve(s, "environment", a[0]);
   if (action === "use") { s.context.environment = id; delete s.context.service; await saveConfig(s.context, s.credentials); return void success("Environment selected.", s.out); }
-  if (action === "clone") return void await request(s, "POST", `/environments/${id}/clone`, { name: a[1] });
+  if (action === "clone") return void await requestAs(s, formatCreated("environment"), "POST", `/environments/${id}/clone`, { name: a[1] });
   if (action === "delete") { await confirm(s, `Destroy environment ${id}?`); return deleteResource(s, `/environments/${id}`, "environment", id, named(a[0]!, id)); }
   if (action === "get") return void await request(s, "GET", `/environments/${id}`);
   return void await request(s, "PATCH", `/environments/${id}`, requireJsonBody(s.flags, "env settings"));
@@ -501,12 +509,12 @@ async function service(s: State, action: string | undefined, a: string[]): Promi
   else if (action === "create" || action === "template" || action === "get" || action === "use" || action === "settings" || action === "delete") requireExactPositionals(a, 1, `service ${action}`);
   if (action === "template" && !["postgres", "redis", "mysql"].includes(a[0]!)) throw new CliUsageError("service template accepts postgres, redis, or mysql.");
   if (action === "settings") requireJsonBody(s.flags, "service settings");
-  if (action === "create" && jsonBody(s.flags) === undefined) containerPort(s.flags);
+  const createBody = action === "create" ? serviceCreateBody(a[0]!, s.flags) : undefined;
   const env = await resolve(s, "environment");
-  if (action === "list") return void await request(s, "GET", `/environments/${env}/services`);
+  if (action === "list") return void await requestAs(s, formatServices, "GET", `/environments/${env}/services`);
   if (action === "graph") { const services = await s.api.request("GET", `/environments/${env}/services`) as Array<{ id: string; name: string; source_repo: string | null; build_config: Record<string, unknown> }>; const graph = serviceGraph(services); return void (s.out.json ? print(graph, s.out) : console.log(formatServiceGraph(graph))); }
-  if (action === "create") return void await request(s, "POST", `/environments/${env}/services`, jsonBody(s.flags) ?? { name: a[0], source_repo: stringFlag(s.flags, "repo"), source_branch: stringFlag(s.flags, "branch") ?? "main", container_port: containerPort(s.flags) });
-  if (action === "template") return void await request(s, "POST", `/environments/${env}/database-templates/${a[0]}`);
+  if (action === "create") return void await requestAs(s, formatCreated("service"), "POST", `/environments/${env}/services`, createBody);
+  if (action === "template") return void await requestAs(s, formatCreated("service"), "POST", `/environments/${env}/database-templates/${a[0]}`);
   const id = await resolve(s, "service", a[0]);
   if (action === "use") { s.context.service = id; await saveConfig(s.context, s.credentials); return void success("Service selected.", s.out); }
   if (action === "get") return void await request(s, "GET", `/services/${id}`);
@@ -519,7 +527,7 @@ async function variable(s: State, action: string | undefined, a: string[]): Prom
   else if (action === "unset") requireExactPositionals(a, 1, "var unset");
   else throw new CliUsageError("var: list, set KEY VALUE, unset KEY");
   const id = await resolve(s, "service", stringFlag(s.flags, "service"));
-  if (action === "list") return void await request(s, "GET", `/services/${id}/variables`);
+  if (action === "list") return void await requestAs(s, formatVariables, "GET", `/services/${id}/variables`);
   const key = a[0]!;
   if (action === "set") return void await request(s, "PUT", `/services/${id}/variables/${encodeURIComponent(key)}`, { value: stringFlag(s.flags, "value") ?? a[1] });
   await confirm(s, `Unset ${key}?`); return deleteResource(s, `/services/${id}/variables/${encodeURIComponent(key)}`, "variable", key);
@@ -566,7 +574,7 @@ async function domain(s: State, action: string | undefined, a: string[]): Promis
   if (action === "list" || action === "create") requireNoPositionals(a, `domain ${action}`); else requireExactPositionals(a, 1, `domain ${action}`);
   const body = action === "create" || action === "settings" ? requireJsonBody(s.flags, `domain ${action}`) : undefined;
   const env = await resolve(s, "environment");
-  if (action === "list") return void await request(s, "GET", `/environments/${env}/domains`);
+  if (action === "list") return void await requestAs(s, formatDomains, "GET", `/environments/${env}/domains`);
   if (action === "create") return void await request(s, "POST", `/environments/${env}/domains`, body);
   if (action === "delete") { await confirm(s, `Delete domain ${a[0]}?`); return deleteResource(s, `/domains/${a[0]}`, "domain", a[0]!); }
   return void await request(s, "PATCH", `/domains/${a[0]}`, body);
@@ -593,6 +601,30 @@ async function ask(s: State, words: string[]): Promise<void> {
   const reply = isRecord(result) && isRecord(result.message) && typeof result.message.content === "string" ? result.message.content : undefined;
   if (!reply) throw new Error("The control plane returned an invalid assistant response.");
   console.log(isRecord(result) && result.model_generated === true ? `Model-generated answer (read-only, may be incomplete):\n${reply}` : reply);
+}
+/**
+ * `service create NAME`: the positional NAME is the service name. With
+ * `--data JSON` it fills the body's `name`, and `--repo`, `--branch` and
+ * `--port` fill their fields; a flag that disagrees with the JSON is refused
+ * rather than one of them being silently dropped.
+ */
+export function serviceCreateBody(name: string, flags: Flags): Record<string, unknown> {
+  const data = jsonBody(flags);
+  if (data === undefined) return { name, source_repo: stringFlag(flags, "repo"), source_branch: stringFlag(flags, "branch") ?? "main", container_port: containerPort(flags) };
+  if (!isRecord(data) || Array.isArray(data)) throw new CliUsageError("service create --data must be a JSON object.");
+  const body: Record<string, unknown> = { ...data };
+  const supplied: Array<[string, string, unknown]> = [["name", "NAME", name]];
+  const repo = stringFlag(flags, "repo"), branch = stringFlag(flags, "branch");
+  if (repo !== undefined) supplied.push(["source_repo", "--repo", repo]);
+  if (branch !== undefined) supplied.push(["source_branch", "--branch", branch]);
+  if (stringFlag(flags, "port") !== undefined) supplied.push(["container_port", "--port", containerPort(flags)]);
+  for (const [field, source, value] of supplied) {
+    if (body[field] !== undefined && body[field] !== value) {
+      throw new CliUsageError(`service create got two values for ${field}: ${source} is ${JSON.stringify(value)} but --data has ${JSON.stringify(body[field])}. Give it once, or make them match.`);
+    }
+    body[field] = value;
+  }
+  return body;
 }
 function containerPort(flags: Flags): number {
   const raw = stringFlag(flags, "port") ?? "8080";

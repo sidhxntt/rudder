@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { ApiError } from "./client.js";
-import { currentDeployments, formatCompactStatus, loadRuntimeTarget, reasonLabel, toStatusAdvisorInput, type RuntimeTarget, type StatusRow } from "./status.js";
+import { currentDeployments, formatCompactStatus, loadRuntimeTarget, reasonLabel, releaseSummary, toStatusAdvisorInput, type RuntimeTarget, type StatusRow } from "./status.js";
 
 const rows: StatusRow[] = [
   {
@@ -158,5 +158,32 @@ describe("an operations re-release", () => {
     expect(formatCompactStatus(rows)).toContain("web · live · 1/1 release containers healthy · ffe1150 (operations re-release)");
     expect(toStatusAdvisorInput(rows).logs[0]).toContain("commit ffe1150 (operations re-release)");
     expect(reasonLabel({ reason: null })).toBe("");
+  });
+});
+
+describe("an image service's release labels", () => {
+  // Kind E2E: an image service (no commit SHA) re-released for operations
+  // showed no label, while a source service showed one.
+  const operations = { id: "op-1", status: "live", commit_sha: null, error_message: null, reason: "operations" };
+  const rows: StatusRow[] = [
+    { service: { id: "cache-1", name: "cache", kind: "app" }, deployments: [operations], instances: [{ deployment_id: "op-1", status: "healthy" }] },
+  ];
+
+  it("shows the operations label without a commit", () => {
+    expect(formatCompactStatus(rows)).toContain("cache · live · 1/1 release containers healthy · (operations re-release)");
+    expect(toStatusAdvisorInput(rows).logs[0]).toBe("cache: live, 1/1 release containers healthy, operations re-release");
+  });
+
+  it("marks a pruned release, alone or beside a reason", () => {
+    const pruned = { id: "old", status: "superseded", commit_sha: "9100cab2b8d1e0c4f5a6b7c8d9e0f1a2b3c4d5e6", error_message: null, pruned_at: "2026-12-21T08:00:00Z" };
+    expect(formatCompactStatus([{ ...rows[0]!, deployments: [pruned] }])).toContain("· 9100cab (pruned)");
+    expect(releaseSummary({ commit_sha: null, reason: "operations", pruned_at: "2026-12-21T08:00:00Z" })).toBe("(operations re-release, pruned)");
+    expect(releaseSummary({ commit_sha: null, reason: null, pruned_at: null })).toBeUndefined();
+  });
+
+  it("labels a newer in-flight operations re-release of an image service", () => {
+    const live = { id: "l-1", status: "live", commit_sha: null, error_message: null };
+    const deploying = { id: "d-1", status: "deploying", commit_sha: null, error_message: null, reason: "operations" };
+    expect(formatCompactStatus([{ ...rows[0]!, deployments: [deploying, live] }])).toContain("latest (operations re-release) deploying");
   });
 });

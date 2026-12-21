@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { deploymentStatusLabel, deploymentUrls, domainUrl, failedStage, serviceUrl } from "./status";
+import { deploymentReasonTitle, deploymentStatusLabel, deploymentUrls, domainUrl, failedStage, isRestorable, restoreCandidates, serviceUrl } from "./status";
 import type { Domain, Service } from "./types";
 
 function domain(overrides: Partial<Domain>): Domain {
@@ -80,5 +80,28 @@ describe("release failure stage", () => {
   it("leaves every other status as the API's own word", () => {
     expect(deploymentStatusLabel({ status: "live", image_tag: "registry/app:abc" })).toBe("live");
     expect(deploymentStatusLabel({ status: "building", image_tag: null })).toBe("building");
+  });
+});
+
+describe("restore candidates", () => {
+  const release = { image_tag: "registry/app:a", pruned_at: null };
+
+  it("are superseded releases that still have their image and were not pruned", () => {
+    expect(isRestorable({ ...release, status: "superseded" })).toBe(true);
+    expect(isRestorable({ ...release, status: "live" })).toBe(false);
+    expect(isRestorable({ ...release, status: "superseded", pruned_at: "2026-12-21T08:00:00Z" })).toBe(false);
+    expect(isRestorable({ ...release, status: "superseded", image_tag: null })).toBe(false);
+    expect(isRestorable({ ...release, status: "failed" })).toBe(false);
+  });
+
+  it("keep their order and leave out the live release", () => {
+    const live = { ...release, id: "live", status: "live" as const };
+    const previous = { ...release, id: "previous", status: "superseded" as const };
+    expect(restoreCandidates([live, previous]).map((deployment) => deployment.id)).toEqual(["previous"]);
+  });
+
+  it("explain the operations label", () => {
+    expect(deploymentReasonTitle("operations")).toMatch(/re-released to apply service operations/);
+    expect(deploymentReasonTitle("import")).toBe("Release reason: import");
   });
 });

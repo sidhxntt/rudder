@@ -21,6 +21,7 @@ import {
   useServiceOperations,
   useStorageOperation,
 } from "@/lib/queries";
+import { deploymentReasonTitle, restoreCandidates, shortAgo } from "@/lib/status";
 import type { OperationStatus, Service, ServiceOperation } from "@/lib/types";
 
 type RecordValue = Record<string, unknown>;
@@ -190,10 +191,13 @@ export function Operations({ service }: { service: Service }) {
   const [grafana, setGrafana] = useState(Boolean(desiredObservability.grafana));
   const [restoreCandidate, setRestoreCandidate] = useState<string | null>(null);
 
-  const knownGoodDeployments = useMemo(
-    () => (deployments.data ?? []).filter((deployment) => deployment.status === "live" || deployment.status === "superseded"),
+  // The live release is already serving, and a pruned one has no image left to
+  // repoint to, so neither is offered (the API refuses a pruned restore).
+  const restorableDeployments = useMemo(
+    () => restoreCandidates(deployments.data ?? []),
     [deployments.data],
   );
+  const hasPrunedRelease = (deployments.data ?? []).some((deployment) => Boolean(deployment.pruned_at));
   const schedules = Array.isArray(desired.schedules) ? desired.schedules : [];
   const mutationError = [
     scale.error,
@@ -282,10 +286,21 @@ export function Operations({ service }: { service: Service }) {
               </p>
               {!rollbackAvailable ? <Unavailable reason={reasons.rollback} /> : null}
               <div className="mt-sm space-y-xs">
-                {knownGoodDeployments.map((deployment) => (
+                {restorableDeployments.map((deployment) => (
                   <div key={deployment.id} className="flex items-center justify-between gap-sm">
-                    <span className="truncate font-mono text-micro text-ink-mute">
-                      {deployment.commit_sha ?? deployment.image_tag ?? deployment.id}
+                    <span className="flex min-w-0 items-baseline gap-sm">
+                      <span
+                        className="truncate font-mono text-micro text-ink-mute"
+                        title={deployment.commit_sha ?? deployment.image_tag ?? deployment.id}
+                      >
+                        {deployment.commit_sha ? deployment.commit_sha.slice(0, 7) : deployment.image_tag ?? deployment.id}
+                      </span>
+                      {deployment.reason ? (
+                        <span className="text-micro text-ink-mute" title={deploymentReasonTitle(deployment.reason)}>
+                          {deployment.reason}
+                        </span>
+                      ) : null}
+                      <span className="shrink-0 text-micro text-ink-faint">{shortAgo(deployment.created_at)}</span>
                     </span>
                     {restoreCandidate === deployment.id ? (
                       <div className="flex items-center gap-xs">
@@ -320,8 +335,11 @@ export function Operations({ service }: { service: Service }) {
                     )}
                   </div>
                 ))}
-                {knownGoodDeployments.length === 0 ? (
-                  <p className="text-micro text-ink-faint">No immutable healthy release is available.</p>
+                {restorableDeployments.length === 0 ? (
+                  <p className="text-micro text-ink-faint">
+                    No earlier release to restore. The live release is already serving
+                    {hasPrunedRelease ? ", and pruned releases cannot be restored; redeploy their commit instead" : ""}.
+                  </p>
                 ) : null}
               </div>
             </div>
