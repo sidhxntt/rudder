@@ -246,7 +246,10 @@ The same rules apply to imported graphs and standalone services, on every
 provider (`services/release_retention.py`):
 
 - **Superseded releases are stopped.** Once a release's routes are promoted,
-  every older successful release of the same service is scaled to zero
+  and after the `RUDDER_DRAIN_SECONDS` drain window (default 10 s, the same
+  D10 window the Docker runtime waits) so the ingress controller has moved
+  traffic off the release it replaced, every older successful release of the
+  same service is scaled to zero
   (`AsyncKubernetesApi.scale_release`): each Deployment's replica count is
   recorded in the `rudder.scaled-down-replicas` annotation and its CronJobs are
   suspended, so old schedules stop running beside the live ones. The objects

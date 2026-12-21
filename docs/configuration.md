@@ -516,7 +516,8 @@ Important shared controls include:
   rollback waits for a stopped release to become ready again)
 - `RUDDER_KUBERNETES_RELEASE_RETENTION` (default `5`, 1 to 50): how many
   superseded, stopped releases each service keeps as rollback targets. A
-  superseded release is scaled to zero as soon as a newer one is live; older
+  superseded release is scaled to zero once a newer one is live and the
+  `RUDDER_DRAIN_SECONDS` window (default `10`) has passed; older
   releases beyond this count are pruned and can no longer be restored (see
   [Architecture: release lifecycle](architecture.md#release-lifecycle-stopped-rollback-targets-and-retention))
 - `RUDDER_KUBERNETES_API_SERVER_ENDPOINT_CIDR` and

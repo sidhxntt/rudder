@@ -57,6 +57,7 @@ from rudder_cp.services import (
     locks,
     operation_capabilities,
     operation_dispatch,
+    release_retention,
     rollbacks,
     variables,
 )
@@ -208,6 +209,8 @@ def settings(tmp_path) -> Settings:
         runtime="kubernetes",
         build_log_dir=str(tmp_path / "logs"),
         traefik_dynamic_dir=str(tmp_path / "dynamic"),
+        # Tests that exercise the drain window set it and record the sleep.
+        drain_seconds=0,
     )
 
 
@@ -1242,6 +1245,93 @@ async def test_superseded_releases_are_stopped_then_pruned_beyond_retention(
             )
         assert refused.value.status_code == 422
         assert "pruned" in str(refused.value.detail)
+
+
+def _record_drain(monkeypatch, api_by_call: list[RecordingKubernetesApi]) -> list[float]:
+    """Replace the drain sleep; record it into the API call log it happens in."""
+    slept: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        slept.append(seconds)
+        api_by_call[0].calls.append(("drain", str(seconds)))
+
+    monkeypatch.setattr(release_retention, "_sleep", sleep, raising=False)
+    return slept
+
+
+async def test_a_deploy_drains_the_replaced_release_before_stopping_it(
+    engine, environment_id, settings, monkeypatch
+):
+    """Stopping the old release at once dropped traffic until the ingress reloaded.
+
+    Live on Kind: the stable URL answered 502, then timed out, for about 5 s on
+    every deploy, because ingress-nginx still routed to the release that had
+    just been scaled to zero.
+    """
+    settings.drain_seconds = 7
+    service_id = await _create(
+        engine,
+        environment_id,
+        name="whoami",
+        container_port=80,
+        build_config={"managed_image": "traefik/whoami:v1.10"},
+    )
+    first_api, second_api = RecordingKubernetesApi(), RecordingKubernetesApi()
+    _use_api(monkeypatch, first_api, second_api)
+    current = [first_api]
+    slept = _record_drain(monkeypatch, current)
+
+    first = await _deploy(engine, _queue(engine, service_id), settings)
+    # Nothing was replaced, so nothing drains.
+    assert slept == []
+    current[0] = second_api
+    second = await _deploy(engine, _queue(engine, service_id, "traefik/whoami:v1.11"), settings)
+
+    assert first.status is second.status is DeploymentStatus.LIVE
+    assert slept == [7]
+    calls = second_api.calls
+    assert (
+        calls.index(("ingress", "route-whoami"))
+        < calls.index(("drain", "7"))
+        < calls.index(("scale-down", str(first.deployment_id)))
+    )
+
+
+async def test_a_rollback_drains_the_release_it_replaced_before_stopping_it(
+    engine, environment_id, settings, monkeypatch
+):
+    service_id = await _create(
+        engine,
+        environment_id,
+        name="whoami",
+        container_port=80,
+        build_config={"managed_image": "traefik/whoami:v1.10"},
+    )
+    _use_api(monkeypatch, RecordingKubernetesApi(), RecordingKubernetesApi())
+    first = await _deploy(engine, _queue(engine, service_id), settings)
+    second = await _deploy(engine, _queue(engine, service_id, "traefik/whoami:v1.11"), settings)
+    rollback_api = RecordingKubernetesApi()
+
+    async def load(_settings):
+        return rollback_api
+
+    monkeypatch.setattr(rollbacks, "load_kubernetes_client", load)
+    settings.drain_seconds = 4
+    slept = _record_drain(monkeypatch, [rollback_api])
+    with Session(engine) as session:
+        restored = await rollbacks.restore_immutable_deployment(
+            session, deployment_id=first.deployment_id, settings=settings
+        )
+        assert restored.status is DeploymentStatus.LIVE
+
+    assert slept == [4]
+    calls = rollback_api.calls
+    assert (
+        calls.index(("release-ready", str(first.deployment_id)))
+        < calls.index(("ingress", "route-whoami"))
+        < calls.index(("drain", "4"))
+        < calls.index(("scale-down", str(second.deployment_id)))
+    )
 
 
 async def test_a_release_with_a_user_pinned_domain_is_never_pruned(

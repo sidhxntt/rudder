@@ -9,7 +9,15 @@ until the namespace ResourceQuota refuses the next one.
 
 So, on the Kubernetes runtime:
 
-* **Stop.** As soon as a release is promoted, every superseded release of the
+* **Drain.** The stable Ingress has only just been pointed at the new
+  release, and the ingress controller applies that change asynchronously
+  (ingress-nginx reloads about a second later; a cloud load balancer can take
+  longer). Until it has, requests still reach the replaced release. So the
+  replaced releases keep running for ``RUDDER_DRAIN_SECONDS`` (default 10,
+  the same D10 window the Docker runtime waits before stopping the old
+  container) before they are stopped; stopping them at once turned every
+  deploy and rollback into a few seconds of 502s.
+* **Stop.** After the drain window, every superseded release of the
   same service is scaled to zero and its CronJobs are suspended
   (:meth:`AsyncKubernetesApi.scale_release`). Its objects stay, so it remains
   a rollback target. Its Instance rows become ``stopped``.
@@ -31,6 +39,7 @@ standalone services follow the same rules, on every Kubernetes provider.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
@@ -51,6 +60,9 @@ from rudder_cp.models import (
 from rudder_cp.runtime.models import KubernetesRelease
 
 log = logging.getLogger("rudder_cp.release_retention")
+
+# The drain wait; a seam so tests can record it instead of sleeping.
+_sleep = asyncio.sleep
 
 ProgressCallback = Callable[[str], Awaitable[None]]
 
@@ -104,6 +116,18 @@ async def retire_superseded_releases(
     try:
         targets = stopped_release_targets(session, service_id)
         keep = settings.kubernetes_release_retention
+        drain = settings.drain_seconds
+        if drain > 0 and any(
+            _has_running_instances(session, deployment.id) for deployment in targets
+        ):
+            # The release that was serving the stable route a moment ago is
+            # among these; let the ingress controller move traffic first.
+            await _progress(
+                on_progress,
+                f"kubernetes: draining replaced releases for {drain}s "
+                "before stopping them\n",
+            )
+            await _sleep(drain)
         for index, deployment in enumerate(targets):
             release_id = str(deployment.id)
             if index >= keep and not _user_domain_pinned(session, deployment.id):

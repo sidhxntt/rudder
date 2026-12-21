@@ -1868,6 +1868,10 @@ def _kubernetes_member_port(
     (8080), which cannot be told apart from a user who later typed 8080 in the
     service settings.  The precedence is therefore:
 
+    0. ``Service.container_port`` 0 (or less) means the member listens on
+       nothing (a worker): the Compose-declared port if there is one, else no
+       port at all, so no Kubernetes Service and no readiness probe.  A
+       Service on port 0 is invalid and the API server refuses the release.
     1. ``Service.container_port`` when it is anything but 8080: the Compose
        port import recorded, the image's port, or a port the user deliberately
        chose in the service settings.  The route owner keeps its routed port.
@@ -1887,6 +1891,8 @@ def _kubernetes_member_port(
     ``expose: ["8080"]`` in the Compose file.  The Docker Compose runtime does
     not use this; it runs the reviewed Compose file as written.
     """
+    if recorded_port <= 0:
+        return _compose_exposed_port(raw_service)
     if recorded_port != IMPORT_FALLBACK_CONTAINER_PORT:
         return recorded_port
     if _compose_exposed_port(raw_service) is not None:

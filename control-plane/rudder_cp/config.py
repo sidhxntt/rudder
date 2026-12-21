@@ -361,7 +361,9 @@ class Settings(BaseSettings):
     health_start_grace_seconds: int = 5
     health_successes_required: int = 1
 
-    # D10 — drain window before the old container is stopped.
+    # D10 — drain window before the old container is stopped. On Kubernetes,
+    # how long a replaced release keeps running after the stable Ingress moves
+    # off it, so the ingress controller can apply the change first.
     drain_seconds: int = 10
 
     @property

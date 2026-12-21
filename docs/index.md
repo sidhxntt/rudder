@@ -57,8 +57,9 @@ machine:
   `RUDDER_GITHUB_TOKEN` (only the `RUDDER_` name is read) and add
   `RUDDER_GITHUB_WEBHOOK_SECRET`, without which webhooks answer
   `503 webhook_not_configured`.
-- What to do with the owner's uncommitted local files (`PRODUCT.md`,
-  `docs/overview.md`, and the `VERCEL_*` and `RUDDER_IN_*` notes).
+- What to do with the owner's uncommitted local files (`docs/overview.md`
+  and the `VERCEL_*` and `RUDDER_IN_*` notes). `PRODUCT.md` was removed on
+  2026-12-21 at the owner's request; `README.md` and these docs replace it.
 
 Decided on 2026-12-21: the homepage (`web/app/landing-page.tsx` and
 `web/components/rudder-hero.tsx`) is the brand source of truth, not the older
