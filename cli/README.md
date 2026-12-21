@@ -9,7 +9,14 @@ that shared API.
 In an interactive terminal, running `rudder` without a command opens the
 guided launcher. It uses GitHub authentication, lets you select a project and
 environment, and provides a small menu for common work such as deploys,
-status, logs, services, variables, advisor, and signing out.
+status, logs, services, variables, advisor (an AI summary of the current
+status, available only when the control plane has `OPENAI_API_KEY`), and
+signing out.
+
+The CLI never chooses or talks to a cluster. Which runtime the control plane
+drives is server configuration: Kind is the active, verified target; GKE was
+verified through 2026-08-15 and is paused for cost; the EKS and AKS providers
+are implemented and contract-tested only, not verified and not available.
 
 ## Local setup
 
@@ -77,5 +84,69 @@ running without a TTY also never open the launcher or prompt for GitHub login.
 Bare `rudder` in a non-TTY prints usage; invoke an explicit command with
 `RUDDER_TOKEN` for automation. `--json` is intended for machine-readable
 output.
+
+## Commands
+
+`rudder help` prints the full list. Every command calls the control-plane API
+that the web console uses; the table names the route so the two stay
+comparable.
+
+| Command | API | Notes |
+| --- | --- | --- |
+| `project`, `env`, `service`, `var`, `domain` | project, environment, service, variable and domain routes | `settings` and `domain create` require a JSON body in `--data`. `service template` accepts `postgres`, `redis` or `mysql`. |
+| `deploy [SERVICE] [--commit SHA] [--follow]` | `POST /services/{id}/deploy`, then the build-log stream | With `--follow` the CLI waits for the worker to open the build log (up to two minutes), streams it, and exits `1` if the build fails. A successful build is not yet a live release: check `rudder deployment ID` or `rudder status`. |
+| `deployment ID` | `GET /deployments/{id}` | One deployment's status and error message. |
+| `history`, `rollback DEPLOYMENT_ID` | deployment history and instant rollback | Rollback repoints traffic to a prior healthy immutable release; nothing is rebuilt. |
+| `logs [--build\|--runtime] [--follow]` | build-log and runtime-log SSE streams | `--json` emits one JSON record per line. The stream's end marker is not printed as a log line. |
+| `status`, `metrics [--window 1h\|24h\|7d]`, `node list` | services, deployments, instances, metrics, nodes | `status` shows the latest release and healthy release containers per service. It does not report which runtime target (Kind, GKE, EKS or AKS) the control plane drives. |
+| `operation list\|update\|request\|delete-schedule` | `/services/{id}/operations...` | See [Operations](#operations). |
+| `import ...` | GitHub import routes | Bare `rudder` offers the same reviewed import as a guided wizard. |
+| `advisor scan\|accept\|diagnose`, `ask QUESTION` | Advisor and Ask Rudder routes | Read-only. Model wording needs `OPENAI_API_KEY` on the control plane; without it the CLI says so instead of inventing an answer. |
+| `api METHOD PATH [--data JSON]` | any route | Raw escape hatch. |
+
+### Operations
+
+Operations record durable intent; the control plane's Kubernetes reconciler
+applies it later and writes the observed result, so `operation list` (the
+`format=envelope` view with capabilities and history) is how you see the
+outcome. An accepted request means queued, not applied.
+
+```bash
+rudder operation request scale --data '{"replicas":2}'
+rudder operation request backup --data '{"retention_days":7}'
+rudder operation update --data '{"replicas":2}'
+```
+
+- `operation request KIND` sends a new `Idempotency-Key` (a random UUID) unless
+  you pass `--idempotency-key KEY`; reuse a key to retry the same request
+  safely. Kinds: `scale`, `resources`, `autoscaling` (a Kubernetes
+  `HorizontalPodAutoscaler` for eligible app workloads; nothing else is
+  autoscaled), `placement`, `rollout`, `rollback`, `backup`, `read-replicas`,
+  `storage`, `schedule`, `job`, `observability`.
+- `backup`, `read-replicas` and `storage` work only for a catalog-managed
+  PostgreSQL service on Kubernetes with CloudNativePG; `backup` also needs a
+  configured backup destination. `operation list` reports these as
+  capabilities, and the control plane refuses them with `422` otherwise.
+- **Database restore is not available.** The control plane refuses every
+  restore request with `422` because it has no recovery-cluster cutover;
+  recovering a CloudNativePG backup is an operator procedure (see
+  [Phase 3](../docs/phases/phase-3.md#database-restore-drill-2026-12-21)).
+- `operation update` is a compare-and-swap on the operations state version.
+  The CLI reads the current version (the `ETag`) right before writing, or uses
+  `--if-match VERSION` when you pass one; a stale version fails with `409`.
+
+## Errors
+
+Error messages come from the control plane's `{code, message, details}`
+envelope. In `--json` mode that envelope is written to stderr unchanged; for a
+request that fails validation the human message also names the first invalid
+fields. A `401` means the saved session or `RUDDER_TOKEN` is missing, expired,
+or was signed with a rotated key: run `rudder login` again. Usage errors exit
+`2`, cancellation exits `130`, everything else exits `1`.
+
+Pull-request preview environments come from GitHub webhooks, not from the CLI.
+Pull requests from forks never get one, and neither does a pull request that
+arrives when the project is at its PR environment limit; Rudder tries to say
+so in a PR comment, and nothing appears in `rudder env list`.
 
 The old Python CLI and generated Python SDK were retired in Phase 9.
