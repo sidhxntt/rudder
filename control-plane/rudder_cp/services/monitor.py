@@ -226,6 +226,28 @@ async def reconcile_kubernetes_instances(
                     release_id=str(deployment.id),
                     pod_uid=instance.container_id,
                 )
+                replacement = snapshot.replacement_pod_uid(
+                    member=member,
+                    release_id=str(deployment.id),
+                    pod_uid=instance.container_id,
+                )
+                if replacement is not None:
+                    # The recorded Pod is gone (rollback restart, eviction,
+                    # reschedule) but the release's own workload runs a ready
+                    # Pod. Runtime logs and metrics resolve Pods by this UID,
+                    # so without re-pointing they read nothing for the live
+                    # release and the collector warns on every tick.
+                    log.info(
+                        "instance %s (%s/%s): recorded pod %s is gone; now %s",
+                        instance.id,
+                        namespace,
+                        member,
+                        instance.container_id,
+                        replacement,
+                    )
+                    instance.container_id = replacement
+                    session.add(instance)
+                    changed += 1
             else:
                 observed = snapshot.observe_retired(member=member, release_id=str(deployment.id))
                 if (
@@ -339,6 +361,48 @@ class _NamespaceSnapshot:
         if member_label in self.postgres_clusters:
             return InstanceStatus.UNHEALTHY
         return InstanceStatus.STOPPED
+
+    def replacement_pod_uid(
+        self, *, member: str, release_id: str, pod_uid: str | None
+    ) -> str | None:
+        """A ready Pod of this live member to record when ``pod_uid`` is gone.
+
+        ``None`` while the recorded Pod still exists (even if not ready: the
+        status already says so) or when the member has no ready Pod. Only the
+        member's own workload (release-qualified or stateful name) or its
+        CloudNativePG cluster counts; a CloudNativePG primary is preferred.
+        """
+        if not self.exists:
+            return None
+        if pod_uid is not None and any(
+            _pod_uid(pod) == pod_uid
+            and getattr(getattr(pod, "metadata", None), "deletion_timestamp", None) is None
+            for pod in self.pods
+        ):
+            return None
+        member_label = dns_label(member)
+        release = KubernetesRelease(namespace="", release_id=release_id, services=())
+        names = {release.resource_name(member), member_label}
+        candidates = [
+            pod
+            for pod in self.pods
+            if getattr(getattr(pod, "metadata", None), "deletion_timestamp", None) is None
+            and _pod_ready(pod)
+            and isinstance(_pod_uid(pod), str)
+            and (
+                _pod_labels(pod).get("rudder.workload") in names
+                or _pod_labels(pod).get("cnpg.io/cluster") == member_label
+            )
+        ]
+        if not candidates:
+            return None
+        primaries = [
+            pod
+            for pod in candidates
+            if _pod_labels(pod).get("cnpg.io/instanceRole") == "primary"
+            or _pod_labels(pod).get("role") == "primary"
+        ]
+        return _pod_uid((primaries or candidates)[0])
 
     def observe_retired(self, *, member: str, release_id: str) -> InstanceStatus:
         """What a release that is no longer live runs: only its own Pods count.
