@@ -21,8 +21,8 @@ vi.mock("./context.js", async importOriginal => ({ ...await importOriginal<typeo
 vi.mock("@clack/prompts", () => prompts);
 vi.mock("./github-import-wizard.js", () => importWizard);
 
-import { CliCancellationError, CliUsageError, chooseInitialProject, chooseProjectEnvironment, chooseServiceForLogs, discardSession, exitCodeForError, isDirectExecution, main, parseArgs, renderCliError, toErrorEnvelope } from "./index.js";
-import { ApiClient } from "./client.js";
+import { CliCancellationError, CliUsageError, chooseInitialProject, chooseProjectEnvironment, chooseServiceForLogs, discardSession, exitCodeForError, humanErrorMessage, isDirectExecution, main, parseArgs, renderCliError, toErrorEnvelope, waitForBuildLog } from "./index.js";
+import { ApiClient, ApiError } from "./client.js";
 
 const stdinTTY = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
 const stdoutTTY = Object.getOwnPropertyDescriptor(process.stdout, "isTTY");
@@ -442,6 +442,12 @@ describe("main", () => {
     [["import", "repositories", "installation-id", "extra"]], [["import", "branches", "installation-id", "repository", "extra"]],
     [["import", "get", "import-id", "extra"]], [["domain", "delete", "domain-id", "extra"]],
     [["advisor", "scan", "extra"]], [["advisor", "accept", "extra"]],
+    [["project", "settings", "project-id"]], [["env", "settings", "environment-id"]], [["service", "settings", "service-id"]],
+    [["domain", "create"]], [["domain", "settings", "domain-id"]], [["import", "preview"]], [["import", "create"]],
+    [["operation", "update"]], [["operation", "request", "scale"]], [["operation", "request", "teleport", "--data", "{}"]],
+    [["operation", "request"]], [["operation", "delete-schedule"]], [["advisor", "diagnose"]], [["ask"]], [["node", "show"]],
+    [["service", "template", "mongodb"]], [["service", "create", "api", "--port", "http"]], [["metrics", "--window", "2h"]],
+    [["deployment"]], [["operation", "update", "--data", "{}", "--if-match", "latest"]],
   ])("rejects extra positionals for documented command %j", async (argvParts: string[]) => {
     context.loadConfig.mockResolvedValue({
       context: {
@@ -463,6 +469,127 @@ describe("main", () => {
 
     await expect(main()).rejects.toBeInstanceOf(CliUsageError);
     expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  const selected = {
+    project: "00000000-0000-4000-8000-000000000001",
+    environment: "00000000-0000-4000-8000-000000000002",
+    service: "00000000-0000-4000-8000-000000000003",
+  };
+  function useSelectedContext(argvParts: string[]): void {
+    context.loadConfig.mockResolvedValue({ context: selected, credentials: { token: "token" } });
+    context.mergeContext.mockReturnValue(selected);
+    process.argv = ["node", "rudder", ...argvParts, "--no-interactive"];
+    Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: false });
+  }
+
+  it("sends the current operations version as If-Match when updating intent", async () => {
+    useSelectedContext(["operation", "update", "--data", '{"replicas":2}']);
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(new Response("[]", { status: 200, headers: { ETag: '"4"' } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ version: 5 }), { status: 200 }));
+    vi.stubGlobal("fetch", fetcher);
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+
+    await main();
+
+    expect(fetcher).toHaveBeenNthCalledWith(1, "http://localhost:8000/services/00000000-0000-4000-8000-000000000003/operations?format=list", expect.anything());
+    expect(fetcher).toHaveBeenLastCalledWith("http://localhost:8000/services/00000000-0000-4000-8000-000000000003/operations", expect.objectContaining({
+      method: "PATCH", body: '{"replicas":2}', headers: expect.objectContaining({ "If-Match": '"4"' }),
+    }));
+  });
+
+  it("uses an explicit --if-match version without reading the current one", async () => {
+    useSelectedContext(["operation", "update", "--data", '{"replicas":2}', "--if-match", "4"]);
+    const fetcher = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({ version: 5 }), { status: 200 }));
+    vi.stubGlobal("fetch", fetcher);
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+
+    await main();
+
+    expect(fetcher).toHaveBeenCalledOnce();
+    expect(fetcher).toHaveBeenCalledWith(expect.stringContaining("/operations"), expect.objectContaining({ headers: expect.objectContaining({ "If-Match": "4" }) }));
+  });
+
+  it("submits an operation request to the web panel's route with an Idempotency-Key", async () => {
+    useSelectedContext(["operation", "request", "backup", "--data", '{"retention_days":7}', "--idempotency-key", "nightly-1"]);
+    const fetcher = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({ id: "op", status: "pending" }), { status: 202 }));
+    vi.stubGlobal("fetch", fetcher);
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+
+    await main();
+
+    expect(fetcher).toHaveBeenCalledWith("http://localhost:8000/services/00000000-0000-4000-8000-000000000003/operations/data/backups", expect.objectContaining({
+      method: "POST", headers: expect.objectContaining({ "Idempotency-Key": "nightly-1" }),
+    }));
+  });
+
+  it("generates an Idempotency-Key when none is given", async () => {
+    useSelectedContext(["operation", "request", "scale", "--data", '{"replicas":3}']);
+    const fetcher = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({ id: "op" }), { status: 202 }));
+    vi.stubGlobal("fetch", fetcher);
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+
+    await main();
+
+    const headers = (fetcher.mock.calls[0]![1] as { headers: Record<string, string> }).headers;
+    expect(headers["Idempotency-Key"]).toMatch(/^[0-9a-f-]{36}$/);
+  });
+
+  it("asks Rudder a read-only question about the selected environment", async () => {
+    useSelectedContext(["ask", "why", "is", "api", "down?"]);
+    const fetcher = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({ enabled: false, model_generated: false, message: { role: "assistant", content: "Assistant model access is disabled because OPENAI_API_KEY is not configured." } }), { status: 200 }));
+    vi.stubGlobal("fetch", fetcher);
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+
+    await main();
+
+    expect(fetcher).toHaveBeenCalledWith("http://localhost:8000/environments/00000000-0000-4000-8000-000000000002/assistant/messages", expect.objectContaining({ method: "POST", body: '{"message":"why is api down?"}' }));
+    expect(log).toHaveBeenCalledWith("Assistant model access is disabled because OPENAI_API_KEY is not configured.");
+  });
+
+  it("fails deploy --follow when the build log ends in failure, without printing the end marker as a log line", async () => {
+    useSelectedContext(["deploy", "--follow"]);
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ id: "deployment-id", status: "queued" }), { status: 202 }))
+      .mockResolvedValueOnce(new Response("data: npm ERR! missing script\n\nevent: end\ndata: failed\n\n", { status: 200 }));
+    vi.stubGlobal("fetch", fetcher);
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+
+    await expect(main()).rejects.toThrow("Build failed for deployment deployment-id.");
+
+    expect(log.mock.calls.map(([line]) => line)).toEqual(["npm ERR! missing script"]);
+  });
+
+  it("adds a sign-in hint to 401 responses in human output", () => {
+    expect(humanErrorMessage(new ApiError(401, "Invalid or expired token"))).toBe("Invalid or expired token Run `rudder login`, or set a valid RUDDER_TOKEN for automation.");
+    expect(humanErrorMessage(new ApiError(422, "Restore is not available."))).toBe("Restore is not available.");
+  });
+
+  it("waits for a fresh deployment's build log instead of failing on the first 404", async () => {
+    const api = { request: vi.fn().mockResolvedValue({ id: "d", status: "queued" }) };
+    const attach = vi.fn().mockRejectedValueOnce(new ApiError(404, "No build log for deployment d")).mockResolvedValueOnce("attached");
+    const wait = vi.fn().mockResolvedValue(undefined);
+
+    await expect(waitForBuildLog(api, "d", attach, { wait })).resolves.toBe("attached");
+    expect(api.request).toHaveBeenCalledWith("GET", "/deployments/d");
+    expect(wait).toHaveBeenCalledOnce();
+  });
+
+  it("stops waiting for a build log when the deployment already failed", async () => {
+    const api = { request: vi.fn().mockResolvedValue({ id: "d", status: "failed", error_message: "no source_repo" }) };
+    const attach = vi.fn().mockRejectedValue(new ApiError(404, "No build log for deployment d"));
+
+    await expect(waitForBuildLog(api, "d", attach, { wait: vi.fn() })).rejects.toThrow("Deployment d failed before producing a build log: no source_repo");
+  });
+
+  it("gives up on a missing build log after the timeout", async () => {
+    let clock = 0;
+    const api = { request: vi.fn().mockResolvedValue({ id: "d", status: "queued" }) };
+    const attach = vi.fn().mockRejectedValue(new ApiError(404, "No build log for deployment d"));
+
+    await expect(waitForBuildLog(api, "d", attach, { wait: async () => { clock += 60_000; }, now: () => clock, timeoutMs: 120_000 })).rejects.toMatchObject({ status: 404 });
+    expect(attach).toHaveBeenCalledTimes(3);
   });
 
   it("emits one stream-compatible JSON error record when logs fail after output begins", async () => {

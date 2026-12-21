@@ -35,7 +35,7 @@ export async function runGitHubImportWizard({ api, prompts = clack }: GitHubImpo
   const templateId = source === "repository" ? null : source;
 
   const installations = asArray<Installation>(await loading(prompts, "Loading GitHub connections", "GitHub connections ready", () => api.request("GET", "/github/import/installations")));
-  if (!installations.length) throw new Error("No GitHub App installation is connected. Install the Rudder GitHub App, then run `rudder` again.");
+  if (!installations.length) throw new Error(`No GitHub App installation is connected. Install the Rudder GitHub App${typeof status.install_url === "string" ? ` (${status.install_url})` : ""}, then run \`rudder\` again.`);
   const installationId = await prompts.select<number>({
     message: "Choose GitHub connection",
     options: installations.map(installation => ({

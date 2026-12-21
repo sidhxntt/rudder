@@ -257,7 +257,10 @@ connection context with restrictive file permissions; `auth-guard.ts`,
 `github-login.ts`, and `launcher.ts` implement the browser authorization
 handoff and interactive launcher. `index.ts` parses flags, selects projects,
 environments/services/logs, and produces machine-readable error envelopes when
-requested.
+requested. The client parses the SSE log framing (including the terminal
+`event: end`), passes `Idempotency-Key` on operation requests and the
+operations `ETag` as `If-Match` on intent updates, exactly as the web panel
+does.
 
 `github-import-wizard.ts`, `graph.ts`, `status.ts`, `advisor.ts`,
 `command-target.ts`, and `output.ts` provide import, topology, status,

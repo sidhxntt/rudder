@@ -95,8 +95,9 @@ acknowledged and ignored, so outside code never runs with production variables.
 
 Rudder retains deployment/build logs, runtime logs, instance health, CPU and
 memory samples, and deployment history. It offers durable operation requests
-for actions such as restart, scale, rollback, backup, and observability
-configuration. Operations are executed by the control plane/reconciler, not by
+for actions such as scale, resources, rollout, rollback, scheduled and one-off
+jobs, backup, and observability configuration. There is no restart
+operation. Operations are executed by the control plane/reconciler, not by
 a browser making privileged infrastructure calls.
 
 Database restore is not one of them. A restore request is accepted only to be
@@ -122,10 +123,22 @@ durability contract.
 
 - interactive GitHub browser sign-in and project onboarding;
 - an interactive launcher for deploy, status, logs, services, variables, and
-  Advisor-related work;
-- explicit commands and `--json` output for automation;
+  an AI status summary;
+- explicit commands and `--json` output for automation, covering projects,
+  environments, services, variables, domains, deploys (`deploy --follow`
+  waits for the build log and exits non-zero on a failed build), deployment
+  history and rollback, logs, metrics, nodes, GitHub import, Advisor and Ask
+  Rudder;
+- service operations: reading state, compare-and-swap intent updates, and
+  idempotent operation requests (scale, resources, autoscaling, placement,
+  rollout, rollback, backup, read replicas, storage, schedules, jobs,
+  observability). Database restore is not offered because the control plane
+  refuses it;
 - compact status, detailed raw status, and optional AI summary views;
-- followed logs and readable error/cancellation contracts.
+- followed logs and readable error/cancellation contracts, including the
+  control plane's own validation and sign-in messages.
+
+`rudder status` does not report which runtime target the control plane drives.
 
 The CLI remains deliberately thin: a script still talks to the control plane,
 so its state is immediately visible in the web workspace. It can use

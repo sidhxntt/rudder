@@ -599,7 +599,8 @@ The Node/TypeScript CLI recognizes:
 - `RUDDER_URL` for the control-plane endpoint;
 - `RUDDER_TOKEN` as a process-local automation credential;
 - `RUDDER_CONFIG` to override the local config-file path;
-- `RUDDER_WEB_URL` when constructing the browser authorization URL.
+- `RUDDER_WEB_URL` for the "Open in web" link the import wizard prints (the
+  GitHub authorization URL comes from the control plane).
 
 Interactive credentials and selected context are stored in the local config
 file. Treat that file as sensitive. See [`cli/README.md`](../cli/README.md).

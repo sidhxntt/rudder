@@ -246,8 +246,8 @@ Build logs, runtime logs, instances, and metrics are different data types:
 - instances express observed lifecycle/health;
 - CPU and memory samples are retained at compacted resolutions.
 
-Operations are durable requested intents (restart, scale, rollback, backup,
-observability configuration) rather than client-side `kubectl` actions. The
+Operations are durable requested intents (scale, resources, rollout,
+rollback, jobs, backup, observability configuration; there is no restart) rather than client-side `kubectl` actions. The
 reconciler dispatches them and records their result, making refreshes and
 retried requests safe to reason about.
 
