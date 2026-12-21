@@ -20,6 +20,11 @@ COMPOSE_FILENAMES = (
     "docker-compose.yaml",
     "docker-compose.yml",
 )
+# ``Service.container_port`` is non-null.  A repository-Compose child whose
+# service declares no port and runs no recognised image is stored with this
+# value; the Kubernetes release treats it as "no listening port" for private
+# members (``deploy._kubernetes_member_port``).
+IMPORT_FALLBACK_CONTAINER_PORT = 8080
 _SERVICE_NAME = re.compile(r"^[a-z][a-z0-9_-]{0,62}$")
 _MAX_MANIFEST_BYTES = 64 * 1024
 ServiceRole = Literal[
@@ -458,7 +463,17 @@ def _public_port(name: str, ports: object) -> int | None:
 
 
 def _container_port(service: dict[str, Any], public_port: int | None) -> int | None:
-    """Return the first internal exposed port for UI/runtime metadata."""
+    """Return the port a Compose service listens on, for UI/runtime metadata.
+
+    In order: the first internal ``expose`` entry (published ``ports`` were
+    already folded into ``expose`` by the caller), the published container
+    port, then the documented port of a recognised official image.  A database
+    declared as just ``image: postgres:16`` publishes nothing because its
+    clients reach it over the Compose network, yet it still listens on 5432;
+    recording that keeps the canvas, the API, and the Kubernetes Service in
+    agreement with the process.  ``None`` means the service genuinely declares
+    no listening port (a worker, a scheduler).
+    """
     expose = service.get("expose")
     if isinstance(expose, (str, int)):
         expose = [expose]
@@ -470,4 +485,40 @@ def _container_port(service: dict[str, Any], public_port: int | None) -> int | N
             port = None
         if port is not None and 1 <= port <= 65535:
             return port
-    return public_port
+    if public_port is not None:
+        return public_port
+    image = service.get("image")
+    return well_known_image_port(image) if isinstance(image, str) else None
+
+
+# Listening ports of official images that a Compose file commonly declares with
+# no ``ports``/``expose`` at all.  Keyed like ``image_repository`` returns, so
+# ``docker.io/library/postgres:16`` and ``postgres:16-alpine`` match but a
+# differently packaged image (``bitnami/postgresql``) does not.
+WELL_KNOWN_IMAGE_PORTS = {
+    "postgres": 5432,
+    "redis": 6379,
+    "valkey/valkey": 6379,
+    "mysql": 3306,
+    "mariadb": 3306,
+    "mongo": 27017,
+}
+
+
+def image_repository(image: str) -> str:
+    """Return an image reference's repository without registry, tag or digest."""
+    name = image.split("@", 1)[0].lower()
+    tag_separator = name.rfind(":")
+    if tag_separator > name.rfind("/"):
+        name = name[:tag_separator]
+    parts = name.split("/")
+    if len(parts) > 1 and ("." in parts[0] or ":" in parts[0] or parts[0] == "localhost"):
+        parts = parts[1:]
+    if len(parts) > 1 and parts[0] == "library":
+        parts = parts[1:]
+    return "/".join(parts)
+
+
+def well_known_image_port(image: str) -> int | None:
+    """Return the documented listening port of a recognised official image."""
+    return WELL_KNOWN_IMAGE_PORTS.get(image_repository(image))

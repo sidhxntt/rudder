@@ -1050,7 +1050,13 @@ async def test_imported_kubernetes_restore_reuses_the_recorded_image_without_a_b
 
 
 def _configure_repository_compose_import(
-    engine, service: Service, db_compose: str, *, recorded_mount_path: str | None = None
+    engine,
+    service: Service,
+    db_compose: str,
+    *,
+    recorded_mount_path: str | None = None,
+    db_container_port: int = 5432,
+    db_role: str = "database",
 ) -> None:
     """Persist a repository-Compose import: ``web`` plus a private ``db`` child.
 
@@ -1066,8 +1072,8 @@ def _configure_repository_compose_import(
         db = Service(
             environment_id=environment.id,
             name="db",
-            container_port=5432,
-            build_config={"compose_service": "db", "compose_role": "database"},
+            container_port=db_container_port,
+            build_config={"compose_service": "db", "compose_role": db_role},
         )
         session.add_all([app, db])
         session.commit()
@@ -1101,7 +1107,7 @@ def _configure_repository_compose_import(
                     github_import_id=imported.id,
                     service_id=db.id,
                     compose_service="db",
-                    role="database",
+                    role=db_role,
                 ),
             ]
         )
@@ -1209,6 +1215,98 @@ def test_well_known_data_directory_matches_the_image_repository(
         return
     assert (
         deploy_service._kubernetes_data_mount_path("db", {}, image=image, recorded_mount_path=None)
+        == expected
+    )
+
+
+@pytest.mark.parametrize(
+    ("db_compose", "db_container_port", "db_role", "expected_port"),
+    [
+        # The live Kind failure: ``db: image: postgres:16`` declares no port,
+        # so import stored the 8080 fallback.  Postgres listens on 5432.
+        (
+            "  db:\n    image: postgres:16\n    environment:\n"
+            "      POSTGRES_USER: app\n      POSTGRES_PASSWORD: app\n",
+            8080,
+            "database",
+            5432,
+        ),
+        ("  db:\n    image: redis:7-alpine\n", 8080, "cache", 6379),
+        ("  db:\n    image: docker.io/library/mysql:8\n", 8080, "database", 3306),
+        ("  db:\n    image: mongo:8\n", 8080, "database", 27017),
+        # A port the user chose in the service settings stays authoritative.
+        ("  db:\n    image: postgres:16\n", 6543, "database", 6543),
+        # A Compose-declared port was recorded at import; 8080 is honoured
+        # when the Compose service itself declares a port.
+        ("  db:\n    image: postgres:16\n    expose: ['8080']\n", 8080, "database", 8080),
+        ("  db:\n    image: postgres:16\n    expose: ['5433']\n", 5433, "database", 5433),
+        # A private worker that declares no port and runs no recognised image
+        # listens on nothing: no Service and no readiness probe.
+        ("  db:\n    image: ghcr.io/acme/worker:1\n", 8080, "worker", None),
+    ],
+    ids=[
+        "postgres-fallback",
+        "redis-fallback",
+        "mysql-fallback",
+        "mongo-fallback",
+        "user-set-port",
+        "declared-8080",
+        "declared-port",
+        "portless-worker",
+    ],
+)
+async def test_imported_kubernetes_resolves_repository_compose_member_ports(
+    engine,
+    service,
+    settings,
+    monkeypatch,
+    db_compose: str,
+    db_container_port: int,
+    db_role: str,
+    expected_port: int | None,
+):
+    _configure_repository_compose_import(
+        engine,
+        service,
+        db_compose,
+        db_container_port=db_container_port,
+        db_role=db_role,
+    )
+    settings.runtime = "kubernetes"
+    api = FakeKubernetesApi()
+    _use_kubernetes_api(monkeypatch, api)
+
+    outcome = await _run(engine, _queue(engine, service.id), FakeAgent(), settings, _ok_builder)
+
+    assert outcome.status is DeploymentStatus.LIVE, outcome.detail
+    db = api.workloads["db"]
+    assert db.port == expected_port
+    # The Kubernetes Service (and the readiness probe the runtime derives from
+    # the same port) exists only for a member that listens on something.
+    assert (("service", db.name) in api.calls) is (expected_port is not None)
+    assert api.workloads["web"].port == 8080
+
+
+@pytest.mark.parametrize(
+    ("raw", "image", "recorded", "routed", "expected"),
+    [
+        ({}, "postgres:16", 8080, False, 5432),
+        ({}, "valkey/valkey:8", 8080, False, 6379),
+        ({}, "mariadb:11", 8080, False, 3306),
+        ({}, "bitnami/postgresql:16", 8080, False, None),
+        ({}, "ghcr.io/acme/web:1", 8080, True, 8080),
+        ({"expose": ["9000"]}, "ghcr.io/acme/web:1", 8080, True, 8080),
+        ({"expose": ["9000"]}, "ghcr.io/acme/web:1", 3000, True, 3000),
+        ({}, "postgres:16", 5433, False, 5433),
+    ],
+)
+def test_kubernetes_member_port_precedence(
+    raw: dict[object, object], image: str, recorded: int, routed: bool, expected: int | None
+) -> None:
+    assert (
+        deploy_service._kubernetes_member_port(
+            raw, image=image, recorded_port=recorded, routed=routed
+        )
         == expected
     )
 

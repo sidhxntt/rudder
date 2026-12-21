@@ -7,11 +7,11 @@ from cryptography.fernet import Fernet
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy.pool import StaticPool
-from sqlmodel import Session, SQLModel, create_engine
+from sqlmodel import Session, SQLModel, create_engine, select
 
 from rudder_cp.config import get_settings
 from rudder_cp.db import get_session
-from rudder_cp.models import User
+from rudder_cp.models import Service, User
 from rudder_cp.routers import imports as imports_router
 from rudder_cp.routers.auth import get_current_user
 from rudder_cp.services.github_app import GitHubAppClient, GitHubAppError
@@ -320,6 +320,8 @@ def test_compose_only_repository_previews_its_compose_graph(import_client: TestC
         ("web", "web", True),
         ("db", "database", False),
     ]
+    # ``db`` declares no port; the preview shows the port Postgres listens on.
+    assert [row["container_port"] for row in preview["services"]] == [8080, 5432]
 
 
 def test_compose_only_repository_can_be_imported(import_client: TestClient) -> None:
@@ -339,6 +341,11 @@ def test_compose_only_repository_can_be_imported(import_client: TestClient) -> N
     progress = import_client.get(f"/github/imports/{response.json()['import_id']}")
     assert progress.status_code == 200, progress.text
     assert {step["service_name"] for step in progress.json()["steps"]} >= {"db"}
+    # The child is persisted on the port Postgres listens on, not the 8080
+    # fallback, so the canvas, the API and a Kubernetes release agree.
+    session = next(import_client.app.dependency_overrides[get_session]())
+    ports = {row.name: row.container_port for row in session.exec(select(Service)).all()}
+    assert ports["db"] == 5432
 
 
 def test_invalid_package_json_is_refused_even_beside_a_compose_file(

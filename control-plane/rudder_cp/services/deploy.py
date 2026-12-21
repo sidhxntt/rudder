@@ -61,6 +61,11 @@ from rudder_cp.schemas.common import RudderError
 from rudder_cp.services import domains, scheduler, traefik, variables
 from rudder_cp.services.agent_client import AgentClient, AgentError
 from rudder_cp.services.builder import BuildFailed, BuildRequest, build_image
+from rudder_cp.services.compose import (
+    IMPORT_FALLBACK_CONTAINER_PORT,
+    image_repository,
+    well_known_image_port,
+)
 from rudder_cp.services.github_app import GitHubAppClient, GitHubAppError
 from rudder_cp.services.health import is_still_alive, wait_until_healthy
 from rudder_cp.services.kubernetes_namespace import environment_namespace
@@ -783,7 +788,12 @@ async def _deploy_imported_kubernetes(
             volume = session.exec(
                 select(Volume).where(Volume.service_id == member_service.id)
             ).first()
-            port = member_service.container_port or _compose_exposed_port(raw)
+            port = _kubernetes_member_port(
+                raw,
+                image=image,
+                recorded_port=member_service.container_port,
+                routed=mapping.is_public or mapping.service_id == service.id,
+            )
             member_environment = _merge_compose_environment(
                 raw.get("environment"),
                 await variables.resolve_service_env(session, member_service.id),
@@ -1659,7 +1669,7 @@ def _kubernetes_data_mount_path(
     named = _compose_named_volume_target(raw_service.get("volumes"))
     if named is not None:
         return named
-    well_known = _WELL_KNOWN_DATA_DIRECTORIES.get(_image_repository(image))
+    well_known = _WELL_KNOWN_DATA_DIRECTORIES.get(image_repository(image))
     if well_known is not None:
         return well_known
     raise ValueError(
@@ -1697,21 +1707,57 @@ def _compose_named_volume_target(volumes: object) -> str | None:
     return None
 
 
-def _image_repository(image: str) -> str:
-    """Return an image reference's repository without registry, tag or digest."""
-    name = image.split("@", 1)[0].lower()
-    tag_separator = name.rfind(":")
-    if tag_separator > name.rfind("/"):
-        name = name[:tag_separator]
-    parts = name.split("/")
-    if len(parts) > 1 and ("." in parts[0] or ":" in parts[0] or parts[0] == "localhost"):
-        parts = parts[1:]
-    if len(parts) > 1 and parts[0] == "library":
-        parts = parts[1:]
-    return "/".join(parts)
+def _kubernetes_member_port(
+    raw_service: dict[object, object],
+    *,
+    image: str,
+    recorded_port: int,
+    routed: bool,
+) -> int | None:
+    """Return the port a Compose member's Kubernetes Service and probe use.
+
+    Import records the Compose-declared port (first ``expose`` entry, which
+    includes the container side of published ``ports``) or, failing that, the
+    recognised image's port in ``Service.container_port``.  That column is
+    non-null, so a child with neither got ``IMPORT_FALLBACK_CONTAINER_PORT``
+    (8080), which cannot be told apart from a user who later typed 8080 in the
+    service settings.  The precedence is therefore:
+
+    1. ``Service.container_port`` when it is anything but 8080: the Compose
+       port import recorded, the image's port, or a port the user deliberately
+       chose in the service settings.  The route owner keeps its routed port.
+    2. 8080 when the Compose service declares any port: import recorded the
+       declared port, so 8080 is either that port or the user's choice.
+    3. Otherwise 8080 is possibly the import fallback: the documented port of
+       a recognised official image (``postgres`` 5432, ``redis`` 6379, ...).
+       This repairs imports made before the planner recorded image ports,
+       where a bare ``image: postgres:16`` got a Service and a readiness probe
+       on 8080 and never became ready.
+    4. A routed member (public, or the route owner) keeps 8080 because its
+       Ingress needs a backend port.  Any other member has genuinely no
+       listening port: no Kubernetes Service and no readiness probe, rather
+       than a probe on a port nothing listens on.
+
+    A user who really runs a recognised image on 8080 declares
+    ``expose: ["8080"]`` in the Compose file.  The Docker Compose runtime does
+    not use this; it runs the reviewed Compose file as written.
+    """
+    if recorded_port != IMPORT_FALLBACK_CONTAINER_PORT:
+        return recorded_port
+    if _compose_exposed_port(raw_service) is not None:
+        return recorded_port
+    well_known = well_known_image_port(image)
+    if well_known is not None:
+        return well_known
+    return recorded_port if routed else None
 
 
 def _compose_exposed_port(raw_service: dict[object, object]) -> int | None:
+    """Return the first ``expose`` port of a stored, normalised Compose service.
+
+    Import folds the container side of published ``ports`` into ``expose``
+    (``parse_repository_compose``), so this covers both declarations.
+    """
     expose = raw_service.get("expose")
     values = [expose] if isinstance(expose, (str, int)) else expose
     if not isinstance(values, list) or not values:
