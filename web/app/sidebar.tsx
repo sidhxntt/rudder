@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { useEnvironments, useProjects } from "@/lib/queries";
@@ -17,7 +17,6 @@ export function Sidebar() {
   const activeProjectId = typeof params?.projectId === "string" ? params.projectId : undefined;
   const activeEnvironmentId =
     typeof params?.environmentId === "string" ? params.environmentId : undefined;
-  const [isLocal, setIsLocal] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [avatarFailed, setAvatarFailed] = useState(false);
   const session = useSession();
@@ -27,10 +26,6 @@ export function Sidebar() {
   const projectList = [...(projects.data ?? [])].sort(
     (left, right) => new Date(right.created_at).getTime() - new Date(left.created_at).getTime(),
   );
-
-  useEffect(() => {
-    setIsLocal(window.location.hostname === "localhost");
-  }, []);
 
   return (
     <nav className="flex w-56 shrink-0 flex-col overflow-hidden border-r border-hairline bg-surface-soft">
@@ -84,13 +79,12 @@ export function Sidebar() {
                               : "text-ink-mute hover:text-ink-secondary",
                           ].join(" ")}
                         >
-                          <span>
-                            {isLocal && environment.is_production ? "development" : environment.name}
-                          </span>
+                          <span>{environment.name}</span>
                           {environment.is_production ? (
                             <span
                               className="h-1.5 w-1.5 rounded-full bg-accent"
-                              aria-label={isLocal ? "development" : "production"}
+                              aria-label="production"
+                              title="production"
                             />
                           ) : null}
                         </Link>

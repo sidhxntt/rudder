@@ -42,6 +42,8 @@ import type {
   AdvisorProposal,
   AssistantMessageResponse,
   AssistantTurn,
+  DatabaseTemplate,
+  ServiceCreate,
   ServiceUpdate,
   TokenResponse,
   User,
@@ -81,6 +83,31 @@ export function isUnauthorized(error: unknown): boolean {
 
 export function isNotFound(error: unknown): boolean {
   return error instanceof ApiError && error.status === 404;
+}
+
+/**
+ * `POST /services/{id}/deploy` answers `422 kubernetes_requires_import` when
+ * the control plane runs the Kubernetes runtime and the service was not
+ * created by a GitHub import: that runtime releases imported service graphs
+ * only, and nothing was queued.
+ */
+export function isKubernetesRequiresImport(error: unknown): boolean {
+  return error instanceof ApiError && error.code === "kubernetes_requires_import";
+}
+
+/** The readable reason a request failed, for one line under the control. */
+export function errorText(error: unknown, fallback = "The request failed. Try again."): string {
+  if (error instanceof ApiError) {
+    const first = Array.isArray(error.details?.errors) ? error.details.errors[0] : undefined;
+    if (isRecord(first) && typeof first.msg === "string") {
+      const location = Array.isArray(first.loc)
+        ? first.loc.filter((part) => part !== "body").join(".")
+        : "";
+      return location ? `${location}: ${first.msg}` : first.msg;
+    }
+    return error.message;
+  }
+  return error instanceof Error ? error.message : fallback;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -194,6 +221,15 @@ export function getRuntimeTarget(): Promise<RuntimeTarget> {
 /** GET /projects */
 export function listProjects(): Promise<Project[]> {
   return requestJson<Project[]>("/projects");
+}
+
+/**
+ * POST /projects → 201 Project. The control plane creates the project's
+ * `production` environment in the same transaction, exactly as
+ * `rudder project create NAME` does.
+ */
+export function createProject(name: string): Promise<Project> {
+  return requestJson<Project>("/projects", { method: "POST", body: { name } });
 }
 
 /** PATCH /projects/{id} */
@@ -321,6 +357,34 @@ export async function deleteEnvironment(environmentId: string): Promise<void> {
 /** GET /environments/{environment_id}/services */
 export function listServices(environmentId: string): Promise<Service[]> {
   return requestJson<Service[]>(`/environments/${id(environmentId)}/services`);
+}
+
+/**
+ * POST /environments/{environment_id}/services → 201 Service, plus its system
+ * Domain. The same route as `rudder service create`. A Docker-image service
+ * carries `build_config.managed_image` and no repository, so the deploy
+ * worker starts that image instead of building one.
+ */
+export function createService(environmentId: string, body: ServiceCreate): Promise<Service> {
+  return requestJson<Service>(`/environments/${id(environmentId)}/services`, {
+    method: "POST",
+    body,
+  });
+}
+
+/**
+ * POST /environments/{environment_id}/database-templates/{template} → 201
+ * Service. The reviewed catalog Postgres, Redis or MySQL service, the same as
+ * `rudder service template postgres|redis|mysql`.
+ */
+export function provisionDatabaseTemplate(
+  environmentId: string,
+  template: DatabaseTemplate,
+): Promise<Service> {
+  return requestJson<Service>(
+    `/environments/${id(environmentId)}/database-templates/${id(template)}`,
+    { method: "POST" },
+  );
 }
 
 /** Deterministic scan only. This endpoint cannot create resources. */

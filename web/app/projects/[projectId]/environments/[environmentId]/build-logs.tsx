@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { ApiError, diagnoseBuildFailure, isNotFound, streamBuildLog } from "@/lib/api";
+import { failedStage } from "@/lib/status";
 import type { AdvisorDiagnosis } from "@/lib/types";
 import type { Deployment } from "@/lib/types";
 
@@ -136,6 +137,9 @@ export function BuildLogs({ deployment }: { deployment: Deployment | null }) {
     );
   }
 
+  const header = buildLogStatus(stream, deployment);
+  const stage = failedStage(deployment);
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="border-b border-hairline bg-surface-soft px-lg py-md">
@@ -150,10 +154,15 @@ export function BuildLogs({ deployment }: { deployment: Deployment | null }) {
               </span>
             </div>
           </div>
-          <span className={statusClass(stream)}>
-            <span className="h-1.5 w-1.5 rounded-full bg-current" aria-hidden />
-            {statusLine(stream)}
-          </span>
+          {header.label ? (
+            <span
+              data-testid="build-log-status"
+              className={`inline-flex shrink-0 items-center gap-xxs rounded-xs border border-hairline bg-surface-inset px-xs py-xxs text-micro ${TONE_CLASS[header.tone]}`}
+            >
+              <span className="h-1.5 w-1.5 rounded-full bg-current" aria-hidden />
+              {header.label}
+            </span>
+          ) : null}
         </div>
         <div className="mt-md flex items-center justify-between border-t border-hairline-faint pt-sm">
           <span className="font-mono text-micro text-ink-faint">
@@ -166,7 +175,7 @@ export function BuildLogs({ deployment }: { deployment: Deployment | null }) {
               onClick={() => setFollowOutput((following) => !following)}
               disabled={stream.phase !== "streaming"}
             >
-              {followOutput ? "Following" : "Follow output"}
+              {followButtonLabel(stream, followOutput)}
             </Button>
             <Button variant="ghost" size="sm" onClick={() => void copyOutput()} disabled={!lines.length}>
               {copied ? "Copied" : "Copy"}
@@ -195,13 +204,21 @@ export function BuildLogs({ deployment }: { deployment: Deployment | null }) {
         <LogLines lines={lines} />
 
         {stream.phase === "ended" && lines.length === 0 ? (
-          <LogNotice title="Build finished" detail="The builder completed without emitting output." />
+          <LogNotice title="Log finished" detail="The release completed without emitting output." />
         ) : null}
 
-        {deployment.error_message ? (
+        {deployment.status === "failed" && deployment.error_message ? (
           <div className="mx-lg mt-md border border-status-failed/30 bg-status-failed/5 px-md py-sm">
-            <p className="text-micro font-medium text-status-failed">Build failed</p>
+            <p className="text-micro font-medium text-status-failed">
+              {stage === "deploy" ? "Deploy failed" : "Build failed"}
+            </p>
             <p className="pt-xxs font-mono text-micro leading-5 text-status-failed">{deployment.error_message}</p>
+          </div>
+        ) : null}
+
+        {deployment.status !== "failed" && deployment.error_message ? (
+          <div className="mx-lg mt-md border border-hairline px-md py-sm">
+            <p className="font-mono text-micro leading-5 text-ink-mute">{deployment.error_message}</p>
           </div>
         ) : null}
 
@@ -293,31 +310,63 @@ function cleanLogMessage(line: string): string {
   return line.replace(/^\s*\[(?:info|warn(?:ing)?|error|fatal|success|done)\]\s*/i, "") || " ";
 }
 
-function statusClass(stream: Stream): string {
-  const tone = stream.phase === "error" ? "text-status-failed" : stream.phase === "ended" ? "text-status-live" : "text-ink-mute";
-  return `inline-flex shrink-0 items-center gap-xxs rounded-xs border border-hairline bg-surface-inset px-xs py-xxs text-micro ${tone}`;
+type StatusTone = "quiet" | "building" | "live" | "failed";
+
+const TONE_CLASS: Record<StatusTone, string> = {
+  quiet: "text-ink-mute",
+  building: "text-status-building",
+  live: "text-status-live",
+  failed: "text-status-failed",
+};
+
+/**
+ * The log header's badge. The SSE `end` frame says only `succeeded` or
+ * `failed` for the whole release, so the failed stage comes from the
+ * deployment record (`failedStage`): a release whose image was built and then
+ * failed its health check reads "deploy failed", never "build failed", and a
+ * failure is never coloured as live.
+ */
+export function buildLogStatus(
+  stream: Stream,
+  deployment: Pick<Deployment, "status" | "image_tag">,
+): { label: string; tone: StatusTone } {
+  switch (stream.phase) {
+    case "idle":
+      return { label: "", tone: "quiet" };
+    case "waiting":
+      return { label: "waiting for builder…", tone: "quiet" };
+    case "streaming":
+      if (deployment.status === "deploying") return { label: "deploying…", tone: "building" };
+      if (deployment.status === "queued" || deployment.status === "building") {
+        return { label: "building…", tone: "building" };
+      }
+      return { label: "streaming…", tone: "quiet" };
+    case "ended":
+      if (stream.outcome === "failed" || deployment.status === "failed") {
+        return { label: `${failedStage(deployment)} failed`, tone: "failed" };
+      }
+      if (stream.outcome === "succeeded") return { label: "deployed", tone: "live" };
+      return { label: stream.outcome || "finished", tone: "quiet" };
+    case "missing":
+      if (deployment.status === "failed") return { label: `${failedStage(deployment)} failed`, tone: "failed" };
+      return { label: "no log", tone: "quiet" };
+    case "error":
+      return { label: "stream failed", tone: "failed" };
+  }
 }
+
+/** "Following" is only true while output is still arriving. */
+export function followButtonLabel(stream: Stream, following: boolean): string {
+  if (stream.phase === "streaming") return following ? "Following" : "Follow output";
+  if (stream.phase === "ended") return "Log complete";
+  return "Follow output";
+}
+
+export type { Stream as BuildLogStream };
 
 export function isTransientLogError(cause: unknown): boolean {
   return (
     cause instanceof TypeError ||
     (cause instanceof ApiError && cause.status >= 500 && cause.status <= 599)
   );
-}
-
-function statusLine(stream: Stream): string {
-  switch (stream.phase) {
-    case "idle":
-      return "";
-    case "waiting":
-      return "waiting for build…";
-    case "streaming":
-      return "streaming…";
-    case "ended":
-      return `build ${stream.outcome}`;
-    case "missing":
-      return "no log";
-    case "error":
-      return "stream failed";
-  }
 }

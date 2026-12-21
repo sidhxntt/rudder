@@ -56,13 +56,29 @@ export function actionErrorText(error: unknown): string {
 }
 
 /**
+ * `POST /environments/{id}/clone` always creates a *non-production*
+ * environment (the control plane sets `is_production=False`), so the action is
+ * never "clone to production" — least of all from production itself.
+ */
+export const CLONE_LABEL = "Clone environment";
+
+export function clonePrompt(sourceName: string): string {
+  return `Clone ${sourceName} into a new non-production environment named:`;
+}
+
+/** Production clones to `staging` by default; anything else gets a `-copy` suffix. */
+export function defaultCloneName(environment: { name: string; is_production: boolean }): string {
+  if (environment.is_production) return "staging";
+  return `${environment.name}-copy`.slice(0, 32);
+}
+
+/**
  * Says where you are, and who you are. No other actions — those live on the
  * thing they act on.
  */
 export function TopBar() {
   const params = useParams();
   const router = useRouter();
-  const [isLocal, setIsLocal] = useState(false);
   const [editingProject, setEditingProject] = useState(false);
   const [projectName, setProjectName] = useState("");
   const projectId = typeof params?.projectId === "string" ? params.projectId : undefined;
@@ -75,10 +91,6 @@ export function TopBar() {
   const destroy = useDeleteEnvironment(projectId);
   const clone = useCloneEnvironment(projectId);
   const updateProject = useUpdateProject();
-
-  useEffect(() => {
-    setIsLocal(window.location.hostname === "localhost");
-  }, []);
 
   const actionError = [destroy.error, clone.error, updateProject.error]
     .filter(Boolean)
@@ -107,11 +119,7 @@ export function TopBar() {
 
   async function cloneCurrentEnvironment() {
     if (!environment || !projectId) return;
-    const sourceName = isLocal && environment.is_production ? "development" : environment.name;
-    const name = window.prompt(
-      `Clone ${sourceName} for production as:`,
-      `${sourceName}-production`,
-    );
+    const name = window.prompt(clonePrompt(environment.name), defaultCloneName(environment));
     if (!name?.trim()) return;
     const created = await clone
       .mutateAsync({ environmentId: environment.id, name: name.trim() })
@@ -133,9 +141,7 @@ export function TopBar() {
     setEditingProject(false);
   }
 
-  const environmentLabel =
-    isLocal && environment?.is_production ? "development" : (environment?.name ?? "—");
-  const deploymentLabel = isLocal ? "development" : "production";
+  const environmentLabel = environment?.name ?? "—";
 
   return (
     <header className="flex h-11 shrink-0 items-center gap-sm border-b border-hairline bg-surface-soft px-sm sm:gap-md sm:px-lg">
@@ -177,8 +183,11 @@ export function TopBar() {
           </>
         )}
         {environment?.is_production ? (
-          <span className="rounded-xs border border-hairline-strong px-xs py-xxs text-micro uppercase tracking-wide text-ink-mute">
-            {deploymentLabel}
+          <span
+            title="The project's production environment. The runtime badge shows where it runs, for example a local Kind cluster."
+            className="rounded-xs border border-hairline-strong px-xs py-xxs text-micro uppercase tracking-wide text-ink-mute"
+          >
+            production
           </span>
         ) : null}
         {environment?.github_pr_number ? (
@@ -196,8 +205,9 @@ export function TopBar() {
               disabled={clone.isPending}
               variant="outline"
               size="sm"
+              title="Copy this environment's services, variables and layout into a new non-production environment"
             >
-              Clone to production
+              {CLONE_LABEL}
             </Button>
             {!environment.is_production ? (
               <Button

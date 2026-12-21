@@ -22,6 +22,20 @@ same API contract is available to the CLI. The top bar shows which runtime
 target the control plane drives and how far it is verified
 (`GET /platform/runtime`).
 
+The workspace page creates an empty project (**New project**, `POST
+/projects`, with its `production` environment) beside **Import from GitHub**.
+On an environment canvas, **Add service** creates a repository service, a
+Docker-image service, or a reviewed Postgres, Redis or MySQL service — the same
+routes as `rudder service create` and `rudder service template`. Adding a
+service does not deploy it. When the control plane runs the Kubernetes runtime,
+the panel says up front that only GitHub-imported service graphs are deployed
+there, and a refused deploy (`422 kubernetes_requires_import`) is shown with
+the server's reason. Environments keep their real names everywhere (a local
+`production` is still `production`; the runtime badge says it runs locally),
+and **Clone environment** always creates a non-production copy. A failed
+release is labelled by the stage that failed (`build failed` or `deploy
+failed`), never as live.
+
 ## Manual repository import and deployment — implemented
 
 The import flow uses GitHub App installations, repository/branch discovery,
@@ -150,7 +164,9 @@ durability contract.
   an AI status summary;
 - explicit commands and `--json` output for automation, covering projects,
   environments, services, variables, domains, deploys (`deploy --follow`
-  waits for the build log and exits non-zero on a failed build), deployment
+  waits for the release log, says when the deployment is live, and exits
+  non-zero on a failure, naming whether the build or the deploy stage
+  failed), deployment
   history and rollback, logs, metrics, nodes, GitHub import, Advisor and Ask
   Rudder;
 - service operations: reading state, compare-and-swap intent updates, and

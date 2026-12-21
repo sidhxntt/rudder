@@ -75,3 +75,37 @@ it("offers redeploy from the Deploys tab", async () => {
 
   expect(onRedeploy).toHaveBeenCalledOnce();
 });
+
+it("names the stage a failed release stopped at, in the failure colour", () => {
+  render(
+    <DeployHistory
+      selectedId={null}
+      onSelect={vi.fn()}
+      deployments={[
+        {
+          id: "deploy-stage",
+          service_id: "service",
+          status: "failed",
+          image_tag: "registry/app:built",
+          commit_sha: "builtcommit",
+          error_message: "health check failed",
+          created_at: "2026-07-28T00:00:00Z",
+          became_live_at: null,
+        },
+        {
+          id: "build-stage",
+          service_id: "service",
+          status: "failed",
+          image_tag: null,
+          commit_sha: null,
+          error_message: "docker build failed",
+          created_at: "2026-07-27T00:00:00Z",
+          became_live_at: null,
+        },
+      ]}
+    />,
+  );
+
+  expect(screen.getByText("deploy failed").className).toContain("text-status-failed");
+  expect(screen.getByText("build failed").className).toContain("text-status-failed");
+});

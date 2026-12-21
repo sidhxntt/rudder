@@ -153,6 +153,21 @@ export interface Service {
 }
 
 /**
+ * Body of `POST /environments/{id}/services` (ServiceCreate), narrowed to the
+ * fields the add-service panel sends. `name` is a DNS label (`NAME_PATTERN`).
+ */
+export interface ServiceCreate {
+  name: string;
+  source_repo?: string | null;
+  source_branch?: string;
+  container_port?: number;
+  build_config?: { managed_image?: string };
+}
+
+/** `POST /environments/{id}/database-templates/{template}` path values. */
+export type DatabaseTemplate = "postgres" | "redis" | "mysql";
+
+/**
  * Body of `PATCH /services/{id}`.
  *
  * The API's own ServiceUpdate accepts every mutable column; this narrows it to

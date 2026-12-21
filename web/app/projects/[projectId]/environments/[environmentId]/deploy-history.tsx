@@ -1,6 +1,6 @@
 "use client";
 
-import { shortAgo } from "@/lib/status";
+import { deploymentStatusLabel, shortAgo } from "@/lib/status";
 import type { Deployment, DeploymentStatus } from "@/lib/types";
 import { Button } from "@/components/ui/button";
 
@@ -77,7 +77,7 @@ export function DeployHistory({
               </td>
               <td className="py-sm">
                 <span className={`text-micro ${STATUS_COLOR[deployment.status]}`}>
-                  {deployment.status}
+                  {deploymentStatusLabel(deployment)}
                 </span>
               </td>
               <td className="py-sm">
