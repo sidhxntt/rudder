@@ -662,6 +662,21 @@ def _set_managed_variable(session: Session, service_id: uuid.UUID, key: str, val
     session.commit()
 
 
+def application_service_name(session: Session, repository: str) -> str:
+    """The Rudder service name an import gives its route-owning application.
+
+    The naming rule (documented in docs/features.md and shown in the import
+    review): the public ``web`` Compose service becomes a Rudder service named
+    after the repository, because that name is also the host label of its
+    system domain (``<name>.production.<base domain>``), which must be
+    globally unique; a repeat import of the same repository gets ``-2``,
+    ``-3``... Its Compose service name is kept as
+    ``build_config.compose_service`` and stays its in-cluster name. Every
+    other Compose member keeps its Compose service name.
+    """
+    return _available_app_name(session, repository)
+
+
 def _app_name(repository: str) -> str:
     candidate = _SERVICE_NAME.sub("-", repository.rsplit("/", 1)[-1].lower()).strip("-")
     return (candidate or "app")[:32].rstrip("-")

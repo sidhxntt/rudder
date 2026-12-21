@@ -5,9 +5,12 @@ container and the database keeps claiming `healthy` while Traefik routes to a
 corpse.
 """
 
+from datetime import UTC, datetime
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from kubernetes_asyncio.client import ApiException
 from sqlmodel import Session, SQLModel, create_engine, select
 
 from rudder_cp.config import Settings
@@ -25,11 +28,14 @@ from rudder_cp.models import (
     Service,
     User,
 )
+from rudder_cp.runtime.models import KubernetesRelease, dns_label
 from rudder_cp.services.agent_client import AgentError, ContainerState
+from rudder_cp.services.kubernetes_namespace import environment_namespace
 from rudder_cp.services.monitor import (
     reconcile_instances,
-    recover_kubernetes_instance_projection,
+    reconcile_kubernetes_instances,
 )
+from rudder_cp.services.nodes import fleet_view
 
 
 @pytest.fixture
@@ -81,7 +87,13 @@ def live(engine):
         session.add(instance)
         session.add(domain)
         session.commit()
-        return {"instance_id": instance.id, "domain_id": domain.id, "service_id": service.id}
+        return {
+            "instance_id": instance.id,
+            "domain_id": domain.id,
+            "service_id": service.id,
+            "environment_id": environment.id,
+            "deployment_id": deployment.id,
+        }
 
 
 class FakeAgent:
@@ -162,10 +174,85 @@ async def test_instances_of_non_live_deployments_are_left_alone(engine, settings
     assert agent.calls == 0
 
 
-async def test_kubernetes_import_pods_are_not_inspected_as_docker_containers(
-    engine, settings, live
-):
-    """A ready pod ID is not a Docker container ID on the Rudder node."""
+
+
+# --------------------------------------------------------------------------
+# Kubernetes runtime: Pods are observed through a (fake) cluster API.
+# --------------------------------------------------------------------------
+
+
+def _pod(uid: str, *, labels: dict[str, str] | None = None, ready: bool = True, deleting=False):
+    return SimpleNamespace(
+        metadata=SimpleNamespace(
+            uid=uid,
+            name=f"pod-{uid}",
+            labels=labels or {},
+            deletion_timestamp=datetime.now(UTC) if deleting else None,
+        ),
+        status=SimpleNamespace(
+            conditions=[SimpleNamespace(type="Ready", status="True" if ready else "False")]
+        ),
+    )
+
+
+def _workloads(names: dict[str, int]):
+    return SimpleNamespace(
+        items=[
+            SimpleNamespace(metadata=SimpleNamespace(name=name), spec=SimpleNamespace(replicas=n))
+            for name, n in names.items()
+        ]
+    )
+
+
+class FakeKubernetes:
+    """Read-only cluster double: namespaces -> pods, workloads, CNPG clusters."""
+
+    def __init__(self, namespaces: dict[str, dict] | None = None, *, fail_reads: bool = False):
+        self.namespaces = namespaces or {}
+        self.fail_reads = fail_reads
+        self.closed = False
+        self.core = SimpleNamespace(list_namespaced_pod=self._pods)
+        self.apps = SimpleNamespace(
+            list_namespaced_deployment=self._deployments,
+            list_namespaced_stateful_set=self._stateful_sets,
+        )
+        self.custom = SimpleNamespace(list_namespaced_custom_object=self._clusters)
+
+    async def namespace_exists(self, namespace: str) -> bool:
+        if self.fail_reads:
+            raise OSError("connection refused")
+        return namespace in self.namespaces
+
+    async def _pods(self, namespace: str):
+        return SimpleNamespace(items=list(self.namespaces[namespace].get("pods", [])))
+
+    async def _deployments(self, namespace: str):
+        return _workloads(self.namespaces[namespace].get("deployments", {}))
+
+    async def _stateful_sets(self, namespace: str):
+        return _workloads(self.namespaces[namespace].get("stateful_sets", {}))
+
+    async def _clusters(self, *, group, version, namespace, plural):
+        clusters = self.namespaces[namespace].get("clusters")
+        if clusters is None:
+            raise ApiException(status=404)
+        return {"items": [{"metadata": {"name": name}} for name in clusters]}
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+def _loader(api):
+    async def load(settings):
+        del settings
+        return api
+
+    return load
+
+
+@pytest.fixture
+def kubernetes_live(engine, settings, live):
+    """The live release of an imported application, under the Kubernetes runtime."""
     settings.runtime = "kubernetes"
     with Session(engine) as session:
         session.add(
@@ -180,39 +267,239 @@ async def test_kubernetes_import_pods_are_not_inspected_as_docker_containers(
                 app_service_id=live["service_id"],
             )
         )
-        session.commit()
-
-    agent = FakeAgent(error=AgentError("container_not_found: pod IDs are not Docker IDs"))
-    assert await reconcile_instances(Session(engine), agent, settings) == 0  # type: ignore[arg-type]
-    assert agent.calls == 0
-    with Session(engine) as session:
-        assert session.get(Instance, live["instance_id"]).status is InstanceStatus.HEALTHY
-
-
-def test_kubernetes_startup_repairs_only_stale_live_pod_projections(engine, settings, live):
-    settings.runtime = "kubernetes"
-    with Session(engine) as session:
-        session.add(
-            GitHubImport(
-                installation_id=1,
-                repository="acme/example",
-                branch="main",
-                compose_source="generated",
-                compose_manifest="services: {}\n",
-                compose_project_name="monitor-kubernetes-repair",
-                project_id=uuid4(),
-                app_service_id=live["service_id"],
-            )
-        )
         instance = session.get(Instance, live["instance_id"])
         assert instance is not None
+        instance.container_id = "pod-uid-1"
+        instance.compose_service = "api"
+        session.add(instance)
+        session.commit()
+    namespace = dns_label(environment_namespace(settings, live["environment_id"]))
+    workload = KubernetesRelease(
+        namespace=namespace, release_id=str(live["deployment_id"]), services=()
+    ).resource_name("api")
+    return {**live, "namespace": namespace, "workload": workload}
+
+
+def _status(engine, instance_id) -> InstanceStatus:
+    with Session(engine) as session:
+        instance = session.get(Instance, instance_id)
+        assert instance is not None
+        return instance.status
+
+
+async def test_kubernetes_import_pods_are_not_inspected_as_docker_containers(
+    engine, settings, kubernetes_live
+):
+    """A ready pod ID is not a Docker container ID on the Rudder node."""
+    api = FakeKubernetes(
+        {kubernetes_live["namespace"]: {"pods": [_pod("pod-uid-1")]}}
+    )
+    agent = FakeAgent(error=AgentError("container_not_found: pod IDs are not Docker IDs"))
+    changed = await reconcile_instances(
+        Session(engine), agent, settings, load_kubernetes=_loader(api)  # type: ignore[arg-type]
+    )
+    assert changed == 0
+    assert agent.calls == 0
+    assert api.closed
+    assert _status(engine, kubernetes_live["instance_id"]) is InstanceStatus.HEALTHY
+
+
+async def test_an_instance_whose_namespace_is_gone_is_recorded_stopped(
+    engine, settings, kubernetes_live
+):
+    """The live E2E bug: releases from August, namespaces long deleted."""
+    api = FakeKubernetes({})
+    changed = await reconcile_kubernetes_instances(
+        Session(engine), settings, load_client=_loader(api)
+    )
+
+    assert changed == 1
+    with Session(engine) as session:
+        instance = session.get(Instance, kubernetes_live["instance_id"])
+        # History is kept: the row is stopped, not deleted.
+        assert instance is not None
+        assert instance.status is InstanceStatus.STOPPED
+        assert instance.stopped_at is not None
+        [view] = fleet_view(session, runtime="kubernetes", stale_after_seconds=30)
+        assert view.current_instances == []
+        assert view.healthy_instance_count == 0
+        assert view.historical_instance_count == 1
+
+    # Idempotent: the second pass changes nothing.
+    assert (
+        await reconcile_kubernetes_instances(Session(engine), settings, load_client=_loader(api))
+        == 0
+    )
+
+
+async def test_a_stopped_row_is_not_revived_when_its_namespace_is_gone(
+    engine, settings, kubernetes_live
+):
+    """No blind startup repair: stopped stays stopped without evidence."""
+    with Session(engine) as session:
+        instance = session.get(Instance, kubernetes_live["instance_id"])
         instance.status = InstanceStatus.STOPPED
         session.add(instance)
         session.commit()
 
-        assert recover_kubernetes_instance_projection(session, settings) == 1
-        session.refresh(instance)
+    api = FakeKubernetes({})
+    assert (
+        await reconcile_kubernetes_instances(Session(engine), settings, load_client=_loader(api))
+        == 0
+    )
+    assert _status(engine, kubernetes_live["instance_id"]) is InstanceStatus.STOPPED
+
+
+async def test_a_wrongly_stopped_row_is_restored_only_on_ready_pod_evidence(
+    engine, settings, kubernetes_live
+):
+    with Session(engine) as session:
+        instance = session.get(Instance, kubernetes_live["instance_id"])
+        instance.status = InstanceStatus.STOPPED
+        instance.stopped_at = datetime.now(UTC)
+        session.add(instance)
+        session.commit()
+
+    api = FakeKubernetes({kubernetes_live["namespace"]: {"pods": [_pod("pod-uid-1")]}})
+    assert (
+        await reconcile_kubernetes_instances(Session(engine), settings, load_client=_loader(api))
+        == 1
+    )
+    with Session(engine) as session:
+        instance = session.get(Instance, kubernetes_live["instance_id"])
         assert instance.status is InstanceStatus.HEALTHY
+        assert instance.stopped_at is None
+
+
+async def test_a_replaced_pod_of_the_same_release_keeps_the_instance_healthy(
+    engine, settings, kubernetes_live
+):
+    """Kubernetes replaces Pods; the recorded UID going away is not death."""
+    api = FakeKubernetes(
+        {
+            kubernetes_live["namespace"]: {
+                "pods": [_pod("pod-uid-2", labels={"rudder.workload": kubernetes_live["workload"]})]
+            }
+        }
+    )
+    assert (
+        await reconcile_kubernetes_instances(Session(engine), settings, load_client=_loader(api))
+        == 0
+    )
+    assert _status(engine, kubernetes_live["instance_id"]) is InstanceStatus.HEALTHY
+
+
+async def test_a_pod_that_is_not_ready_is_recorded_unhealthy(engine, settings, kubernetes_live):
+    api = FakeKubernetes(
+        {kubernetes_live["namespace"]: {"pods": [_pod("pod-uid-1", ready=False)]}}
+    )
+    assert (
+        await reconcile_kubernetes_instances(Session(engine), settings, load_client=_loader(api))
+        == 1
+    )
+    assert _status(engine, kubernetes_live["instance_id"]) is InstanceStatus.UNHEALTHY
+
+
+async def test_workloads_gone_from_an_existing_namespace_are_recorded_stopped(
+    engine, settings, kubernetes_live
+):
+    """Another release's Pod and a terminating Pod are not this member."""
+    api = FakeKubernetes(
+        {
+            kubernetes_live["namespace"]: {
+                "pods": [
+                    _pod("other", labels={"rudder.workload": "worker-12345678"}),
+                    _pod("pod-uid-1", deleting=True),
+                ],
+                "deployments": {"worker-12345678": 1},
+            }
+        }
+    )
+    assert (
+        await reconcile_kubernetes_instances(Session(engine), settings, load_client=_loader(api))
+        == 1
+    )
+    assert _status(engine, kubernetes_live["instance_id"]) is InstanceStatus.STOPPED
+
+
+async def test_a_workload_without_pods_is_unhealthy_unless_scaled_to_zero(
+    engine, settings, kubernetes_live
+):
+    namespace = kubernetes_live["namespace"]
+    wanting = FakeKubernetes({namespace: {"deployments": {kubernetes_live["workload"]: 2}}})
+    assert (
+        await reconcile_kubernetes_instances(
+            Session(engine), settings, load_client=_loader(wanting)
+        )
+        == 1
+    )
+    assert _status(engine, kubernetes_live["instance_id"]) is InstanceStatus.UNHEALTHY
+
+    idle = FakeKubernetes({namespace: {"deployments": {kubernetes_live["workload"]: 0}}})
+    assert (
+        await reconcile_kubernetes_instances(Session(engine), settings, load_client=_loader(idle))
+        == 1
+    )
+    assert _status(engine, kubernetes_live["instance_id"]) is InstanceStatus.HEALTHY
+
+
+async def test_a_postgres_cluster_pod_is_matched_by_its_cluster_label(
+    engine, settings, kubernetes_live
+):
+    api = FakeKubernetes(
+        {
+            kubernetes_live["namespace"]: {
+                "pods": [_pod("cnpg-1", labels={"cnpg.io/cluster": "api"})],
+                "clusters": ["api"],
+            }
+        }
+    )
+    assert (
+        await reconcile_kubernetes_instances(Session(engine), settings, load_client=_loader(api))
+        == 0
+    )
+    assert _status(engine, kubernetes_live["instance_id"]) is InstanceStatus.HEALTHY
+
+
+async def test_an_unreachable_cluster_changes_nothing(engine, settings, kubernetes_live):
+    """Uncertainty is not evidence: neither a failed client nor a failed read."""
+
+    async def broken(settings):
+        raise OSError("kubeconfig unreadable")
+
+    assert (
+        await reconcile_kubernetes_instances(Session(engine), settings, load_client=broken) == 0
+    )
+    api = FakeKubernetes(fail_reads=True)
+    assert (
+        await reconcile_kubernetes_instances(Session(engine), settings, load_client=_loader(api))
+        == 0
+    )
+    assert api.closed
+    assert _status(engine, kubernetes_live["instance_id"]) is InstanceStatus.HEALTHY
+
+
+async def test_docker_runtime_never_loads_a_kubernetes_client(engine, settings, live):
+    async def forbidden(settings):
+        raise AssertionError("the Docker runtime must not open a cluster client")
+
+    agent = FakeAgent(status="healthy")
+    assert (
+        await reconcile_instances(
+            Session(engine), agent, settings, load_kubernetes=forbidden  # type: ignore[arg-type]
+        )
+        == 0
+    )
+    assert agent.calls == 1
+
+
+def test_control_plane_start_no_longer_resets_instance_status():
+    """The blind startup repair is gone; only observation changes status."""
+    import rudder_cp.main as main
+    import rudder_cp.services.monitor as monitor
+
+    assert not hasattr(monitor, "recover_kubernetes_instance_projection")
+    assert "recover_kubernetes_instance_projection" not in vars(main)
 
 
 def _dir(settings: Settings):

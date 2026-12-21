@@ -31,6 +31,7 @@ const hooks = vi.hoisted(() => ({
         { name: "grafana", role: "observability", public_port: 3000, container_port: 3000, is_public: true },
       ],
       processes: [{ role: "worker" as const, command: "npm run worker", source: "package_json" as const }],
+      app_service_name: "api",
     },
     isLoading: false,
     isError: false,
@@ -93,6 +94,10 @@ describe("GitHubImportDialog", () => {
     expect(screen.getByText("Step 4 of 4")).toBeTruthy();
     expect(screen.getByText("Public URLs")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Confirm and deploy" }).hasAttribute("disabled")).toBe(false);
+    // The naming rule is stated before anything is created.
+    expect(screen.getByTestId("import-naming-rule").textContent).toBe(
+      "The public app service is created as the Rudder service api, named after the repository so its URL is unique. It keeps app as its private network name. Every other service keeps its Compose name.",
+    );
   });
 
   it("ensures the local Kubernetes runtime before creating the first release", async () => {

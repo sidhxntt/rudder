@@ -195,6 +195,28 @@ Repository import and signed delivery use the GitHub App settings:
 The callback and webhook URLs configured in GitHub must match the reachable
 Rudder endpoints. Do not place a private key directly in shell history.
 
+### Who can use which GitHub App installation
+
+The App's credentials can read every account the App is installed on, so the
+control plane decides per signed-in user which installations the import flow
+exposes. Rudder is self-hosted and not multi-tenant; this rule only keeps
+GitHub OAuth users out of accounts that are not theirs:
+
+| Signed-in user | Installations they may list and import from |
+| --- | --- |
+| The admin (the account whose email is `RUDDER_ADMIN_EMAIL`) | Every installation of the App. |
+| A GitHub OAuth user | Only an installation on their own personal GitHub account: account type `User` and account ID equal to their immutable GitHub user ID. The login is never compared. |
+| Anyone else | None. |
+
+Organization installations are admin-only, because the OAuth sign-in stores no
+GitHub user token and Rudder therefore cannot check organization membership.
+The same check runs on every route that takes an `installation_id`
+(`/github/import/repositories`, `/github/import/branches`,
+`/github/import/preview`, `POST /github/imports`); an installation the user may
+not use answers `404 GitHub installation not found.` before any repository
+content is read. Webhook deliveries are unaffected: they use the installation
+recorded on an existing import.
+
 For CLI installation from GitHub Packages, follow the
 [scoped npm registry instructions](../cli/node/README.md#install-from-github-packages).
 The token used by npm needs package-read access; it is not a Rudder session,

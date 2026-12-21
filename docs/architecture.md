@@ -384,6 +384,25 @@ rewritten in the database:
   a Docker workload host that is not effectively healthy, because nothing has
   confirmed its containers since the heartbeats stopped.
 
+The instance statuses those counts read are observed, never assumed
+(`services/monitor.py`). Docker containers are inspected through their node
+agent. Under `RUDDER_RUNTIME=kubernetes` the worker checks every instance of a
+live Kubernetes release through the cluster API (read-only) on every tick,
+including the first tick after a control-plane start:
+
+- environment namespace gone → `stopped`;
+- a Pod of the member (by recorded Pod UID, or by its release's
+  `rudder.workload` / `cnpg.io/cluster` label after Kubernetes replaced it) →
+  `healthy` if one is Ready, otherwise `unhealthy`;
+- no Pod but its Deployment, StatefulSet or CloudNativePG Cluster exists →
+  `healthy` when scaled to zero, otherwise `unhealthy`;
+- no Pod and no workload → `stopped`.
+
+Rows are updated, never deleted, so release history survives. An unreachable
+cluster or a failed listing changes nothing. The control plane no longer
+resets Kubernetes instances to healthy at start; a row stopped in error returns
+to healthy only when its Pods are observed Ready.
+
 Database backup is an operation; database restore is not. `POST
 /services/{id}/operations/data/restore` always answers `422`, because Rudder
 has no recovery-cluster cutover. Point-in-time recovery from a

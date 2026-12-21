@@ -76,6 +76,24 @@ class GitHubInstallation:
     id: int
     account_login: str
     repository_selection: str
+    # GitHub's immutable numeric account ID and its type ("User" or
+    # "Organization"). Access to an installation is decided on these, never on
+    # the mutable login (see services.github_access).
+    account_id: int | None = None
+    account_type: str | None = None
+
+
+def _installation(payload: dict[str, Any]) -> GitHubInstallation:
+    account = payload.get("account") or {}
+    account_id = account.get("id")
+    account_type = account.get("type")
+    return GitHubInstallation(
+        id=int(payload["id"]),
+        account_login=str(account.get("login") or ""),
+        repository_selection=str(payload.get("repository_selection") or ""),
+        account_id=account_id if isinstance(account_id, int) else None,
+        account_type=account_type if isinstance(account_type, str) else None,
+    )
 
 
 class GitHubAppClient:
@@ -100,14 +118,24 @@ class GitHubAppClient:
     async def installations(self) -> list[GitHubInstallation]:
         """List accounts where this Rudder App is installed."""
         payload = await self._app_get("/app/installations")
-        return [
-            GitHubInstallation(
-                id=int(installation["id"]),
-                account_login=str(installation["account"]["login"]),
-                repository_selection=str(installation["repository_selection"]),
-            )
-            for installation in payload
-        ]
+        return [_installation(installation) for installation in payload]
+
+    async def installation(self, installation_id: int) -> GitHubInstallation | None:
+        """Return one installation of this App, or ``None`` when it does not exist."""
+        headers = {
+            "Authorization": f"Bearer {self._app_jwt()}",
+            "Accept": "application/vnd.github+json",
+        }
+        async with httpx.AsyncClient(base_url="https://api.github.com", headers=headers) as client:
+            response = await client.get(f"/app/installations/{int(installation_id)}")
+        if response.status_code == 404:
+            return None
+        if response.status_code >= 400:
+            raise GitHubAppError("Could not read the GitHub App installation.")
+        payload = response.json()
+        if not isinstance(payload, dict):
+            raise GitHubAppError("Could not read the GitHub App installation.")
+        return _installation(payload)
 
     async def branches(self, installation_id: int, repo: str) -> list[str]:
         payload = await self._get(installation_id, f"/repos/{repo}/branches")
