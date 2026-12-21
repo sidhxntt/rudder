@@ -280,6 +280,16 @@ def kubernetes_live(engine, settings, live):
     return {**live, "namespace": namespace, "workload": workload}
 
 
+_ROLE = "cnpg.io/instanceRole"
+
+
+def _container(engine, instance_id) -> str | None:
+    with Session(engine) as session:
+        instance = session.get(Instance, instance_id)
+        assert instance is not None
+        return instance.container_id
+
+
 def _status(engine, instance_id) -> InstanceStatus:
     with Session(engine) as session:
         instance = session.get(Instance, instance_id)
@@ -374,7 +384,13 @@ async def test_a_wrongly_stopped_row_is_restored_only_on_ready_pod_evidence(
 async def test_a_replaced_pod_of_the_same_release_keeps_the_instance_healthy(
     engine, settings, kubernetes_live
 ):
-    """Kubernetes replaces Pods; the recorded UID going away is not death."""
+    """Kubernetes replaces Pods; the recorded UID going away is not death.
+
+    The row is re-pointed at the replacement so runtime logs and metrics (which
+    resolve Pods by UID) keep following the live release. Live on Kind, a
+    release restored before #178 kept a deleted Pod's UID and the runtime-log
+    collector warned "pod ... no longer exists" on every tick.
+    """
     api = FakeKubernetes(
         {
             kubernetes_live["namespace"]: {
@@ -384,9 +400,53 @@ async def test_a_replaced_pod_of_the_same_release_keeps_the_instance_healthy(
     )
     assert (
         await reconcile_kubernetes_instances(Session(engine), settings, load_client=_loader(api))
-        == 0
+        == 1
     )
     assert _status(engine, kubernetes_live["instance_id"]) is InstanceStatus.HEALTHY
+    assert _container(engine, kubernetes_live["instance_id"]) == "pod-uid-2"
+    # Idempotent: the next tick has nothing to change.
+    assert (
+        await reconcile_kubernetes_instances(Session(engine), settings, load_client=_loader(api))
+        == 0
+    )
+
+
+async def test_a_recorded_pod_that_still_exists_is_never_re_pointed(
+    engine, settings, kubernetes_live
+):
+    api = FakeKubernetes(
+        {
+            kubernetes_live["namespace"]: {
+                "pods": [
+                    _pod("pod-uid-1", ready=False),
+                    _pod("pod-uid-2", labels={"rudder.workload": kubernetes_live["workload"]}),
+                ]
+            }
+        }
+    )
+    await reconcile_kubernetes_instances(Session(engine), settings, load_client=_loader(api))
+    assert _container(engine, kubernetes_live["instance_id"]) == "pod-uid-1"
+
+
+async def test_a_gone_pod_is_not_replaced_by_another_member_or_an_unready_pod(
+    engine, settings, kubernetes_live
+):
+    api = FakeKubernetes(
+        {
+            kubernetes_live["namespace"]: {
+                "pods": [
+                    _pod("other-member", labels={"rudder.workload": "worker-1a2b3c4d"}),
+                    _pod(
+                        "starting",
+                        labels={"rudder.workload": kubernetes_live["workload"]},
+                        ready=False,
+                    ),
+                ]
+            }
+        }
+    )
+    await reconcile_kubernetes_instances(Session(engine), settings, load_client=_loader(api))
+    assert _container(engine, kubernetes_live["instance_id"]) == "pod-uid-1"
 
 
 async def test_a_pod_that_is_not_ready_is_recorded_unhealthy(engine, settings, kubernetes_live):
@@ -449,16 +509,21 @@ async def test_a_postgres_cluster_pod_is_matched_by_its_cluster_label(
     api = FakeKubernetes(
         {
             kubernetes_live["namespace"]: {
-                "pods": [_pod("cnpg-1", labels={"cnpg.io/cluster": "api"})],
+                "pods": [
+                    _pod("cnpg-2", labels={"cnpg.io/cluster": "api", _ROLE: "replica"}),
+                    _pod("cnpg-1", labels={"cnpg.io/cluster": "api", _ROLE: "primary"}),
+                ],
                 "clusters": ["api"],
             }
         }
     )
     assert (
         await reconcile_kubernetes_instances(Session(engine), settings, load_client=_loader(api))
-        == 0
+        == 1
     )
     assert _status(engine, kubernetes_live["instance_id"]) is InstanceStatus.HEALTHY
+    # The recorded UID was gone; the cluster's primary is recorded instead.
+    assert _container(engine, kubernetes_live["instance_id"]) == "cnpg-1"
 
 
 async def test_an_unreachable_cluster_changes_nothing(engine, settings, kubernetes_live):
