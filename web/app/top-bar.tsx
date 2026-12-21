@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { ApiError } from "@/lib/api";
 import {
   useDeleteEnvironment,
   useCloneEnvironment,
@@ -14,6 +15,8 @@ import {
   useServices,
   useUpdateProject,
 } from "@/lib/queries";
+
+import { RuntimeBadge } from "./runtime-badge";
 
 function ArrowLeftIcon() {
   return (
@@ -35,6 +38,21 @@ export function BackToWorkspaceButton() {
       <ArrowLeftIcon />
     </Link>
   );
+}
+
+/**
+ * A failed environment action must say why. A Kubernetes namespace teardown
+ * that did not finish answers 503 with `retryable: true`: the environment is
+ * kept, and deleting it again is the documented recovery.
+ */
+export function actionErrorText(error: unknown): string {
+  if (error instanceof ApiError) {
+    if (error.code === "kubernetes_namespace_teardown_failed") {
+      return "Environment teardown did not finish. It was kept; destroy it again to retry.";
+    }
+    return error.message;
+  }
+  return error instanceof Error ? error.message : "The request failed. Try again.";
 }
 
 /**
@@ -62,6 +80,10 @@ export function TopBar() {
     setIsLocal(window.location.hostname === "localhost");
   }, []);
 
+  const actionError = [destroy.error, clone.error, updateProject.error]
+    .filter(Boolean)
+    .map(actionErrorText)[0];
+
   const project = (projects.data ?? []).find((p) => p.id === projectId);
   const environment = (environments.data ?? []).find((e) => e.id === environmentId);
   const isWorkspace = !projectId;
@@ -75,7 +97,11 @@ export function TopBar() {
     if (!window.confirm(`Destroy environment “${environment.name}”? This deletes its services and volumes.`)) {
       return;
     }
-    await destroy.mutateAsync(environment.id);
+    try {
+      await destroy.mutateAsync(environment.id);
+    } catch {
+      return; // shown from destroy.error; the environment is kept for a retry
+    }
     router.push(`/projects/${projectId}`);
   }
 
@@ -87,7 +113,10 @@ export function TopBar() {
       `${sourceName}-production`,
     );
     if (!name?.trim()) return;
-    const created = await clone.mutateAsync({ environmentId: environment.id, name: name.trim() });
+    const created = await clone
+      .mutateAsync({ environmentId: environment.id, name: name.trim() })
+      .catch(() => null); // a failure is shown from clone.error
+    if (!created) return;
     router.push(`/projects/${projectId}/environments/${created.id}`);
   }
 
@@ -96,7 +125,11 @@ export function TopBar() {
       setEditingProject(false);
       return;
     }
-    await updateProject.mutateAsync({ projectId, name: projectName.trim() });
+    try {
+      await updateProject.mutateAsync({ projectId, name: projectName.trim() });
+    } catch {
+      // shown from updateProject.error
+    }
     setEditingProject(false);
   }
 
@@ -148,6 +181,14 @@ export function TopBar() {
             {deploymentLabel}
           </span>
         ) : null}
+        {environment?.github_pr_number ? (
+          <span
+            title="A preview for a pull request from a branch of the connected repository. Rudder ignores pull requests from forks, and removes the preview when the pull request closes."
+            className="rounded-xs border border-hairline-strong px-xs py-xxs font-mono text-micro text-ink-mute"
+          >
+            PR #{environment.github_pr_number}
+          </span>
+        ) : null}
         {environment ? (
           <span className="ml-sm flex gap-xs">
             <Button
@@ -173,9 +214,12 @@ export function TopBar() {
       </div>
 
       <div className="ml-auto flex shrink-0 items-center gap-sm text-micro text-ink-mute sm:gap-lg">
-        {environment?.wg_subnet ? (
-          <span className="font-mono">{environment.wg_subnet}</span>
+        {actionError ? (
+          <span role="alert" className="max-w-xs truncate text-status-failed" title={actionError}>
+            {actionError}
+          </span>
         ) : null}
+        <RuntimeBadge />
         <span>
           {services.data ? `${services.data.length} services` : environment ? "…" : ""}
         </span>

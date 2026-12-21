@@ -28,8 +28,8 @@
  * built (Deployment queued → building) → the new Instance is health-checked
  * (deploying) → healthy: traffic shifts and the Deployment is live; not
  * healthy: the Deployment is failed. A build that fails stops there and keeps
- * the current release; every run is recorded with its logs, state and restore
- * point.
+ * the current release; every run is recorded with its logs, state and rollback
+ * target.
  *
  * One file, React only. Typefaces from Google Fonts (loaded in the CSS):
  * Fraunces 300 (upright, never italic) for the headline, Inter Tight for
@@ -143,7 +143,7 @@ const NODES: Node[] = [
   { x: 404, y: 92, w: 144, kind: "action", title: "Shift traffic", sub: "Deployment → live", next: "Record release" },
   { x: 404, y: 214, w: 144, kind: "action", title: "Mark failed", sub: "Deployment → failed", next: "Record release" },
   { x: 236, y: 60, w: 168, kind: "stop", title: "Build failed, keep current", sub: "", next: "Stream the build log" },
-  { x: 28, y: 256, w: 172, kind: "log", title: "Record release", sub: "Logs, state, restore point", next: "End" },
+  { x: 28, y: 256, w: 172, kind: "log", title: "Record release", sub: "Logs, state, rollback target", next: "End" },
 ];
 /* run edges first: 0 push→build, 1 build→health check, 2 healthy→shift traffic, 3 unhealthy→mark failed */
 const EDGES = [
@@ -210,7 +210,7 @@ export default function RudderHero({
   brand = "Rudder",
   headline = "Push the code.\nRudder leaves the trail.",
   pill = "In development",
-  sub = "Rudder turns the repository you already trust into a release you can inspect: its application, private services, runtime state, and route to recovery.",
+  sub = "Rudder turns the repository you already trust into a release you can inspect: its application, private services, runtime state, and a rollback to the last healthy release.",
   cta = { label: "Sign in with GitHub", href: "/api/auth/github/start" },
   signIn = { label: "Sign in", href: "/api/auth/github/start" },
   links = LINKS,
@@ -554,8 +554,8 @@ export default function RudderHero({
           <p className="tsl-proof">GitHub is the sign-in<br />and repository boundary.</p>
           <ul className="tsl-stats">
             <li><b>Control</b> your runtime boundary</li>
-            <li><b>Evidence</b> logs, state, restore</li>
-            <li><b>GKE</b> controlled beta</li>
+            <li><b>Evidence</b> logs, state, rollback</li>
+            <li><b>Kind</b> verified locally</li>
           </ul>
         </footer>
       </div>

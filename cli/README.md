@@ -98,7 +98,7 @@ comparable.
 | `deployment ID` | `GET /deployments/{id}` | One deployment's status and error message. |
 | `history`, `rollback DEPLOYMENT_ID` | deployment history and instant rollback | Rollback repoints traffic to a prior healthy immutable release; nothing is rebuilt. |
 | `logs [--build\|--runtime] [--follow]` | build-log and runtime-log SSE streams | `--json` emits one JSON record per line. The stream's end marker is not printed as a log line. |
-| `status`, `metrics [--window 1h\|24h\|7d]`, `node list` | services, deployments, instances, metrics, nodes | `status` shows the latest release and healthy release containers per service. It does not report which runtime target (Kind, GKE, EKS or AKS) the control plane drives. |
+| `status`, `metrics [--window 1h\|24h\|7d]`, `node list` | services, deployments, instances, metrics, nodes | `status` shows the latest release and healthy release containers per service, under a `Runtime · <target> · <status>` row from `GET /platform/runtime` (for example `Runtime · Kind · Verified locally`). An older control plane without that endpoint answers 404 and the row is omitted. `--json` still prints only the service rows. |
 | `operation list\|update\|request\|delete-schedule` | `/services/{id}/operations...` | See [Operations](#operations). |
 | `import ...` | GitHub import routes | Bare `rudder` offers the same reviewed import as a guided wizard. |
 | `advisor scan\|accept\|diagnose`, `ask QUESTION` | Advisor and Ask Rudder routes | Read-only. Model wording needs `OPENAI_API_KEY` on the control plane; without it the CLI says so instead of inventing an answer. |

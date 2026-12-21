@@ -20,23 +20,28 @@ function ArrowRight() {
 const deliveryLoop = [
   ["01", "Repository event", "A GitHub push starts with the branch and source you chose."],
   ["02", "Resolved service graph", "Rudder reads the application alongside its Compose-defined private dependencies."],
-  ["03", "Release record", "A live deployment keeps its build, runtime state, and restore point in view."],
+  ["03", "Release record", "A live deployment keeps its build, runtime state, and rollback target in view."],
 ];
 
 const features = [
   ["Your service graph, made visible", "Import a Compose repository and see the application, database, cache, and worker relationships before you deploy."],
-  ["A release you can inspect", "Follow build and runtime logs, see actual service state, and keep immutable deployment records for restore."],
-  ["Environments without a second system", "Clone an isolated service graph for production or let GitHub pull requests create capped preview environments."],
+  ["A release you can inspect", "Follow build and runtime logs, see actual service state, and keep immutable deployment records you can roll back to without a rebuild."],
+  ["Environments without a second system", "Clone an isolated service graph for production, or let pull requests from branches of your repository create capped preview environments. Pull requests from forks are ignored."],
   ["Frontends included", "Deploy Vite, CRA, Astro, and Next static export projects with permanent release URLs; run Next SSR as an app container."],
-  ["Rudder AI, grounded in your workspace", "Ask a read-only assistant about the current environment, releases, services, runtime signals, and Rudder documentation. It explains; it never changes state."],
+  ["Rudder AI, grounded in your workspace", "With an OpenAI key configured, ask a read-only assistant about the current environment, releases, services, runtime signals, and Rudder documentation. It explains; it never changes state."],
   ["Rudder Advisor, before you deploy", "Scan a local checkout for an app, worker, database, cache, and wiring suggestions. Nothing is applied automatically: review each ghost proposal before accepting it."],
 ];
 
+/*
+ * One row per runtime target, in the words of docs/multi-cloud.md. A target is
+ * "Verified" only with dated evidence; EKS and AKS have none, so they are
+ * never shown as available or verified here.
+ */
 const platforms = [
-  ["Local Docker", "Available for a self-hosted control plane, agent, build runtime, registry, and ingress.", "Available", "bg-accent"],
-  ["Kind", "Available locally for the Kubernetes resource model and isolated Compose-derived namespaces.", "Available", "bg-accent"],
-  ["GKE controlled beta", "Verified shared-pool GKE delivery path with private nodes, immutable images, public TLS, and restore evidence.", "Beta", "bg-status-building"],
-  ["AWS/EKS and Azure/AKS", "Planned provider adapters. Not currently available in Rudder.", "Planned", "bg-petal-line"],
+  ["Local Docker", "A self-hosted control plane, node agent, build runtime, registry, and ingress on your machine.", "Verified locally", "bg-accent"],
+  ["Kind", "The Kubernetes resource model locally, with isolated Compose-derived namespaces and PostgreSQL backups.", "Verified locally", "bg-accent"],
+  ["GKE", "The shared-pool GKE delivery path (private nodes, immutable images, public TLS) was verified through 2026-08-15. It has been paused for cost since 2026-12-20; resuming follows a documented checklist.", "Paused", "bg-status-building"],
+  ["AWS/EKS and Azure/AKS", "Provider code is written and contract-tested against mocked cloud APIs, but has never run on a real cluster. Not verified, and not available to use.", "Not verified", "bg-petal-line"],
 ];
 
 /* Section headlines share the hero's face: Fraunces 300 at its display size, upright. */

@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import { formatCompactStatus, toStatusAdvisorInput, type StatusRow } from "./status.js";
+import { ApiError } from "./client.js";
+import { formatCompactStatus, loadRuntimeTarget, toStatusAdvisorInput, type RuntimeTarget, type StatusRow } from "./status.js";
 
 const rows: StatusRow[] = [
   {
@@ -43,4 +44,45 @@ it("builds a bounded status snapshot for the read-only AI explanation", () => {
   expect(input.logs).toEqual(expect.arrayContaining([expect.stringContaining("postgres: failed, managed by app")]));
   expect(input.logs.join("\n")).not.toContain("service_id");
   expect(input.service_config).toEqual({ source: "rudder-cli-status" });
+});
+
+describe("runtime target", () => {
+  const kind: RuntimeTarget = {
+    runtime: "kubernetes",
+    target: "kind",
+    label: "Kind",
+    status: "verified",
+    status_label: "Verified locally",
+  };
+
+  it("adds a Runtime row under the heading when the control plane reports one", () => {
+    const output = formatCompactStatus(rows, kind).split("\n");
+
+    expect(output[0]).toBe("Rudder status · 2 services");
+    expect(output[1]).toBe("Runtime · Kind · Verified locally");
+  });
+
+  it("omits the Runtime row when the control plane does not report one", () => {
+    expect(formatCompactStatus(rows, null)).not.toContain("Runtime");
+    expect(formatCompactStatus(rows)).not.toContain("Runtime");
+  });
+
+  it("reads GET /platform/runtime", async () => {
+    const request = vi.fn().mockResolvedValue(kind);
+
+    await expect(loadRuntimeTarget({ request })).resolves.toEqual(kind);
+    expect(request).toHaveBeenCalledWith("GET", "/platform/runtime");
+  });
+
+  it("tolerates an older control plane without the endpoint", async () => {
+    const request = vi.fn().mockRejectedValue(new ApiError(404, "Not Found"));
+
+    await expect(loadRuntimeTarget({ request })).resolves.toBeNull();
+  });
+
+  it("does not hide other failures, such as an expired session", async () => {
+    const request = vi.fn().mockRejectedValue(new ApiError(401, "Invalid or expired token"));
+
+    await expect(loadRuntimeTarget({ request })).rejects.toThrow("Invalid or expired token");
+  });
 });

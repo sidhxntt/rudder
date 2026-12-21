@@ -24,6 +24,15 @@ vi.mock("@/lib/session", () => ({
 }));
 
 vi.mock("@/lib/queries", () => ({
+  useRuntimeTarget: () => ({
+    data: {
+      runtime: "kubernetes",
+      target: "gke",
+      label: "GKE",
+      status: "verified_historical",
+      status_label: "Verified through 2026-08-15; paused for cost since 2026-12-20",
+    },
+  }),
   useProjects: () => ({
     data: [
       { id: "project-1", name: "checkout", owner_id: "user-1", created_at: "2026-08-16T10:00:00Z" },
@@ -74,4 +83,12 @@ it("turns live workspace data into a scannable operator overview and inventory",
   expect(screen.getByRole("link", { name: /open checkout project/i }).getAttribute("href")).toBe("/projects/project-1");
   expect(screen.getByRole("heading", { name: "Fleet" })).toBeTruthy();
   expect(screen.getByText("runner-02")).toBeTruthy();
+});
+
+it("shows the runtime target the control plane reports, with its verification status", () => {
+  render(<WorkspacePage />);
+
+  expect(screen.getByText("Runtime target")).toBeTruthy();
+  expect(screen.getByText("GKE")).toBeTruthy();
+  expect(screen.getByText("Verified through 2026-08-15; paused for cost since 2026-12-20")).toBeTruthy();
 });
