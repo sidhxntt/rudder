@@ -56,8 +56,10 @@ from rudder_cp.models import (
     DomainTargetType,
     Instance,
     InstanceStatus,
+    Service,
 )
 from rudder_cp.runtime.models import KubernetesRelease
+from rudder_cp.services.kubernetes_releases import is_private_data_service
 
 log = logging.getLogger("rudder_cp.release_retention")
 
@@ -76,6 +78,52 @@ class ReleaseScaler(Protocol):
 def platform_deployment_hostname_prefix(deployment_id: UUID) -> str:
     """The prefix of the ``d-<id>`` host ``domains.create_deployment_domain`` gives."""
     return f"d-{deployment_id.hex[:12]}."
+
+
+def remove_private_data_pinned_domains(session: Session) -> list[str]:
+    """Delete the platform ``d-<id>`` host of every private data service release.
+
+    A private data service (``services.kubernetes_releases.is_private_data_service``:
+    a ``database`` kind, or a data ``compose_role`` such as Postgres, Redis or
+    MySQL templates) is never routed, so since #174 its releases get no
+    deployment-pinned domain on any runtime. Releases promoted before that
+    still carry one, which only answers 404. This removes exactly those rows:
+
+    * only domains pinned to a deployment (``target_type=deployment``) whose
+      hostname is that deployment's own platform host, ``d-<12 hex>.`` — a
+      user-created domain, even one pinned to the same release, is never
+      touched;
+    * only when the deployment's service is a private data service.
+
+    Idempotent: a second call finds nothing. Commits only when it deleted a
+    row. Returns the deleted hostnames.
+    """
+    rows = session.exec(
+        select(Domain, Deployment, Service)
+        .join(Deployment, Deployment.id == Domain.deployment_id)  # type: ignore[arg-type]
+        .join(Service, Service.id == Deployment.service_id)  # type: ignore[arg-type]
+        .where(
+            Domain.target_type == DomainTargetType.DEPLOYMENT,
+            Domain.is_system.is_(False),  # type: ignore[attr-defined]
+        )
+    ).all()
+    removed: list[str] = []
+    for domain, deployment, service in rows:
+        if not domain.hostname.startswith(platform_deployment_hostname_prefix(deployment.id)):
+            continue
+        if not is_private_data_service(service):
+            continue
+        log.info(
+            "removing pinned domain %s of private data service %s (release %s)",
+            domain.hostname,
+            service.name,
+            deployment.id,
+        )
+        session.delete(domain)
+        removed.append(domain.hostname)
+    if removed:
+        session.commit()
+    return removed
 
 
 def stopped_release_targets(session: Session, service_id: UUID) -> list[Deployment]:

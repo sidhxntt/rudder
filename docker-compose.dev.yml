@@ -108,6 +108,9 @@ services:
       - ./:/workspace/rudder:ro
       - ./infra/traefik/dynamic:/traefik/dynamic
       - buildlogs:/var/log/rudder/builds
+      # Runtime-log snapshots (RUDDER_RUNTIME_LOG_DIR) survive a container
+      # recreate the same way build logs do.
+      - runtimelogs:/var/log/rudder/runtime
       - ${RUDDER_GITHUB_APP_PRIVATE_KEY_FILE:-/dev/null}:/run/secrets/rudder-github-app.pem:ro
     # Keep the local API schema aligned with the mounted development source.
     # This prevents new import endpoints from running against an older database
@@ -162,4 +165,5 @@ volumes:
   registrydata:
   buildkitdata:
   buildlogs:
+  runtimelogs:
   agentcomposestate:

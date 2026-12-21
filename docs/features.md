@@ -116,7 +116,10 @@ rebuild an artifact.
 Only a publicly routed service gets a deployment-pinned URL. A private
 database, cache or worker has no route, so it gets neither a pinned URL nor
 (for a directly created `database`-kind or data-role service) a system
-hostname: it is reached by name inside the environment.
+hostname: it is reached by name inside the environment. Pinned URLs that
+releases of such a service were given before this rule are removed once when
+the control plane's worker starts; a domain you pinned yourself is never
+removed.
 
 **On the Kubernetes runtime a pinned URL serves only while its release is
 running.** A release that has been superseded is stopped (scaled to zero, its
@@ -187,7 +190,11 @@ PR environments are ephemeral branches of this design. They are limited by
 configuration and automatically cleaned up by relevant GitHub events: closing
 or merging the pull request deletes the environment, its namespace and every
 row it owns, including the queued or sent PR comment record of a deployment
-that went live. Only
+that went live. A pull request previews only the projects whose production
+service is built from the branch it merges into (its base branch): a PR into
+`main` does not preview a project that imported `develop` of the same
+repository. A project that already has an environment for the PR keeps it
+updated. Only
 pull requests from branches of the connected repository get one; fork PRs are
 acknowledged and ignored, so outside code never runs with production variables.
 When Rudder declines a preview, it tells the PR author why in a PR comment:
@@ -223,6 +230,9 @@ is running it reads the retained output once (`follow=false`) and says the
 service is not running. If nothing has been collected yet it says so, and while
 an instance is running it retries until the worker collects the first snapshot.
 The CLI equivalent is `rudder logs SERVICE --runtime [--follow]`.
+Only instances of the live release are collected. Where the collected logs are
+stored, and how long they survive, is in
+[Configuration: log storage](configuration.md#log-storage).
 
 Database restore is not one of them. A restore request is accepted only to be
 refused with `422`, because Rudder has no recovery-cluster cutover. Restoring a
